@@ -16,7 +16,8 @@ What the page has:
 Playback picks the lightest method that works in the browser:
 1. **Direct**: the file is relayed as is.
 2. **Remux**: video copied, audio converted to AAC stereo, repackaged as MP4 (e.g. MKV with AC3/DTS).
-3. **Transcode**: video re-encoded to H.264 (e.g. HEVC 10-bit in browsers that can't play it).
+3. **Transcode**: video re-encoded to H.264 (e.g. HEVC 10-bit in browsers that can't play it, or a
+   file above the bitrate limit).
 
 The browser and the player fall back to the next method if one fails. Remux and transcode use
 Jellyfin's own ffmpeg. Audio and subtitle choices follow each user's Jellyfin playback
@@ -58,14 +59,20 @@ The page itself is at `https://<your-jellyfin>/AioStream/Watch` if you'd rather 
 | Admins only | off | Hide the button and refuse the page's API for non-admins. |
 | Proxy streams through Jellyfin | on | Play through the server (hides debrid links, needed for remux/transcode, subtitles and headers). Off = browsers fetch the debrid link directly; less server bandwidth, but remux/transcode and embedded subtitles are unavailable. |
 | Allow remux | on | Allow the audio-convert/repackage step. |
-| Allow video transcoding | on | Allow re-encoding video (CPU heavy). |
+| Allow video transcoding | on | Allow re-encoding video. |
+| Use hardware encoding | on | Encode on the GPU with the type set in Dashboard → Playback → Transcoding (NVENC, QSV, VAAPI, AMF or VideoToolbox, including its VA-API/QSV device). If Jellyfin's hardware acceleration is off, or the encoder fails, the CPU (libx264) is used; after a failure the GPU isn't tried again for 30 minutes. |
 | Max transcode height | 1080 | Cap for transcoded output. |
+| Local bitrate limit | 0 (none) | Mbps cap for viewers on your local network (as Jellyfin's network settings define it). Files above it are transcoded down. |
+| Internet bitrate limit | 0 (follow Jellyfin) | Mbps cap for viewers outside your network. 0 uses Dashboard → Playback → Streaming → Internet streaming bitrate limit. A user's own Remote client bitrate limit (Dashboard → Users → user) lowers it further for that user. |
 | Home rows | 12 | Number of catalog rows on the page's Home. |
 | Cache minutes | 30 | How long catalog and meta answers are cached. |
 | Addon timeout | 30 s | How long to wait for AIOStreams. |
 
 ## Limitations (alpha)
-- Transcoding is CPU only (libx264); hardware acceleration settings aren't used yet.
+- Decoding is always on the CPU; only encoding uses the GPU. Tone mapping (HDR → SDR) isn't done, so
+  transcoded HDR files look washed out.
+- The bitrate limit is checked against the file's average bitrate. Below 2.5 Mbps the output is
+  scaled to 720p, below 1.2 Mbps to 480p.
 - Picture subtitles (PGS/VobSub) can't be shown. ASS/SSA subtitles show as plain text, without styling.
 - Watch progress and watched marks are stored in each browser, not on the server, and don't
   appear in Jellyfin's own Continue Watching.

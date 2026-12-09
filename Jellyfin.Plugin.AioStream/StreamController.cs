@@ -39,10 +39,12 @@ public class StreamController : ControllerBase
     private readonly AioClient _aio;
     private readonly TicketStore _tickets;
     private readonly MediaTools _media;
+    private readonly IServerSettings _server;
     private readonly ILogger<StreamController> _log;
 
-    public StreamController(AioClient aio, TicketStore tickets, MediaTools media, ILogger<StreamController> log)
+    public StreamController(AioClient aio, TicketStore tickets, MediaTools media, IServerSettings server, ILogger<StreamController> log)
     {
+        _server = server;
         _aio = aio;
         _tickets = tickets;
         _media = media;
@@ -118,6 +120,9 @@ public class StreamController : ControllerBase
             ["embeddedSubs"] = c.ProxyStreams && _media.HasFfmpeg,
             ["homeRows"] = Math.Clamp(c.HomeRows, 1, 50),
             ["isAdmin"] = User.IsInRole("Administrator"),
+            ["remote"] = !_server.IsLocal(HttpContext),
+            ["maxBitrate"] = BitrateLimit(),
+            ["hardware"] = c.UseHardwareEncoding ? _server.Hardware?.Type : null,
         };
         if (result["configured"]!.GetValue<bool>() == false)
         {
@@ -421,7 +426,7 @@ public class StreamController : ControllerBase
     /// <summary>Repackaged (or converted) for the browser with Jellyfin's ffmpeg, from <paramref name="t"/> seconds.</summary>
     [HttpGet("Remux/{ticket}")]
     [AllowAnonymous]
-    public async Task Remux([FromRoute] string ticket, [FromQuery] double t, [FromQuery] int a, [FromQuery] int vt, [FromQuery] string? p, CancellationToken ct)
+    public async Task Remux([FromRoute] string ticket, [FromQuery] double t, [FromQuery] int a, [FromQuery] int vt, [FromQuery] string? p, [FromQuery] long? b, CancellationToken ct)
     {
         PluginConfiguration c = Plugin.Settings;
         StreamTicket? st = _tickets.Get(ticket);
@@ -440,7 +445,14 @@ public class StreamController : ControllerBase
                 await _media.ProbeAsync(st, ct).ConfigureAwait(false);
             }
 
-            await _media.RemuxAsync(st, Response, Math.Max(0, t), a, transcode, PlayerId(p), ct).ConfigureAwait(false);
+            // The page may ask for less (a user's own limit), never for more than this connection allows.
+            long limit = BitrateLimit();
+            if (b is > 0 && (limit == 0 || b < limit))
+            {
+                limit = Math.Max(300_000, b.Value);
+            }
+
+            await _media.RemuxAsync(st, Response, Math.Max(0, t), a, transcode, PlayerId(p), limit, ct).ConfigureAwait(false);
         }
         catch (HttpRequestException ex)
         {
@@ -493,6 +505,21 @@ public class StreamController : ControllerBase
         }
     }
 
+    /// <summary>
+    /// The bitrate limit for this request, in bits per second (0 = none): the plugin's local or internet
+    /// setting, with Jellyfin's "Internet streaming bitrate limit" when the internet one is left at 0.
+    /// </summary>
+    private long BitrateLimit()
+    {
+        PluginConfiguration c = Plugin.Settings;
+        if (_server.IsLocal(HttpContext))
+        {
+            return (long)(Math.Max(0, c.LocalBitrateMbps) * 1_000_000);
+        }
+
+        return c.InternetBitrateMbps > 0 ? (long)(c.InternetBitrateMbps * 1_000_000) : _server.InternetBitrateLimit;
+    }
+
     /// <summary>The page's random player id (letters, digits, dashes), or null.</summary>
     private static string? PlayerId(string? p)
         => !string.IsNullOrEmpty(p) && p.Length <= 64 && p.All(ch => char.IsAsciiLetterOrDigit(ch) || ch == '-') ? p : null;
@@ -536,6 +563,7 @@ public class StreamController : ControllerBase
             ["message"] = message,
             ["ffmpeg"] = _media.HasFfmpeg,
             ["ffprobe"] = _media.HasFfprobe,
+            ["hardware"] = _server.Hardware?.Type,
         };
         if (manifest != null)
         {

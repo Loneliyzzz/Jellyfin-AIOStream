@@ -84,7 +84,14 @@ s.src=b+'/AioStream/Button.js';document.head.appendChild(s);})();</pre>
                         <input id="asTranscode" type="checkbox" is="emby-checkbox" />
                         <span>Convert video browsers can't decode</span>
                     </label>
-                    <div class="fieldDescription checkboxFieldDescription">For example 10-bit H.264 (common in anime) or HEVC in browsers without HEVC. Converts to H.264 on the CPU, which is heavy; no hardware acceleration yet.</div>
+                    <div class="fieldDescription checkboxFieldDescription">For example 10-bit H.264 (common in anime) or HEVC in browsers without HEVC, and files above a bitrate limit below. Converts to H.264.</div>
+                </div>
+                <div class="checkboxContainer checkboxContainer-withDescription">
+                    <label class="emby-checkbox-label">
+                        <input id="asHardware" type="checkbox" is="emby-checkbox" />
+                        <span>Use Jellyfin's hardware acceleration when converting</span>
+                    </label>
+                    <div class="fieldDescription checkboxFieldDescription">Uses the encoder chosen in Dashboard &gt; Playback &gt; Transcoding (NVENC, Intel QSV, VAAPI, AMF or VideoToolbox) when "hardware encoding" is on there. If it fails to start, conversion falls back to the CPU for 30 minutes.</div>
                 </div>
                 <div class="selectContainer">
                     <label class="selectLabel" for="asHeight">Converted video size</label>
@@ -94,6 +101,16 @@ s.src=b+'/AioStream/Button.js';document.head.appendChild(s);})();</pre>
                         <option value="1440">1440p</option>
                         <option value="2160">4K</option>
                     </select>
+                </div>
+                <div class="inputContainer">
+                    <label class="inputLabel inputLabelUnfocused" for="asLocalRate">Bitrate limit on the local network (Mbps)</label>
+                    <input id="asLocalRate" type="number" min="0" max="1000" step="0.5" is="emby-input" />
+                    <div class="fieldDescription">0 = no limit. Files above the limit are converted down to it.</div>
+                </div>
+                <div class="inputContainer">
+                    <label class="inputLabel inputLabelUnfocused" for="asInternetRate">Bitrate limit over the internet (Mbps)</label>
+                    <input id="asInternetRate" type="number" min="0" max="1000" step="0.5" is="emby-input" />
+                    <div class="fieldDescription">0 = use Jellyfin's "Internet streaming bitrate limit" (Dashboard &gt; Playback &gt; Streaming). A user's own remote limit applies too when it's lower. Keep it under your upload speed; 6 to 10 Mbps suits 1080p. Which viewers count as local follows Jellyfin's networking settings (LAN networks, known proxies).</div>
                 </div>
 
                 <h3 class="sectionTitle">Advanced</h3>
@@ -129,6 +146,7 @@ s.src=b+'/AioStream/Button.js';document.head.appendChild(s);})();</pre>
                 var proxy = $('#asProxy').checked;
                 $('#asRemux').disabled = !proxy;
                 $('#asTranscode').disabled = !proxy || !$('#asRemux').checked;
+                $('#asHardware').disabled = $('#asTranscode').disabled || !$('#asTranscode').checked;
             }
 
             page.addEventListener('pageshow', function () {
@@ -143,6 +161,9 @@ s.src=b+'/AioStream/Button.js';document.head.appendChild(s);})();</pre>
                     $('#asRemux').checked = c.AllowRemux !== false;
                     $('#asTranscode').checked = c.AllowVideoTranscode !== false;
                     $('#asHeight').value = String(c.MaxTranscodeHeight || 1080);
+                    $('#asHardware').checked = c.UseHardwareEncoding !== false;
+                    $('#asLocalRate').value = c.LocalBitrateMbps || 0;
+                    $('#asInternetRate').value = c.InternetBitrateMbps || 0;
                     $('#asRows').value = c.HomeRows || 12;
                     $('#asCache').value = c.CacheMinutes || 30;
                     $('#asTimeout').value = c.AddonTimeoutSeconds || 30;
@@ -153,6 +174,7 @@ s.src=b+'/AioStream/Button.js';document.head.appendChild(s);})();</pre>
 
             $('#asProxy').addEventListener('change', syncPlayback);
             $('#asRemux').addEventListener('change', syncPlayback);
+            $('#asTranscode').addEventListener('change', syncPlayback);
             $('#asShow').addEventListener('click', function () {
                 var input = $('#asManifest');
                 var show = input.type === 'password';
@@ -186,6 +208,7 @@ s.src=b+'/AioStream/Button.js';document.head.appendChild(s);})();</pre>
                         ' &middot; Subtitles: ' + (res.indexOf('subtitles') >= 0 ? 'yes' : 'no') + '<br>' +
                         'Jellyfin ffmpeg: ' + (r.ffmpeg ? 'found' : '<span style="color:#ffb74d">not found - repackaging and converting are off</span>') +
                         ' &middot; ffprobe: ' + (r.ffprobe ? 'found' : '<span style="color:#ffb74d">not found</span>') +
+                        ' &middot; Hardware encoder: ' + (r.hardware ? esc(String(r.hardware).toUpperCase()) : 'none (CPU) - turn on hardware acceleration and encoding in Dashboard &gt; Playback &gt; Transcoding') +
                         '<br><span style="opacity:.7">Save to use this URL.</span>';
                 }, function () {
                     out.innerHTML = '<b style="color:#ff6b6b">The test request failed.</b> Check that the plugin is loaded (restart Jellyfin after installing).';
@@ -208,6 +231,10 @@ s.src=b+'/AioStream/Button.js';document.head.appendChild(s);})();</pre>
                     c.AllowRemux = $('#asRemux').checked;
                     c.AllowVideoTranscode = $('#asTranscode').checked;
                     c.MaxTranscodeHeight = parseInt($('#asHeight').value, 10) || 1080;
+                    c.UseHardwareEncoding = $('#asHardware').checked;
+                    var rate = function (sel) { var v = parseFloat($(sel).value); return isNaN(v) ? 0 : Math.min(1000, Math.max(0, v)); };
+                    c.LocalBitrateMbps = rate('#asLocalRate');
+                    c.InternetBitrateMbps = rate('#asInternetRate');
                     c.HomeRows = num('#asRows', 12, 1, 50);
                     c.CacheMinutes = num('#asCache', 30, 1, 1440);
                     c.AddonTimeoutSeconds = num('#asTimeout', 30, 5, 300);

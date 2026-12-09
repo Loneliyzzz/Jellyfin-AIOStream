@@ -1420,8 +1420,17 @@ a.sectionTitle:hover { color: var(--accent); }
     return d ? d.index : 0;
   }
   /** How to play: direct (as is), remux (repackage, video copied) or transcode (video converted). */
+  /** The bitrate limit for this viewer in bits per second (0 = none): the server's, or the user's own when lower. */
+  function bitrateLimit() {
+    var limit = (CONFIG && CONFIG.maxBitrate) || 0;
+    var own = CONFIG && CONFIG.remote && USER && USER.Policy ? USER.Policy.RemoteClientBitrateLimit || 0 : 0;
+    return own > 0 && (!limit || own < limit) ? own : limit;
+  }
   function planFor(probe, filename, audioIndex) {
     if (!probe || !probe.container) return { mode: 'direct', unknown: true };
+    // Over the bitrate limit: convert down to it, whatever the browser could play.
+    var limit = bitrateLimit();
+    if (limit && probe.bitrate > limit * 1.05 && CONFIG.transcode) return { mode: 'transcode', bitrate: limit };
     var audio = (probe.audio || []).filter(function (a) { return a.index === audioIndex; })[0];
     var vOk = videoOk(probe.video);
     var direct = vOk && audioOk(audio) && containerOk(probe, filename) && (audioIndex === defaultAudio(probe) || (probe.audio || []).length <= 1);
@@ -1604,7 +1613,7 @@ a.sectionTitle:hover { color: var(--accent); }
     setStatus(vt ? 'Converting for your browser…' : 'Starting stream…', true);
     kf.then(function (k) {
       if (!P || P.seq !== my) return;
-      setSource(BASE + '/AioStream/Remux/' + ticket + '?' + qs({ t: k.toFixed(3), a: P.audioIndex || 0, vt: vt, p: PLAYER_ID }), vt ? 'transcode' : 'remux', k, 0);
+      setSource(BASE + '/AioStream/Remux/' + ticket + '?' + qs({ t: k.toFixed(3), a: P.audioIndex || 0, vt: vt, p: PLAYER_ID, b: bitrateLimit() || null }), vt ? 'transcode' : 'remux', k, 0);
     });
   }
   /** The keyframe at or before a time, where a repackaged stream can start exactly. */
@@ -1663,6 +1672,8 @@ a.sectionTitle:hover { color: var(--accent); }
     P.tries[plan.mode] = true;
     if (CONFIG.remux && plan.mode === 'direct' && !P.tries.remux && (!P.probe || videoOk(P.probe.video))) return begin(at, { mode: 'remux' });
     if (CONFIG.transcode && !P.tries.transcode && plan.mode !== 'transcode') return begin(at, { mode: 'transcode' });
+    // Converting only to fit the bitrate limit failed: playing the original beats not playing at all.
+    if (plan.bitrate && CONFIG.remux && !P.tries.remux && P.probe && videoOk(P.probe.video)) return begin(at, { mode: 'remux' });
     fail(reason || 'Your browser can\'t play this source.', {});
   }
   video.addEventListener('error', function () {
@@ -2137,7 +2148,12 @@ a.sectionTitle:hover { color: var(--accent); }
       ['Size', fmtSize(P.stream.size) || '-']
     ];
     if (P.mode === 'remux') rows.push(['Reason', 'Container or audio not supported by this browser']);
-    if (P.mode === 'transcode') rows.push(['Reason', 'Video codec not supported by this browser']);
+    if (P.mode === 'transcode') {
+      rows.push(['Reason', P.plan && P.plan.bitrate ? 'Above the bitrate limit (' + (P.plan.bitrate / 1e6).toFixed(1) + ' Mbps)' : 'Video codec not supported by this browser']);
+      rows.push(['Encoder', CONFIG.hardware ? 'Hardware (' + CONFIG.hardware.toUpperCase() + ', CPU if it fails)' : 'CPU (x264)']);
+    }
+    if (p.bitrate) rows.push(['Source bitrate', (p.bitrate / 1e6).toFixed(1) + ' Mbps']);
+    if (bitrateLimit()) rows.push(['Bitrate limit', (bitrateLimit() / 1e6).toFixed(1) + ' Mbps' + (CONFIG.remote ? ' (internet)' : ' (local network)')]);
     var box = document.createElement('div');
     box.className = 'playbackInfo';
     box.innerHTML = rows.map(function (r) { return '<div><b>' + esc(r[0]) + ':</b> ' + esc(r[1]) + '</div>'; }).join('');

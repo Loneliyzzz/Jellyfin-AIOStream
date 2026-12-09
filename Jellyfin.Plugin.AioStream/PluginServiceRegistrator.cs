@@ -11,6 +11,7 @@ public class PluginServiceRegistrator : IPluginServiceRegistrator
         serviceCollection.AddSingleton<AioClient>();
         serviceCollection.AddSingleton<TicketStore>();
         serviceCollection.AddSingleton<IFfmpegPaths, JellyfinFfmpegPaths>();
+        serviceCollection.AddSingleton<IServerSettings, JellyfinServerSettings>();
         serviceCollection.AddSingleton<MediaTools>();
         serviceCollection.AddHostedService<WebInjectionService>();
     }

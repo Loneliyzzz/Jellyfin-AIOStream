@@ -74,7 +74,11 @@ public sealed class MediaTools
     };
 
     private readonly IFfmpegPaths _paths;
+    private readonly IServerSettings _server;
     private readonly ILogger<MediaTools> _log;
+
+    /// <summary>Until when hardware encoding is skipped after it failed to start.</summary>
+    private static DateTime _hardwareOffUntil;
 
     /// <summary>Text subtitles written by running remuxes, read back by <see cref="TailSubtitleAsync"/>.</summary>
     private static readonly string SubtitleDir = Path.Combine(Path.GetTempPath(), "jellyfin-aiostream");
@@ -85,9 +89,10 @@ public sealed class MediaTools
     /// <summary>The running stand-alone subtitle extraction of each player page.</summary>
     private readonly ConcurrentDictionary<string, CancellationTokenSource> _extractions = new();
 
-    public MediaTools(IFfmpegPaths paths, ILogger<MediaTools> log)
+    public MediaTools(IFfmpegPaths paths, IServerSettings server, ILogger<MediaTools> log)
     {
         _paths = paths;
+        _server = server;
         _log = log;
         try
         {
@@ -189,7 +194,7 @@ public sealed class MediaTools
     /// player id, a remux replaces that page's previous one, and the same ffmpeg writes the file's text
     /// subtitles to temporary files, so the file is downloaded once and only as fast as it's watched.
     /// </summary>
-    public async Task RemuxAsync(StreamTicket ticket, HttpResponse response, double start, int audio, bool transcodeVideo, string? player, CancellationToken ct)
+    public async Task RemuxAsync(StreamTicket ticket, HttpResponse response, double start, int audio, bool transcodeVideo, string? player, long maxBitrate, CancellationToken ct)
     {
         string ffmpeg = _paths.Ffmpeg ?? throw new InvalidOperationException("Jellyfin's ffmpeg wasn't found.");
         string url = await TicketStore.ResolveAsync(ticket, false, ct).ConfigureAwait(false);
@@ -200,102 +205,151 @@ public sealed class MediaTools
         string audioCodec = audioTrack?["codec"]?.GetValue<string>() ?? string.Empty;
         int channels = audioTrack?["channels"]?.GetValue<int>() ?? 0;
 
+        // Converted video gets the bitrate limit minus the audio; it also drops to 720p / 480p at low limits.
+        long videoBitrate = maxBitrate > 0 ? Math.Max(400_000, maxBitrate - 192_000) : 0;
+        int height = VideoEncoders.HeightFor(Plugin.Settings.MaxTranscodeHeight, videoBitrate);
+
         // ffmpeg seeks ~0.13 s before -ss when a file has B-frames, so seeking exactly onto a keyframe lands
         // on the one before it (often 10 s earlier). Seeking a little past it and keeping the source
         // timestamps (-copyts), shifted by exactly the keyframe time, makes output 0 = that keyframe.
         double seek = start > 0 && !transcodeVideo ? start + 0.25 : start;
-        var args = new List<string> { "-hide_banner", "-loglevel", "error", "-nostdin", "-copyts" };
-        AddInput(args, ticket, url, seek);
-        args.AddRange(["-map", "0:v:0", "-map", "0:a:" + Math.Max(0, audio).ToString(CultureInfo.InvariantCulture) + "?"]);
 
-        if (transcodeVideo)
+        List<string> Build(HardwareChoice? hw, out string encoder)
         {
-            int height = Math.Clamp(Plugin.Settings.MaxTranscodeHeight, 360, 2160);
-            args.AddRange([
-                "-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-maxrate", "15M", "-bufsize", "30M",
-                "-profile:v", "high", "-pix_fmt", "yuv420p",
-                "-vf", $"scale=-2:'min({height},ih)'",
-                "-force_key_frames", "expr:gte(t,n_forced*3)",
-            ]);
-        }
-        else
-        {
-            args.AddRange(["-c:v", "copy"]);
-            if (videoCodec is "hevc" or "h265")
+            var args = new List<string> { "-hide_banner", "-loglevel", "error", "-nostdin", "-copyts" };
+            encoder = "copy";
+            List<string>? video = null;
+            if (transcodeVideo)
             {
-                args.AddRange(["-tag:v", "hvc1"]);
+                var built = VideoEncoders.Build(hw, height, videoBitrate);
+                args.AddRange(built.Global);
+                video = built.Output;
+                encoder = built.Name;
             }
-        }
 
-        // Copied audio would start at the demuxer's position rather than the seek point, so it's only
-        // copied alongside copied video (both start at the keyframe).
-        if (!transcodeVideo && audioCodec == "aac" && channels is > 0 and <= 2)
-        {
-            args.AddRange(["-c:a", "copy"]);
-        }
-        else
-        {
-            args.AddRange(["-c:a", "aac", "-ac", "2", "-b:a", "192k"]);
-        }
+            AddInput(args, ticket, url, seek);
+            args.AddRange(["-map", "0:v:0", "-map", "0:a:" + Math.Max(0, audio).ToString(CultureInfo.InvariantCulture) + "?"]);
+            if (video != null)
+            {
+                args.AddRange(video);
+            }
+            else
+            {
+                args.AddRange(["-c:v", "copy"]);
+                if (videoCodec is "hevc" or "h265")
+                {
+                    args.AddRange(["-tag:v", "hvc1"]);
+                }
+            }
 
-        args.AddRange([
-            "-sn", "-dn", "-map_metadata", "-1", "-map_chapters", "-1", "-max_muxing_queue_size", "2048",
-            "-output_ts_offset", (-start).ToString("0.###", CultureInfo.InvariantCulture),
-            "-f", "mp4", "-movflags", "frag_keyframe+empty_moov+default_base_moof", "-frag_duration", "2000000",
-            "pipe:1",
-        ]);
+            // Copied audio would start at the demuxer's position rather than the seek point, so it's only
+            // copied alongside copied video (both start at the keyframe).
+            if (!transcodeVideo && audioCodec == "aac" && channels is > 0 and <= 2)
+            {
+                args.AddRange(["-c:a", "copy"]);
+            }
+            else
+            {
+                args.AddRange(["-c:a", "aac", "-ac", "2", "-b:a", "192k"]);
+            }
+
+            args.AddRange([
+                "-sn", "-dn", "-map_metadata", "-1", "-map_chapters", "-1", "-max_muxing_queue_size", "2048",
+                "-output_ts_offset", (-start).ToString("0.###", CultureInfo.InvariantCulture),
+                "-f", "mp4", "-movflags", "frag_keyframe+empty_moov+default_base_moof", "-frag_duration", "2000000",
+                "pipe:1",
+            ]);
+            return args;
+        }
 
         response.ContentType = "video/mp4";
         response.Headers.CacheControl = "no-store";
         response.Headers["Accept-Ranges"] = "none";
-        string kind = transcodeVideo ? "transcode" : "remux";
-        if (string.IsNullOrEmpty(player))
-        {
-            await PipeAsync(ffmpeg, args, response, kind, ticket, start, ct).ConfigureAwait(false);
-            return;
-        }
 
-        var session = new PlaybackSession(ticket.Id, start, CancellationTokenSource.CreateLinkedTokenSource(ct));
+        HardwareChoice? hardware = transcodeVideo && Plugin.Settings.UseHardwareEncoding && DateTime.UtcNow >= _hardwareOffUntil ? _server.Hardware : null;
+        PlaybackSession? session = string.IsNullOrEmpty(player) ? null : new PlaybackSession(ticket.Id, start, CancellationTokenSource.CreateLinkedTokenSource(ct));
+        CancellationToken token = session?.Token ?? ct;
         var subtitleArgs = new List<string>();
-        foreach (JsonNode? sub in (probe?["subs"] as JsonArray ?? []).Take(16))
+        if (session != null)
         {
-            if (sub?["text"]?.GetValue<bool>() == true && sub["index"] is JsonNode idx)
+            foreach (JsonNode? sub in (probe?["subs"] as JsonArray ?? []).Take(16))
             {
-                int track = idx.GetValue<int>();
-                string path = Path.Combine(SubtitleDir, $"{session.Id}-{track}.vtt");
-                session.SubtitleFiles[track] = path;
-                subtitleArgs.AddRange(["-map", "0:s:" + track.ToString(CultureInfo.InvariantCulture), "-c:s", "webvtt", "-flush_packets", "1", "-f", "webvtt", path]);
-            }
-        }
-
-        CancelPrevious(_sessions, player, session);
-        try
-        {
-            bool wrote = false;
-            if (subtitleArgs.Count > 0)
-            {
-                Directory.CreateDirectory(SubtitleDir);
-                wrote = await PipeAsync(ffmpeg, [.. args, .. subtitleArgs], response, kind, ticket, start, session.Token).ConfigureAwait(false);
-                if (!wrote && !session.Token.IsCancellationRequested)
+                if (sub?["text"]?.GetValue<bool>() == true && sub["index"] is JsonNode idx)
                 {
-                    // A subtitle track ffmpeg can't convert fails the whole run: play without them.
-                    _log.LogInformation("AIO Stream: retrying the {Kind} without subtitle tracks", kind);
-                    session.SubtitleFiles.Clear();
-                    response.StatusCode = StatusCodes.Status200OK;
+                    int track = idx.GetValue<int>();
+                    string path = Path.Combine(SubtitleDir, $"{session.Id}-{track}.vtt");
+                    session.SubtitleFiles[track] = path;
+                    subtitleArgs.AddRange(["-map", "0:s:" + track.ToString(CultureInfo.InvariantCulture), "-c:s", "webvtt", "-flush_packets", "1", "-f", "webvtt", path]);
                 }
             }
 
-            if (!wrote && !session.Token.IsCancellationRequested)
+            CancelPrevious(_sessions, player!, session);
+        }
+
+        // Most capable first; each later attempt drops what may have made ffmpeg fail to start.
+        var attempts = new List<(HardwareChoice? Hw, bool Subs)>();
+        foreach (HardwareChoice? hw in hardware != null ? new[] { hardware, null } : new HardwareChoice?[] { null })
+        {
+            if (subtitleArgs.Count > 0)
             {
-                await PipeAsync(ffmpeg, args, response, kind, ticket, start, session.Token).ConfigureAwait(false);
+                attempts.Add((hw, true));
+            }
+
+            attempts.Add((hw, false));
+        }
+
+        try
+        {
+            if (subtitleArgs.Count > 0)
+            {
+                Directory.CreateDirectory(SubtitleDir);
+            }
+
+            for (int i = 0; i < attempts.Count && !token.IsCancellationRequested; i++)
+            {
+                (HardwareChoice? hw, bool subs) = attempts[i];
+                if (i > 0)
+                {
+                    response.StatusCode = StatusCodes.Status200OK;
+                    if (!subs)
+                    {
+                        session?.SubtitleFiles.Clear();
+                    }
+                }
+
+                List<string> args = Build(hw, out string encoder);
+                string kind = transcodeVideo ? $"transcode ({encoder}{(videoBitrate > 0 ? ", " + (maxBitrate / 1_000_000.0).ToString("0.#", CultureInfo.InvariantCulture) + " Mbps" : string.Empty)})" : "remux";
+                if (await PipeAsync(ffmpeg, subs ? [.. args, .. subtitleArgs] : args, response, kind, ticket, start, token).ConfigureAwait(false))
+                {
+                    return;
+                }
+
+                if (token.IsCancellationRequested)
+                {
+                    return;
+                }
+
+                if (hw != null && (i + 1 >= attempts.Count || attempts[i + 1].Hw == null))
+                {
+                    // The hardware encoder doesn't work here (no device access, driver...): use the CPU for a while.
+                    _hardwareOffUntil = DateTime.UtcNow.AddMinutes(30);
+                    _log.LogWarning("AIO Stream: hardware encoding ({Type}) failed; converting on the CPU for the next 30 minutes", hw.Type);
+                }
+                else if (subs)
+                {
+                    _log.LogInformation("AIO Stream: retrying without subtitle tracks");
+                }
             }
         }
         finally
         {
-            session.Done = true;
-            _sessions.TryRemove(new KeyValuePair<string, PlaybackSession>(player, session));
-            session.Dispose();
-            _ = DeleteLaterAsync(session.SubtitleFiles.Values.ToList());
+            if (session != null)
+            {
+                session.Done = true;
+                _sessions.TryRemove(new KeyValuePair<string, PlaybackSession>(player!, session));
+                session.Dispose();
+                _ = DeleteLaterAsync(session.SubtitleFiles.Values.ToList());
+            }
         }
     }
 
@@ -742,6 +796,16 @@ public sealed class MediaTools
         if (double.TryParse(format?["duration"]?.GetValue<string>(), NumberStyles.Float, CultureInfo.InvariantCulture, out double duration))
         {
             result["duration"] = duration;
+        }
+
+        // Overall bitrate (bits per second), for the page's bitrate limit.
+        if (long.TryParse(format?["bit_rate"]?.GetValue<string>(), NumberStyles.Integer, CultureInfo.InvariantCulture, out long bitrate) && bitrate > 0)
+        {
+            result["bitrate"] = bitrate;
+        }
+        else if (duration > 0 && long.TryParse(format?["size"]?.GetValue<string>(), NumberStyles.Integer, CultureInfo.InvariantCulture, out long size) && size > 0)
+        {
+            result["bitrate"] = (long)(size * 8 / duration);
         }
 
         var audio = new JsonArray();

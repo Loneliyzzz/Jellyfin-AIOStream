@@ -34,6 +34,21 @@ public class PluginConfiguration : BasePluginConfiguration
     /// <summary>Largest height video is scaled to when it has to be converted.</summary>
     public int MaxTranscodeHeight { get; set; } = 1080;
 
+    /// <summary>
+    /// Convert video with the hardware acceleration chosen in Jellyfin (Dashboard > Playback > Transcoding),
+    /// falling back to the CPU when it doesn't work.
+    /// </summary>
+    public bool UseHardwareEncoding { get; set; } = true;
+
+    /// <summary>Bitrate limit for viewers on the local network, in Mbps (0 = none).</summary>
+    public double LocalBitrateMbps { get; set; }
+
+    /// <summary>
+    /// Bitrate limit for viewers outside the local network, in Mbps. 0 follows Jellyfin's "Internet streaming
+    /// bitrate limit" (and each user's own limit). Files above the limit are converted down to it.
+    /// </summary>
+    public double InternetBitrateMbps { get; set; }
+
     /// <summary>How long catalogs and title details are reused.</summary>
     public int CacheMinutes { get; set; } = 30;
 
