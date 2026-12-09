@@ -1,0 +1,69 @@
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Plugin version, four parts (e.g. 1.0.0.0)"
+        required: true
+      changelog:
+        description: "Changelog text shown in Jellyfin"
+        required: false
+        default: "Release"
+
+permissions:
+  contents: write
+
+env:
+  PROJECT: Jellyfin.Plugin.AioStream
+  TARGET_ABI: "12.0.0.0"
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Build
+        run: |
+          V="${{ inputs.version }}"
+          dotnet publish "$PROJECT" -c Release -o out \
+            -p:AssemblyVersion="$V" -p:FileVersion="$V" -p:Version="$V"
+          mkdir pkg
+          cp "out/$PROJECT.dll" pkg/
+          (cd pkg && zip "../${PROJECT}_${V}.zip" "$PROJECT.dll")
+          echo "ZIP=${PROJECT}_${V}.zip" >> "$GITHUB_ENV"
+          echo "MD5=$(md5sum "${PROJECT}_${V}.zip" | cut -d' ' -f1 | tr a-f A-F)" >> "$GITHUB_ENV"
+
+      - name: Create GitHub release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ inputs.version }}
+          name: v${{ inputs.version }}
+          body: ${{ inputs.changelog }}
+          target_commitish: main
+          files: ${{ env.ZIP }}
+
+      - name: Update manifest.json
+        env:
+          CHANGELOG: ${{ inputs.changelog }}
+        run: |
+          V="${{ inputs.version }}"
+          URL="https://github.com/${{ github.repository }}/releases/download/v${V}/${ZIP}"
+          TS="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          jq --arg v "$V" --arg cl "$CHANGELOG" --arg abi "$TARGET_ABI" \
+             --arg url "$URL" --arg md5 "$MD5" --arg ts "$TS" \
+             '.[0].versions = ([{version:$v, changelog:$cl, targetAbi:$abi, sourceUrl:$url, checksum:$md5, timestamp:$ts}]
+                               + [.[0].versions[] | select(.version != $v)])' \
+             manifest.json > manifest.tmp && mv manifest.tmp manifest.json
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add manifest.json
+          git commit -m "Add v${V} to manifest"
+          git push origin main

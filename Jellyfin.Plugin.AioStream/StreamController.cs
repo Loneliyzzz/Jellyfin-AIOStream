@@ -1,0 +1,703 @@
+using System.Globalization;
+using System.Net;
+using System.Net.Mime;
+using System.Reflection;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using MediaBrowser.Common.Api;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.Logging;
+
+namespace Jellyfin.Plugin.AioStream;
+
+/// <summary>
+/// The Stream page and its API.
+///
+/// The page and the button script are anonymous (a plain page load carries no Jellyfin token); the
+/// page then calls the API with the signed-in user's token. The playback endpoints take a ticket
+/// instead of a token, because a video element can't send headers: tickets are random, short-lived
+/// and only handed out to signed-in users by <see cref="GetStreams"/>.
+/// </summary>
+[ApiController]
+[Route("AioStream")]
+[Authorize]
+public class StreamController : ControllerBase
+{
+    private static readonly HttpClient Relay = new(new SocketsHttpHandler
+    {
+        AllowAutoRedirect = true,
+        MaxAutomaticRedirections = 8,
+        ConnectTimeout = TimeSpan.FromSeconds(15),
+        PooledConnectionLifetime = TimeSpan.FromMinutes(5),
+    })
+    {
+        Timeout = Timeout.InfiniteTimeSpan,
+    };
+
+    private readonly AioClient _aio;
+    private readonly TicketStore _tickets;
+    private readonly MediaTools _media;
+    private readonly ILogger<StreamController> _log;
+
+    public StreamController(AioClient aio, TicketStore tickets, MediaTools media, ILogger<StreamController> log)
+    {
+        _aio = aio;
+        _tickets = tickets;
+        _media = media;
+        _log = log;
+    }
+
+    // ---------------------------------------------------------------- page + button
+
+    [HttpGet("Web")]
+    [AllowAnonymous]
+    [Produces(MediaTypeNames.Text.Html)]
+    public ActionResult GetPage()
+    {
+        string? html = Resource("streamPage.html");
+        if (html == null)
+        {
+            return NotFound();
+        }
+
+        Response.Headers.CacheControl = "no-cache";
+        return Content(html, MediaTypeNames.Text.Html);
+    }
+
+    /// <summary>The header button. Loaded by File Transformation's index.html patch or JavaScript Injector.</summary>
+    [HttpGet("Button.js")]
+    [AllowAnonymous]
+    [Produces("application/javascript")]
+    public ActionResult GetButtonScript()
+    {
+        string? js = Resource("button.js");
+        if (js == null)
+        {
+            return NotFound();
+        }
+
+        PluginConfiguration c = Plugin.Settings;
+        string settings = JsonSerializer.Serialize(new
+        {
+            configured = AioClient.BaseUrl(c.ManifestUrl) != null,
+            adminOnly = c.AdminOnly,
+            everywhere = c.ButtonEverywhere,
+        });
+        Response.Headers.CacheControl = "no-cache";
+        return Content("window.__aioStreamSettings=" + settings + ";\n" + js, "application/javascript");
+    }
+
+    // ---------------------------------------------------------------- browsing
+
+    /// <summary>What the page needs to start: the addon's catalogs and the playback options.</summary>
+    [HttpGet("Config")]
+    [Produces(MediaTypeNames.Application.Json)]
+    public async Task<ActionResult> GetConfig(CancellationToken ct)
+    {
+        if (Forbidden())
+        {
+            return Forbid();
+        }
+
+        PluginConfiguration c = Plugin.Settings;
+        var result = new JsonObject
+        {
+            ["configured"] = AioClient.BaseUrl(c.ManifestUrl) != null,
+            ["proxy"] = c.ProxyStreams,
+            ["remux"] = c.ProxyStreams && c.AllowRemux && _media.HasFfmpeg,
+            ["transcode"] = c.ProxyStreams && c.AllowRemux && c.AllowVideoTranscode && _media.HasFfmpeg,
+            ["probe"] = c.ProxyStreams && _media.HasFfprobe,
+            ["embeddedSubs"] = c.ProxyStreams && _media.HasFfmpeg,
+            ["homeRows"] = Math.Clamp(c.HomeRows, 1, 50),
+            ["isAdmin"] = User.IsInRole("Administrator"),
+        };
+        if (result["configured"]!.GetValue<bool>() == false)
+        {
+            return Content(result.ToJsonString(), MediaTypeNames.Application.Json);
+        }
+
+        try
+        {
+            JsonObject? manifest = await _aio.GetManifestAsync(ct).ConfigureAwait(false);
+            result["addon"] = new JsonObject
+            {
+                ["name"] = manifest?["name"]?.DeepClone(),
+                ["version"] = manifest?["version"]?.DeepClone(),
+                ["logo"] = manifest?["logo"]?.DeepClone(),
+            };
+            result["catalogs"] = Catalogs(manifest);
+            result["resources"] = Resources(manifest);
+            result["types"] = manifest?["types"]?.DeepClone() ?? new JsonArray();
+        }
+        catch (AddonUnavailableException ex)
+        {
+            result["error"] = ex.Message;
+        }
+
+        return Content(result.ToJsonString(), MediaTypeNames.Application.Json);
+    }
+
+    [HttpGet("Catalog")]
+    [Produces(MediaTypeNames.Application.Json)]
+    public Task<ActionResult> GetCatalog(
+        [FromQuery] string type,
+        [FromQuery] string id,
+        [FromQuery] string? search,
+        [FromQuery] string? genre,
+        [FromQuery] int skip,
+        CancellationToken ct)
+        => Addon(async () =>
+        {
+            JsonObject? catalog = await _aio.GetCatalogAsync(type, id, AioClient.Extra(search, skip, genre), ct).ConfigureAwait(false);
+            return catalog ?? new JsonObject { ["metas"] = new JsonArray() };
+        });
+
+    [HttpGet("Meta")]
+    [Produces(MediaTypeNames.Application.Json)]
+    public Task<ActionResult> GetMeta([FromQuery] string type, [FromQuery] string id, CancellationToken ct)
+        => Addon(async () =>
+        {
+            JsonObject? meta = await _aio.GetMetaAsync(type, id, ct).ConfigureAwait(false);
+            return meta ?? new JsonObject();
+        });
+
+    // ---------------------------------------------------------------- streams
+
+    /// <summary>
+    /// The addon's streams for a movie or episode, reduced to what the source list shows. Each playable
+    /// stream gets a ticket; the link itself stays here unless direct play is configured.
+    /// </summary>
+    [HttpGet("Streams")]
+    [Produces(MediaTypeNames.Application.Json)]
+    public Task<ActionResult> GetStreams([FromQuery] string type, [FromQuery] string id, CancellationToken ct)
+        => Addon(async () =>
+        {
+            JsonObject? reply = await _aio.GetStreamsAsync(type, id, ct).ConfigureAwait(false);
+            var streams = new JsonArray();
+            var subtitles = new JsonArray();
+            string? firstError = null;
+            bool direct = !Plugin.Settings.ProxyStreams;
+
+            foreach (JsonObject s in (reply?["streams"] as JsonArray ?? []).OfType<JsonObject>())
+            {
+                JsonObject? data = s["streamData"] as JsonObject;
+                JsonObject? hints = s["behaviorHints"] as JsonObject;
+                string? url = Str(s["url"]);
+                string? error = Str(data?["error"]?["title"]);
+                if (error != null || !TicketStore.IsHttp(url))
+                {
+                    firstError ??= error ?? (s["infoHash"] != null ? "Only torrent results came back: AIOStreams needs a debrid service to give playable links." : null);
+                    continue;
+                }
+
+                var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                if (hints?["proxyHeaders"]?["request"] is JsonObject req)
+                {
+                    foreach (var kv in req)
+                    {
+                        if (Str(kv.Value) is { } v)
+                        {
+                            headers[kv.Key] = v;
+                        }
+                    }
+                }
+
+                string? filename = Str(data?["filename"]) ?? Str(hints?["filename"]);
+                StreamTicket ticket = _tickets.Create(url!, headers, filename);
+                JsonObject? parsed = data?["parsedFile"] as JsonObject;
+                var item = new JsonObject
+                {
+                    ["ticket"] = ticket.Id,
+                    ["name"] = Str(s["name"]) ?? string.Empty,
+                    ["description"] = Str(s["description"]) ?? Str(s["title"]) ?? string.Empty,
+                    ["filename"] = filename,
+                    ["size"] = Num(data?["size"]) ?? Num(hints?["videoSize"]),
+                    ["resolution"] = Str(parsed?["resolution"]),
+                    ["quality"] = Str(parsed?["quality"]),
+                    ["encode"] = Str(parsed?["encode"]),
+                    ["visualTags"] = parsed?["visualTags"]?.DeepClone(),
+                    ["audioTags"] = parsed?["audioTags"]?.DeepClone(),
+                    ["languages"] = parsed?["languages"]?.DeepClone(),
+                    ["releaseGroup"] = Str(parsed?["releaseGroup"]),
+                    ["service"] = Str(data?["service"]?["id"]),
+                    ["cached"] = data?["service"]?["cached"]?.DeepClone(),
+                    ["kind"] = Str(data?["type"]),
+                    ["indexer"] = Str(data?["indexer"]),
+                    ["seeders"] = Num(data?["torrent"]?["seeders"]),
+                    ["duration"] = Num(data?["duration"]),
+                    ["notWebReady"] = hints?["notWebReady"]?.GetValueKind() == JsonValueKind.True,
+                };
+                if (direct && headers.Count == 0)
+                {
+                    item["url"] = url;
+                }
+
+                streams.Add(item);
+
+                foreach (JsonObject sub in (s["subtitles"] as JsonArray ?? []).OfType<JsonObject>())
+                {
+                    AddSubtitle(subtitles, sub);
+                }
+            }
+
+            var result = new JsonObject { ["streams"] = streams, ["subtitles"] = subtitles };
+            if (streams.Count == 0 && firstError != null)
+            {
+                result["error"] = firstError;
+            }
+
+            return result;
+        });
+
+    /// <summary>Subtitles from the addon's subtitles resource (e.g. OpenSubtitles wrapped by AIOStreams).</summary>
+    [HttpGet("Subtitles")]
+    [Produces(MediaTypeNames.Application.Json)]
+    public Task<ActionResult> GetSubtitles([FromQuery] string type, [FromQuery] string id, CancellationToken ct)
+        => Addon(async () =>
+        {
+            var list = new JsonArray();
+            JsonObject? reply = await _aio.GetSubtitlesAsync(type, id, ct).ConfigureAwait(false);
+            foreach (JsonObject sub in (reply?["subtitles"] as JsonArray ?? []).OfType<JsonObject>())
+            {
+                AddSubtitle(list, sub);
+            }
+
+            return new JsonObject { ["subtitles"] = list };
+        });
+
+    // ---------------------------------------------------------------- playback (ticket-gated)
+
+    /// <summary>Tracks and duration, so the page can decide between direct play, repackaging and converting.</summary>
+    [HttpGet("Probe/{ticket}")]
+    [AllowAnonymous]
+    [Produces(MediaTypeNames.Application.Json)]
+    public async Task<ActionResult> Probe([FromRoute] string ticket, CancellationToken ct)
+    {
+        StreamTicket? t = _tickets.Get(ticket);
+        if (t == null || t.IsSubtitle)
+        {
+            return NotFound();
+        }
+
+        try
+        {
+            string? probe = await _media.ProbeAsync(t, ct).ConfigureAwait(false);
+            return Content(probe ?? "{}", MediaTypeNames.Application.Json);
+        }
+        catch (HttpRequestException ex)
+        {
+            return Problem(ex.Message, statusCode: StatusCodes.Status502BadGateway);
+        }
+    }
+
+    [HttpGet("Keyframe/{ticket}")]
+    [AllowAnonymous]
+    [Produces(MediaTypeNames.Application.Json)]
+    public async Task<ActionResult> Keyframe([FromRoute] string ticket, [FromQuery] double t, CancellationToken ct)
+    {
+        StreamTicket? st = _tickets.Get(ticket);
+        if (st == null || st.IsSubtitle)
+        {
+            return NotFound();
+        }
+
+        double k = await _media.KeyframeAsync(st, double.IsFinite(t) ? Math.Max(0, t) : 0, ct).ConfigureAwait(false);
+        return Content("{\"t\":" + k.ToString("0.###", CultureInfo.InvariantCulture) + "}", MediaTypeNames.Application.Json);
+    }
+
+    /// <summary>The file as is, relayed with range support (seekable; also what "Open in VLC" uses).</summary>
+    [HttpGet("Play/{ticket}")]
+    [HttpHead("Play/{ticket}")]
+    [HttpGet("Play/{ticket}/{name}")]
+    [HttpHead("Play/{ticket}/{name}")]
+    [AllowAnonymous]
+    public async Task Play([FromRoute] string ticket, CancellationToken ct)
+    {
+        StreamTicket? t = _tickets.Get(ticket);
+        if (t == null || t.IsSubtitle || !Plugin.Settings.ProxyStreams)
+        {
+            Response.StatusCode = StatusCodes.Status404NotFound;
+            return;
+        }
+
+        HttpContext.Features.Get<Microsoft.AspNetCore.Http.Features.IHttpResponseBodyFeature>()?.DisableBuffering();
+        for (int attempt = 0; attempt < 2; attempt++)
+        {
+            string url;
+            try
+            {
+                url = await TicketStore.ResolveAsync(t, attempt > 0, ct).ConfigureAwait(false);
+            }
+            catch (HttpRequestException ex)
+            {
+                _log.LogWarning("AIO Stream: resolving a stream failed: {Message}", ex.Message);
+                Response.StatusCode = StatusCodes.Status502BadGateway;
+                return;
+            }
+
+            using var request = new HttpRequestMessage(HttpMethods.IsHead(Request.Method) ? HttpMethod.Head : HttpMethod.Get, url);
+            TicketStore.AddHeaders(request, t.Headers);
+            if (Request.Headers.Range.Count > 0)
+            {
+                request.Headers.TryAddWithoutValidation("Range", Request.Headers.Range.ToString());
+            }
+
+            HttpResponseMessage upstream;
+            try
+            {
+                upstream = await Relay.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+            }
+            catch (HttpRequestException ex)
+            {
+                _log.LogWarning("AIO Stream: stream request failed: {Message}", ex.Message);
+                Response.StatusCode = StatusCodes.Status502BadGateway;
+                return;
+            }
+
+            using (upstream)
+            {
+                int status = (int)upstream.StatusCode;
+                if (status >= 400 && status != 416 && attempt == 0)
+                {
+                    continue; // the debrid link may have expired: resolve again once
+                }
+
+                Response.StatusCode = status;
+                var content = upstream.Content.Headers;
+                string type = content.ContentType?.MediaType ?? string.Empty;
+                if (type.Length == 0 || type == "application/octet-stream" || type == "binary/octet-stream")
+                {
+                    type = GuessType(t.Filename ?? url);
+                }
+
+                Response.ContentType = type;
+                if (content.ContentLength is long length)
+                {
+                    Response.ContentLength = length;
+                }
+
+                if (content.ContentRange != null)
+                {
+                    Response.Headers.ContentRange = content.ContentRange.ToString();
+                }
+
+                Response.Headers.AcceptRanges = "bytes";
+                Response.Headers.CacheControl = "no-store";
+                if (!string.IsNullOrEmpty(t.Filename))
+                {
+                    Response.Headers.ContentDisposition = "inline; filename*=UTF-8''" + Uri.EscapeDataString(t.Filename);
+                }
+
+                if (HttpMethods.IsHead(Request.Method))
+                {
+                    return;
+                }
+
+                try
+                {
+                    await using Stream body = await upstream.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+                    await body.CopyToAsync(Response.Body, 128 * 1024, ct).ConfigureAwait(false);
+                }
+                catch (Exception ex) when (ex is OperationCanceledException or IOException or HttpRequestException)
+                {
+                    // Seeking, pausing for long, or closing the player.
+                }
+
+                return;
+            }
+        }
+
+        Response.StatusCode = StatusCodes.Status502BadGateway;
+    }
+
+    /// <summary>Repackaged (or converted) for the browser with Jellyfin's ffmpeg, from <paramref name="t"/> seconds.</summary>
+    [HttpGet("Remux/{ticket}")]
+    [AllowAnonymous]
+    public async Task Remux([FromRoute] string ticket, [FromQuery] double t, [FromQuery] int a, [FromQuery] int vt, CancellationToken ct)
+    {
+        PluginConfiguration c = Plugin.Settings;
+        StreamTicket? st = _tickets.Get(ticket);
+        if (st == null || st.IsSubtitle || !c.ProxyStreams || !c.AllowRemux || !_media.HasFfmpeg)
+        {
+            Response.StatusCode = StatusCodes.Status404NotFound;
+            return;
+        }
+
+        bool transcode = vt == 1 && c.AllowVideoTranscode;
+        t = double.IsFinite(t) ? Math.Max(0, t) : 0;
+        try
+        {
+            if (st.Probe == null)
+            {
+                await _media.ProbeAsync(st, ct).ConfigureAwait(false);
+            }
+
+            await _media.RemuxAsync(st, Response, Math.Max(0, t), a, transcode, ct).ConfigureAwait(false);
+        }
+        catch (HttpRequestException ex)
+        {
+            _log.LogWarning("AIO Stream: remux failed to open the stream: {Message}", ex.Message);
+            if (!Response.HasStarted)
+            {
+                Response.StatusCode = StatusCodes.Status502BadGateway;
+            }
+        }
+    }
+
+    /// <summary>One of the file's own text subtitle tracks, as WebVTT streamed from <paramref name="t"/>.</summary>
+    [HttpGet("EmbeddedSub/{ticket}")]
+    [AllowAnonymous]
+    public async Task EmbeddedSubtitle([FromRoute] string ticket, [FromQuery] int s, [FromQuery] double t, CancellationToken ct)
+    {
+        StreamTicket? st = _tickets.Get(ticket);
+        if (st == null || st.IsSubtitle || !Plugin.Settings.ProxyStreams || !_media.HasFfmpeg)
+        {
+            Response.StatusCode = StatusCodes.Status404NotFound;
+            return;
+        }
+
+        try
+        {
+            await _media.ExtractSubtitleAsync(st, Response, s, double.IsFinite(t) ? Math.Max(0, t) : 0, ct).ConfigureAwait(false);
+        }
+        catch (HttpRequestException)
+        {
+            if (!Response.HasStarted)
+            {
+                Response.StatusCode = StatusCodes.Status502BadGateway;
+            }
+        }
+    }
+
+    /// <summary>An addon subtitle file, converted to WebVTT.</summary>
+    [HttpGet("Sub/{ticket}")]
+    [AllowAnonymous]
+    public async Task<ActionResult> AddonSubtitle([FromRoute] string ticket, CancellationToken ct)
+    {
+        StreamTicket? st = _tickets.Get(ticket);
+        if (st == null || !st.IsSubtitle)
+        {
+            return NotFound();
+        }
+
+        try
+        {
+            string? vtt = await _media.ConvertSubtitleAsync(st, ct).ConfigureAwait(false);
+            return vtt == null ? StatusCode(StatusCodes.Status502BadGateway) : Content(vtt, "text/vtt; charset=utf-8");
+        }
+        catch (HttpRequestException)
+        {
+            return StatusCode(StatusCodes.Status502BadGateway);
+        }
+    }
+
+    // ---------------------------------------------------------------- admin
+
+    /// <summary>Settings page "Test": loads a manifest URL (the typed one, or the saved one) and lists its catalogs.</summary>
+    [HttpPost("Test")]
+    [Authorize(Policy = Policies.RequiresElevation)]
+    [Produces(MediaTypeNames.Application.Json)]
+    public async Task<ActionResult> Test([FromBody] TestRequest? body, CancellationToken ct)
+    {
+        string url = string.IsNullOrWhiteSpace(body?.ManifestUrl) ? Plugin.Settings.ManifestUrl : body!.ManifestUrl!;
+        (bool ok, string message, JsonObject? manifest) = await AioClient.TestAsync(url, ct).ConfigureAwait(false);
+        _aio.ClearCache();
+        var result = new JsonObject
+        {
+            ["ok"] = ok,
+            ["message"] = message,
+            ["ffmpeg"] = _media.HasFfmpeg,
+            ["ffprobe"] = _media.HasFfprobe,
+        };
+        if (manifest != null)
+        {
+            result["name"] = manifest["name"]?.DeepClone();
+            result["version"] = manifest["version"]?.DeepClone();
+            result["catalogs"] = Catalogs(manifest);
+            result["resources"] = Resources(manifest);
+        }
+
+        return Content(result.ToJsonString(), MediaTypeNames.Application.Json);
+    }
+
+    public sealed class TestRequest
+    {
+        public string? ManifestUrl { get; set; }
+    }
+
+    // ---------------------------------------------------------------- helpers
+
+    private bool Forbidden() => Plugin.Settings.AdminOnly && !User.IsInRole("Administrator");
+
+    private async Task<ActionResult> Addon(Func<Task<JsonObject>> work)
+    {
+        if (Forbidden())
+        {
+            return Forbid();
+        }
+
+        try
+        {
+            JsonObject result = await work().ConfigureAwait(false);
+            return Content(result.ToJsonString(), MediaTypeNames.Application.Json);
+        }
+        catch (AddonNotConfiguredException ex)
+        {
+            return Problem(ex.Message, statusCode: StatusCodes.Status503ServiceUnavailable);
+        }
+        catch (AddonUnavailableException ex)
+        {
+            return Problem(ex.Message, statusCode: StatusCodes.Status502BadGateway);
+        }
+    }
+
+    private void AddSubtitle(JsonArray into, JsonObject sub)
+    {
+        string? url = Str(sub["url"]);
+        if (!TicketStore.IsHttp(url))
+        {
+            return;
+        }
+
+        StreamTicket ticket = _tickets.Create(url!, null, null, isSubtitle: true);
+        if (into.OfType<JsonObject>().Any(x => Str(x["ticket"]) == ticket.Id))
+        {
+            return;
+        }
+
+        into.Add(new JsonObject
+        {
+            ["ticket"] = ticket.Id,
+            ["lang"] = Str(sub["lang"]) ?? string.Empty,
+            ["label"] = Str(sub["label"]) ?? Str(sub["id"]) ?? string.Empty,
+        });
+    }
+
+    /// <summary>The manifest's catalogs: which can be browsed without input and which can search.</summary>
+    private static JsonArray Catalogs(JsonObject? manifest)
+    {
+        var list = new JsonArray();
+        foreach (JsonObject c in (manifest?["catalogs"] as JsonArray ?? []).OfType<JsonObject>())
+        {
+            string? type = Str(c["type"]);
+            string? id = Str(c["id"]);
+            if (type == null || id == null)
+            {
+                continue;
+            }
+
+            bool searchable = false, required = false, skip = false;
+            var genres = new JsonArray();
+            foreach (JsonObject e in (c["extra"] as JsonArray ?? []).OfType<JsonObject>())
+            {
+                string? name = Str(e["name"]);
+                bool isRequired = e["isRequired"]?.GetValueKind() == JsonValueKind.True;
+                searchable |= name == "search";
+                skip |= name == "skip";
+                if (name == "genre")
+                {
+                    foreach (JsonNode? g in e["options"] as JsonArray ?? [])
+                    {
+                        if (Str(g) is { } gs)
+                        {
+                            genres.Add(gs);
+                        }
+                    }
+                }
+
+                required |= isRequired && name != "skip";
+            }
+
+            // Older manifests list required / supported extras as plain name arrays.
+            foreach (JsonNode? n in c["extraRequired"] as JsonArray ?? [])
+            {
+                required |= Str(n) is { } r && r != "skip";
+            }
+
+            foreach (JsonNode? n in c["extraSupported"] as JsonArray ?? [])
+            {
+                searchable |= Str(n) == "search";
+                skip |= Str(n) == "skip";
+            }
+
+            // A catalog that needs "search" is a search catalog; one that needs anything else can't be browsed.
+            bool searchOnly = required && searchable;
+            list.Add(new JsonObject
+            {
+                ["type"] = type,
+                ["id"] = id,
+                ["name"] = Str(c["name"]) ?? id,
+                ["searchable"] = searchable,
+                ["browsable"] = !required,
+                ["searchOnly"] = searchOnly,
+                ["paged"] = skip,
+                ["genres"] = genres,
+            });
+        }
+
+        return list;
+    }
+
+    private static JsonArray Resources(JsonObject? manifest)
+    {
+        var list = new JsonArray();
+        foreach (JsonNode? r in manifest?["resources"] as JsonArray ?? [])
+        {
+            string? name = r is JsonObject o ? Str(o["name"]) : Str(r);
+            if (name != null && !list.Any(x => Str(x) == name))
+            {
+                list.Add(name);
+            }
+        }
+
+        return list;
+    }
+
+    private static string? Str(JsonNode? node)
+        => node is JsonValue v && v.GetValueKind() == JsonValueKind.String ? v.GetValue<string>() : null;
+
+    private static double? Num(JsonNode? node)
+    {
+        if (node is not JsonValue v)
+        {
+            return null;
+        }
+
+        return v.GetValueKind() switch
+        {
+            JsonValueKind.Number => v.GetValue<double>(),
+            JsonValueKind.String when double.TryParse(v.GetValue<string>(), NumberStyles.Float, CultureInfo.InvariantCulture, out double d) => d,
+            _ => null,
+        };
+    }
+
+    private static string GuessType(string name)
+    {
+        string ext = Path.GetExtension(new string(name.TakeWhile(ch => ch != '?').ToArray())).ToLowerInvariant();
+        return ext switch
+        {
+            ".mp4" or ".m4v" => "video/mp4",
+            ".webm" => "video/webm",
+            ".mkv" => "video/x-matroska",
+            ".mov" => "video/quicktime",
+            ".avi" => "video/x-msvideo",
+            ".ts" or ".m2ts" => "video/mp2t",
+            _ => "application/octet-stream",
+        };
+    }
+
+    private static string? Resource(string name)
+    {
+        Assembly assembly = typeof(StreamController).Assembly;
+        using Stream? stream = assembly.GetManifestResourceStream($"{typeof(Plugin).Namespace}.Configuration.{name}");
+        if (stream == null)
+        {
+            return null;
+        }
+
+        using StreamReader reader = new(stream);
+        return reader.ReadToEnd();
+    }
+}

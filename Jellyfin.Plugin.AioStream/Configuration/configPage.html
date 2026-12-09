@@ -1,0 +1,222 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="utf-8">
+    <title>AIO Stream</title>
+</head>
+<body>
+<div id="AioStreamPage" data-role="page" class="page type-interior pluginConfigurationPage"
+     data-require="emby-input,emby-button,emby-checkbox,emby-select">
+    <div data-role="content">
+        <div class="content-primary">
+            <form id="AioStreamForm">
+                <div class="fieldDescription" style="margin-bottom:1.4em;line-height:1.6">
+                    Adds a <b>Stream (ALPHA)</b> button to Jellyfin's home page. It opens a page where users search and stream
+                    from your AIOStreams addon, with your debrid service doing the work. The manifest URL stays on the server:
+                    browsers only ever talk to Jellyfin.
+                </div>
+
+                <h3 class="sectionTitle">AIOStreams</h3>
+                <div class="inputContainer">
+                    <label class="inputLabel inputLabelUnfocused" for="asManifest">Manifest URL</label>
+                    <input id="asManifest" type="password" autocomplete="off" spellcheck="false" is="emby-input" />
+                    <div class="fieldDescription">
+                        From AIOStreams' configure page after saving: the "Copy manifest URL" link, ending in <code>/manifest.json</code>.
+                        It contains your AIOStreams config (debrid keys included), so treat it like a password.
+                    </div>
+                </div>
+                <div style="display:flex;gap:.6em;flex-wrap:wrap;margin:-.6em 0 1.4em">
+                    <button type="button" is="emby-button" class="raised" id="asShow"><span>Show</span></button>
+                    <button type="button" is="emby-button" class="raised" id="asTest"><span>Test</span></button>
+                    <a is="emby-linkbutton" class="raised button-alt" id="asOpen" target="_blank" style="display:inline-flex;align-items:center;text-decoration:none"><span>Open Stream</span></a>
+                </div>
+                <div id="asTestResult" class="fieldDescription" style="display:none;margin:-.6em 0 1.6em;padding:1em;border-radius:.3em;background:rgba(255,255,255,.05);line-height:1.6"></div>
+                <div class="fieldDescription" style="margin:-.6em 0 1.6em;line-height:1.6">
+                    For search, AIOStreams needs a catalog with search (for example the TMDB addon). Catalogs you turn on in AIOStreams become rows on the Stream page.
+                </div>
+
+                <h3 class="sectionTitle">Button</h3>
+                <div class="checkboxContainer checkboxContainer-withDescription">
+                    <label class="emby-checkbox-label">
+                        <input id="asInject" type="checkbox" is="emby-checkbox" />
+                        <span>Add the button automatically</span>
+                    </label>
+                    <div class="fieldDescription checkboxFieldDescription">Uses the File Transformation plugin (installed with Home Screen Sections). Without it, use the JavaScript Injector snippet below. After changing this, hard-refresh the browser.</div>
+                </div>
+                <div class="checkboxContainer checkboxContainer-withDescription">
+                    <label class="emby-checkbox-label">
+                        <input id="asEverywhere" type="checkbox" is="emby-checkbox" />
+                        <span>Show the button on every page</span>
+                    </label>
+                    <div class="fieldDescription checkboxFieldDescription">Off: only on the home page.</div>
+                </div>
+                <div class="checkboxContainer checkboxContainer-withDescription">
+                    <label class="emby-checkbox-label">
+                        <input id="asAdminOnly" type="checkbox" is="emby-checkbox" />
+                        <span>Administrators only</span>
+                    </label>
+                    <div class="fieldDescription checkboxFieldDescription">Hide the button from other users and refuse their requests.</div>
+                </div>
+                <details style="margin:0 0 1.8em">
+                    <summary style="cursor:pointer;margin-bottom:.6em">JavaScript Injector snippet</summary>
+                    <div class="fieldDescription" style="line-height:1.6">If File Transformation isn't installed: Dashboard &gt; JavaScript Injector &gt; add a script (enabled, for all users) with:</div>
+                    <pre id="asSnippet" style="white-space:pre-wrap;word-break:break-all;background:rgba(0,0,0,.35);padding:.8em 1em;border-radius:.3em;user-select:all">(function(){var b=location.pathname.split('/web/')[0];var s=document.createElement('script');
+s.src=b+'/AioStream/Button.js';document.head.appendChild(s);})();</pre>
+                </details>
+
+                <h3 class="sectionTitle">Playback</h3>
+                <div class="checkboxContainer checkboxContainer-withDescription">
+                    <label class="emby-checkbox-label">
+                        <input id="asProxy" type="checkbox" is="emby-checkbox" />
+                        <span>Play through the server</span>
+                    </label>
+                    <div class="fieldDescription checkboxFieldDescription">Recommended. Streams pass through Jellyfin, so your debrid service sees one IP and browsers never get the debrid links. Uses your server's upload bandwidth. Off: browsers play links directly, which only works for browser-friendly files and turns off everything below.</div>
+                </div>
+                <div class="checkboxContainer checkboxContainer-withDescription">
+                    <label class="emby-checkbox-label">
+                        <input id="asRemux" type="checkbox" is="emby-checkbox" />
+                        <span>Repackage files browsers can't open</span>
+                    </label>
+                    <div class="fieldDescription checkboxFieldDescription">MKV files and AC3/DTS/TrueHD audio are repackaged with Jellyfin's ffmpeg (video copied, audio to AAC). Light on the CPU. Also needed for choosing audio tracks and for subtitles inside the file.</div>
+                </div>
+                <div class="checkboxContainer checkboxContainer-withDescription">
+                    <label class="emby-checkbox-label">
+                        <input id="asTranscode" type="checkbox" is="emby-checkbox" />
+                        <span>Convert video browsers can't decode</span>
+                    </label>
+                    <div class="fieldDescription checkboxFieldDescription">For example 10-bit H.264 (common in anime) or HEVC in browsers without HEVC. Converts to H.264 on the CPU, which is heavy; no hardware acceleration yet.</div>
+                </div>
+                <div class="selectContainer">
+                    <label class="selectLabel" for="asHeight">Converted video size</label>
+                    <select id="asHeight" is="emby-select">
+                        <option value="720">720p</option>
+                        <option value="1080">1080p</option>
+                        <option value="1440">1440p</option>
+                        <option value="2160">4K</option>
+                    </select>
+                </div>
+
+                <h3 class="sectionTitle">Advanced</h3>
+                <div class="inputContainer">
+                    <label class="inputLabel inputLabelUnfocused" for="asRows">Rows on the Stream home</label>
+                    <input id="asRows" type="number" min="1" max="50" is="emby-input" />
+                </div>
+                <div class="inputContainer">
+                    <label class="inputLabel inputLabelUnfocused" for="asCache">Cache minutes</label>
+                    <input id="asCache" type="number" min="1" max="1440" is="emby-input" />
+                    <div class="fieldDescription">How long catalogs and title details are reused. Sources are always fetched fresh after 5 minutes.</div>
+                </div>
+                <div class="inputContainer">
+                    <label class="inputLabel inputLabelUnfocused" for="asTimeout">AIOStreams timeout (seconds)</label>
+                    <input id="asTimeout" type="number" min="5" max="300" is="emby-input" />
+                    <div class="fieldDescription">Finding sources can take a while; this is how long to wait. Lowering AIOStreams' own addon timeout makes sources appear faster.</div>
+                </div>
+
+                <button type="submit" is="emby-button" class="raised button-submit block"><span>Save</span></button>
+            </form>
+        </div>
+    </div>
+    <script type="text/javascript">
+        (function () {
+            var pluginId = 'c5baa53e-ecf4-480d-a78b-06452bc0e7a2';
+            var page = document.querySelector('#AioStreamPage');
+            var $ = function (s) { return page.querySelector(s); };
+
+            function esc(s) {
+                return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; });
+            }
+            function syncPlayback() {
+                var proxy = $('#asProxy').checked;
+                $('#asRemux').disabled = !proxy;
+                $('#asTranscode').disabled = !proxy || !$('#asRemux').checked;
+            }
+
+            page.addEventListener('pageshow', function () {
+                Dashboard.showLoadingMsg();
+                $('#asOpen').href = ApiClient.getUrl('AioStream/Web');
+                ApiClient.getPluginConfiguration(pluginId).then(function (c) {
+                    $('#asManifest').value = c.ManifestUrl || '';
+                    $('#asInject').checked = c.InjectButton !== false;
+                    $('#asEverywhere').checked = !!c.ButtonEverywhere;
+                    $('#asAdminOnly').checked = !!c.AdminOnly;
+                    $('#asProxy').checked = c.ProxyStreams !== false;
+                    $('#asRemux').checked = c.AllowRemux !== false;
+                    $('#asTranscode').checked = c.AllowVideoTranscode !== false;
+                    $('#asHeight').value = String(c.MaxTranscodeHeight || 1080);
+                    $('#asRows').value = c.HomeRows || 12;
+                    $('#asCache').value = c.CacheMinutes || 30;
+                    $('#asTimeout').value = c.AddonTimeoutSeconds || 30;
+                    syncPlayback();
+                    Dashboard.hideLoadingMsg();
+                });
+            });
+
+            $('#asProxy').addEventListener('change', syncPlayback);
+            $('#asRemux').addEventListener('change', syncPlayback);
+            $('#asShow').addEventListener('click', function () {
+                var input = $('#asManifest');
+                var show = input.type === 'password';
+                input.type = show ? 'text' : 'password';
+                this.querySelector('span').textContent = show ? 'Hide' : 'Show';
+            });
+            $('#asTest').addEventListener('click', function () {
+                var out = $('#asTestResult');
+                out.style.display = 'block';
+                out.textContent = 'Testing…';
+                ApiClient.ajax({
+                    type: 'POST',
+                    url: ApiClient.getUrl('AioStream/Test'),
+                    data: JSON.stringify({ ManifestUrl: $('#asManifest').value.trim() }),
+                    contentType: 'application/json',
+                    dataType: 'json'
+                }).then(function (r) {
+                    if (!r.ok) {
+                        out.innerHTML = '<b style="color:#ff6b6b">Not working:</b> ' + esc(r.message);
+                        return;
+                    }
+                    var cats = r.catalogs || [];
+                    var search = cats.filter(function (c) { return c.searchable; });
+                    var rows = cats.filter(function (c) { return c.browsable; });
+                    var res = r.resources || [];
+                    out.innerHTML =
+                        '<b style="color:#4caf50">Connected</b> to ' + esc(r.name || 'the addon') + (r.version ? ' ' + esc(r.version) : '') + '.<br>' +
+                        'Rows: ' + (rows.length ? esc(rows.map(function (c) { return c.name + ' (' + c.type + ')'; }).join(', ')) : 'none') + '<br>' +
+                        'Search: ' + (search.length ? esc(search.map(function (c) { return c.name + ' (' + c.type + ')'; }).join(', ')) : '<span style="color:#ffb74d">no searchable catalog - turn on a TMDB catalog in AIOStreams</span>') + '<br>' +
+                        'Streams: ' + (res.indexOf('stream') >= 0 ? 'yes' : '<span style="color:#ff6b6b">this addon doesn\'t provide streams</span>') +
+                        ' &middot; Subtitles: ' + (res.indexOf('subtitles') >= 0 ? 'yes' : 'no') + '<br>' +
+                        'Jellyfin ffmpeg: ' + (r.ffmpeg ? 'found' : '<span style="color:#ffb74d">not found - repackaging and converting are off</span>') +
+                        ' &middot; ffprobe: ' + (r.ffprobe ? 'found' : '<span style="color:#ffb74d">not found</span>') +
+                        '<br><span style="opacity:.7">Save to use this URL.</span>';
+                }, function () {
+                    out.innerHTML = '<b style="color:#ff6b6b">The test request failed.</b> Check that the plugin is loaded (restart Jellyfin after installing).';
+                });
+            });
+
+            $('#AioStreamForm').addEventListener('submit', function (e) {
+                e.preventDefault();
+                Dashboard.showLoadingMsg();
+                ApiClient.getPluginConfiguration(pluginId).then(function (c) {
+                    var num = function (sel, def, lo, hi) {
+                        var v = parseInt($(sel).value, 10);
+                        return Math.min(hi, Math.max(lo, isNaN(v) ? def : v));
+                    };
+                    c.ManifestUrl = $('#asManifest').value.trim();
+                    c.InjectButton = $('#asInject').checked;
+                    c.ButtonEverywhere = $('#asEverywhere').checked;
+                    c.AdminOnly = $('#asAdminOnly').checked;
+                    c.ProxyStreams = $('#asProxy').checked;
+                    c.AllowRemux = $('#asRemux').checked;
+                    c.AllowVideoTranscode = $('#asTranscode').checked;
+                    c.MaxTranscodeHeight = parseInt($('#asHeight').value, 10) || 1080;
+                    c.HomeRows = num('#asRows', 12, 1, 50);
+                    c.CacheMinutes = num('#asCache', 30, 1, 1440);
+                    c.AddonTimeoutSeconds = num('#asTimeout', 30, 5, 300);
+                    ApiClient.updatePluginConfiguration(pluginId, c).then(Dashboard.processPluginConfigurationUpdateResult);
+                });
+                return false;
+            });
+        })();
+    </script>
+</div>
+</body>
+</html>

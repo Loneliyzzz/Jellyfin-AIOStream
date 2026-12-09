@@ -1,0 +1,11 @@
+[
+  {
+    "guid": "c5baa53e-ecf4-480d-a78b-06452bc0e7a2",
+    "name": "AIO Stream",
+    "description": "Adds a \"Stream (ALPHA)\" button to the Jellyfin home page that opens a Jellyfin-styled page for searching and streaming content from an AIOStreams (Stremio addon) installation.",
+    "overview": "Search and stream from AIOStreams inside a Jellyfin-styled page.",
+    "owner": "Loneliyzzz",
+    "category": "General",
+    "versions": []
+  }
+]
