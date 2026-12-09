@@ -229,6 +229,7 @@ public sealed class SourceCache : IDisposable
     /// </remarks>
     private async Task<Upstream?> OpenAsync(StreamTicket ticket, Entry e, long from, long? to, CancellationToken ct)
     {
+        var clock = System.Diagnostics.Stopwatch.StartNew();
         for (int attempt = 0; attempt < 2; attempt++)
         {
             string url = attempt == 0 && ticket.ResolvedUrl != null && DateTime.UtcNow - ticket.ResolvedAt < TimeSpan.FromMinutes(45)
@@ -313,7 +314,7 @@ public sealed class SourceCache : IDisposable
             // A source that ignores ranges sends the whole file: skip to the byte wanted.
             long skip = status == 200 ? from : 0;
             Stream stream = await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
-            return new Upstream(request, response, stream, skip);
+            return new Upstream(request, response, stream, skip, ticket.Filename ?? "stream", clock);
         }
 
         return null;
@@ -323,7 +324,7 @@ public sealed class SourceCache : IDisposable
     /// Copies the source (which starts at byte <paramref name="from"/>) to the client from byte
     /// <paramref name="send"/>, keeping the file's start and end in the cache.
     /// </summary>
-    private static async Task RelayAsync(Entry e, Upstream up, long from, long send, long last, Stream body, CancellationToken ct)
+    private async Task RelayAsync(Entry e, Upstream up, long from, long send, long last, Stream body, CancellationToken ct)
     {
         byte[] buffer = new byte[128 * 1024];
         long size = Volatile.Read(ref e.Size);
@@ -370,6 +371,21 @@ public sealed class SourceCache : IDisposable
         }
         finally
         {
+            // How fast the debrid server delivers: the start of every play, seek and track change waits on it.
+            double seconds = up.Clock.Elapsed.TotalSeconds - up.Waited;
+            double mb = (pos - from) / 1048576.0;
+            if (mb >= 1 || up.Waited >= 1)
+            {
+                _log.LogInformation(
+                    "AIO Stream: source of {File} answered in {Waited:0.0} s, then sent {MB:0.0} MB in {Seconds:0.0} s ({Mbps:0} Mbps) from {Offset:0} MB",
+                    up.Name,
+                    up.Waited,
+                    mb,
+                    seconds,
+                    seconds > 0 ? mb * 8.388608 / seconds : 0,
+                    from / 1048576.0);
+            }
+
             if (tail != null && pos > last)
             {
                 lock (e.Gate)
@@ -617,8 +633,11 @@ public sealed class SourceCache : IDisposable
 
     private sealed class Upstream : IDisposable
     {
-        public Upstream(HttpRequestMessage request, HttpResponseMessage response, Stream stream, long skip)
+        public Upstream(HttpRequestMessage request, HttpResponseMessage response, Stream stream, long skip, string name, System.Diagnostics.Stopwatch clock)
         {
+            Name = name;
+            Clock = clock;
+            Waited = clock.Elapsed.TotalSeconds;
             Request = request;
             Response = response;
             Stream = stream;
@@ -632,6 +651,14 @@ public sealed class SourceCache : IDisposable
         public Stream Stream { get; }
 
         public long Skip { get; }
+
+        public string Name { get; }
+
+        /// <summary>Started when the request was sent.</summary>
+        public System.Diagnostics.Stopwatch Clock { get; }
+
+        /// <summary>Seconds until the source answered (redirects included).</summary>
+        public double Waited { get; }
 
         public void Dispose()
         {
