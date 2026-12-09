@@ -114,6 +114,7 @@ public class StreamController : ControllerBase
             ["remote"] = !_server.IsLocal(HttpContext),
             ["maxBitrate"] = BitrateLimit(),
             ["hardware"] = c.UseHardwareEncoding ? _server.Hardware?.Type : null,
+            ["calendar"] = CalendarPath(),
         };
         if (result["configured"]!.GetValue<bool>() == false)
         {
@@ -604,6 +605,12 @@ public class StreamController : ControllerBase
     }
 
     /// <summary>The manifest's catalogs: which can be browsed without input and which can search.</summary>
+    /// <summary>The Anime Calendar plugin's page when that plugin is loaded (the sidebar links to it), else null.</summary>
+    private static string? CalendarPath()
+        => AppDomain.CurrentDomain.GetAssemblies().Any(a => string.Equals(a.GetName().Name, "Jellyfin.Plugin.AnimeCalendar", StringComparison.Ordinal))
+            ? "/AnimeCalendar/Calendar"
+            : null;
+
     private static JsonArray Catalogs(JsonObject? manifest)
     {
         var list = new JsonArray();

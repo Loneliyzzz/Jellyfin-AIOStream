@@ -6,9 +6,13 @@ Jellyfin where users can browse, search and stream content from your
 configured in it). Nothing is added to your libraries, so Sonarr, Radarr and Seerr are unaffected.
 
 What the page has:
-- Home rows from the addon's catalogs, plus Continue Watching
+- A sidebar (a bottom bar on phones) with Home, Search, Random pick, Continue Watching and, when the
+  Anime Calendar plugin is installed, its calendar
+- Home: Continue Watching, a paged poster grid with a tab per catalog, and two side lists (e.g. Top
+  Airing and Upcoming) that each user can switch to any catalog
 - A tab per type (Movies, Series…) with catalog/genre filters and infinite scroll
-- Search grouped by type
+- Search in a slide-out panel with live results and recent searches (press `/` anywhere), plus a
+  full results page
 - Detail pages with seasons/episodes, a source picker, trailer, watched marks and resume
 - A watch page: the player sits in a 16:9 box (full screen on demand) with the season's episodes
   (or the sources, for a movie) in a side panel, plus Auto next, previous/next episode and a source switch

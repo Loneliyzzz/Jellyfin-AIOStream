@@ -18,6 +18,7 @@
   --cardW: 38vw;
   --landW: 72vw;
   --headerH: 3.6em;
+  --railW: 4.6rem;
   color-scheme: dark;
 }
 @media (min-width: 500px)  { :root { --cardW: 27vw; --landW: 46vw; } }
@@ -42,9 +43,9 @@ svg.icon { width: 1.5em; height: 1.5em; fill: currentColor; flex: none; display:
 
 /* ---------------- header (Jellyfin's skinHeader) ---------------- */
 .skinHeader {
-  position: fixed; inset: 0 0 auto 0; z-index: 50; display: flex; flex-wrap: wrap; align-items: center;
+  position: fixed; inset: 0 0 auto var(--railW); z-index: 50; display: flex; flex-wrap: wrap; align-items: center;
   padding: env(safe-area-inset-top) max(.4em, env(safe-area-inset-right)) 0 max(.4em, env(safe-area-inset-left));
-  background: rgba(16, 16, 16, 0); transition: background .25s ease;
+  background: rgba(16, 16, 16, 0); transition: background .25s ease, left .22s ease;
 }
 .skinHeader.solid { background: rgba(16, 16, 16, .96); box-shadow: 0 1px 4px rgba(0, 0, 0, .35); }
 .headerTop { display: flex; flex-wrap: wrap; align-items: center; width: 100%; min-height: var(--headerH); }
@@ -75,9 +76,195 @@ svg.icon { width: 1.5em; height: 1.5em; fill: currentColor; flex: none; display:
   .headerTab.active::after { bottom: .25em; }
   :root { --headerH: 3.3em; }
 }
-.page { padding-top: calc(var(--headerH) + env(safe-area-inset-top)); min-height: 100vh; }
-.withTabs .page { padding-top: calc(var(--headerH) + env(safe-area-inset-top)); }
-@media (max-width: 860px) { .withTabs .page { padding-top: calc(var(--headerH) + 2.6em + env(safe-area-inset-top)); } }
+.page {
+  --pageTop: calc(var(--headerH) + env(safe-area-inset-top)); --pageBottom: 0px;
+  padding: var(--pageTop) 0 var(--pageBottom) var(--railW); min-height: 100vh; transition: padding-left .22s ease;
+}
+@media (max-width: 860px) { .withTabs .page { --pageTop: calc(var(--headerH) + 2.6em + env(safe-area-inset-top)); } }
+
+/* ---------------- side rail (a bottom bar on phones) ---------------- */
+body.railWide { --railW: 13.5rem; }
+.rail {
+  position: fixed; z-index: 60; left: 0; top: 0; bottom: 0; width: var(--railW); display: flex; flex-direction: column; gap: .3rem;
+  padding: calc(.75rem + env(safe-area-inset-top)) .7rem calc(.75rem + env(safe-area-inset-bottom)) max(.7rem, env(safe-area-inset-left));
+  background: #0b0b0d; border-right: 1px solid rgba(255, 255, 255, .06); overflow: hidden; transition: width .22s ease;
+}
+.railItem {
+  position: relative; display: flex; align-items: center; gap: .95rem; height: 2.95rem; padding: 0 .78rem; border-radius: .8rem; flex: none;
+  color: rgba(255, 255, 255, .6); white-space: nowrap; transition: background .15s, color .15s; width: 100%; text-align: left;
+}
+.railItem svg.icon { width: 1.5rem; height: 1.5rem; }
+.railItem:hover, .railItem:focus-visible { background: rgba(255, 255, 255, .07); color: #fff; outline: none; }
+.railItem.on { background: rgba(0, 164, 220, .16); color: #fff; }
+.railItem.on svg.icon { color: var(--accent); }
+.railItem.on::before { content: ""; position: absolute; left: -.7rem; top: .72rem; bottom: .72rem; width: 3px; border-radius: 0 3px 3px 0; background: var(--accent); }
+.railItem.busy svg.icon { animation: spin .7s linear infinite; }
+.railLabel { font-size: .95rem; opacity: 0; transition: opacity .15s; }
+.railLabel .short { display: none; }
+body.railWide .railLabel { opacity: 1; }
+.railSep { flex: none; height: 1px; background: rgba(255, 255, 255, .08); margin: .35rem .35rem; }
+.railSpacer { flex: 1; }
+.railToggle { color: rgba(255, 255, 255, .45); }
+@media (max-width: 700px) {
+  :root, body.railWide { --railW: 0px; }
+  .rail {
+    top: auto; right: 0; width: auto; height: calc(3.7rem + env(safe-area-inset-bottom)); flex-direction: row; gap: 0; justify-content: space-around;
+    padding: 0 max(.3rem, env(safe-area-inset-right)) env(safe-area-inset-bottom) max(.3rem, env(safe-area-inset-left));
+    border-right: 0; border-top: 1px solid rgba(255, 255, 255, .08); background: rgba(11, 11, 13, .96); backdrop-filter: blur(10px);
+  }
+  .railItem { flex: 1 1 0; min-width: 0; flex-direction: column; justify-content: center; gap: .2rem; height: 100%; padding: 0 .2rem; border-radius: .7rem; text-align: center; }
+  .railItem svg.icon { width: 1.4rem; height: 1.4rem; }
+  .railItem.on { background: none; }
+  .railItem.on::before { left: 30%; right: 30%; top: 0; bottom: auto; width: auto; height: 3px; border-radius: 0 0 3px 3px; }
+  .railLabel { opacity: 1; font-size: .66rem; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+  .railLabel .long { display: none; } .railLabel .short { display: inline; }
+  .railSep, .railSpacer, .railToggle { display: none; }
+  .page { --pageBottom: calc(4.2rem + env(safe-area-inset-bottom)); }
+  .toast { bottom: calc(4.6rem + env(safe-area-inset-bottom)); }
+}
+@media (min-width: 701px) { .skinHeader .pageTitle { display: none; } }
+
+/* ---------------- search panel (slides out beside the rail) ---------------- */
+.searchScrim { position: fixed; inset: 0; z-index: 58; background: rgba(0, 0, 0, .5); opacity: 0; pointer-events: none; transition: opacity .22s; }
+.searchScrim.open { opacity: 1; pointer-events: auto; }
+.searchPanel {
+  position: fixed; z-index: 59; top: 0; bottom: 0; left: var(--railW); width: min(28rem, calc(100vw - var(--railW)));
+  display: flex; flex-direction: column; padding-top: env(safe-area-inset-top);
+  background: #131316; border-right: 1px solid rgba(255, 255, 255, .07); box-shadow: 1.2rem 0 3rem rgba(0, 0, 0, .45);
+  transform: translateX(-104%); visibility: hidden; transition: transform .26s cubic-bezier(.2, .7, .2, 1), visibility 0s .26s;
+}
+.searchPanel.open { transform: none; visibility: visible; transition: transform .28s cubic-bezier(.2, .7, .2, 1); }
+@media (max-width: 700px) { .searchPanel { width: 100vw; bottom: calc(3.7rem + env(safe-area-inset-bottom)); border-right: 0; } }
+.spHead { display: flex; align-items: center; gap: .5rem; padding: 1rem 1rem .7rem 1.2rem; }
+.spHead h2 { margin: 0 auto 0 0; font-size: 1.15rem; font-weight: 700; }
+.spBox { position: relative; margin: 0 1rem; }
+.spBox svg.icon { position: absolute; left: .85rem; top: 50%; transform: translateY(-50%); color: var(--dim); width: 1.3rem; height: 1.3rem; }
+.spInput {
+  width: 100%; font: inherit; font-size: 1rem; color: #fff; background: #1d1d21; border: 1px solid rgba(255, 255, 255, .08); border-radius: .85rem;
+  padding: .8rem .9rem .8rem 2.7rem; outline: none; transition: border-color .15s, background .15s;
+}
+.spInput:focus { border-color: var(--accent); background: #202025; }
+.spInput::-webkit-search-cancel-button { filter: invert(1) opacity(.5); }
+.spBody { flex: 1; overflow-y: auto; padding: .5rem .6rem 1rem; scrollbar-width: thin; }
+.spGroup { display: flex; align-items: center; justify-content: space-between; padding: .9rem .6rem .35rem; font-size: .7rem; font-weight: 700; letter-spacing: .09em; text-transform: uppercase; color: rgba(255, 255, 255, .45); }
+.spHint { padding: 1.6rem 1rem; color: var(--dim); font-size: .9rem; line-height: 1.6; text-align: center; }
+.spHint kbd { font: inherit; font-size: .8rem; padding: .05rem .4rem; border-radius: .3rem; background: rgba(255, 255, 255, .1); color: #fff; }
+.spRecent { display: flex; flex-wrap: wrap; gap: .45rem; padding: .2rem .6rem .6rem; }
+.spRecent button { padding: .45rem .8rem; border-radius: 2rem; background: rgba(255, 255, 255, .07); font-size: .85rem; color: rgba(255, 255, 255, .8); transition: background .15s; }
+.spRecent button:hover, .spRecent button:focus-visible { background: rgba(255, 255, 255, .14); outline: none; }
+.spFoot { padding: .7rem 1rem calc(.7rem + env(safe-area-inset-bottom)); border-top: 1px solid rgba(255, 255, 255, .06); }
+.spFoot a { display: flex; align-items: center; justify-content: center; gap: .3rem; padding: .7rem; border-radius: .7rem; background: rgba(0, 164, 220, .14); color: #8fdcf7; font-weight: 600; font-size: .9rem; }
+.spFoot a:hover, .spFoot a:focus-visible { background: rgba(0, 164, 220, .24); outline: none; }
+
+/* ---------------- media rows (side lists, search panel) and their chips ---------------- */
+.mRow { position: relative; display: flex; gap: .85rem; align-items: center; padding: .5rem; border-radius: .8rem; overflow: hidden; outline: none; transition: background .15s; isolation: isolate; }
+.mRow:hover, .mRow:focus-visible { background: rgba(255, 255, 255, .06); }
+.mRow:focus-visible { box-shadow: inset 0 0 0 2px var(--accent); }
+.mRow.art { background: #1a1a1e; }
+.mRow.art::before {
+  content: ""; position: absolute; inset: 0; z-index: -1; background: var(--art) right center / cover no-repeat; opacity: .16; transition: opacity .2s;
+  -webkit-mask-image: linear-gradient(to right, transparent 15%, #000 85%); mask-image: linear-gradient(to right, transparent 15%, #000 85%);
+}
+.mRow.art:hover::before { opacity: .3; }
+.mThumb { position: relative; flex: none; width: 3.7rem; aspect-ratio: 2 / 3; border-radius: .5rem; overflow: hidden; background: var(--card); box-shadow: 0 .25rem .7rem rgba(0, 0, 0, .35); }
+.mBody { min-width: 0; flex: 1; }
+.mTitle { display: flex; align-items: flex-start; gap: .5rem; font-weight: 600; font-size: .93rem; line-height: 1.32; }
+.mTitle span { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; word-break: break-word; }
+.mChips { display: flex; flex-wrap: wrap; gap: .3rem; margin-top: .45rem; }
+.mChip { display: inline-flex; align-items: center; gap: .22rem; padding: .14rem .45rem; border-radius: .35rem; background: rgba(255, 255, 255, .07); color: rgba(255, 255, 255, .6); font-size: .72rem; font-weight: 600; white-space: nowrap; }
+.mChip svg.icon { width: .85rem; height: .85rem; }
+.mChip.rate svg.icon { color: #f2b01e; }
+.sDot { flex: none; width: .5rem; height: .5rem; border-radius: 50%; margin-top: .42em; background: #55555e; }
+.sDot.new { background: #4ade80; box-shadow: 0 0 0 3px rgba(74, 222, 128, .14); }
+.sDot.soon { background: #f59e0b; box-shadow: 0 0 0 3px rgba(245, 158, 11, .14); }
+.mRow.skeleton .mThumb, .pCard.skeleton .pPoster { animation: pulse 1.4s ease-in-out infinite; }
+.mRow.skeleton .mBody span, .pCard.skeleton .pTitle span { display: block; height: .75rem; width: 70%; border-radius: .3rem; background: #252528; }
+.mRow.skeleton .mBody span + span { width: 40%; margin-top: .6rem; }
+
+/* ---------------- home ---------------- */
+.home {
+  --hpad: clamp(1rem, 2.2vw, 2.2rem);
+  display: grid; grid-template-columns: minmax(0, 1fr) clamp(19rem, 24vw, 25.5rem); gap: 1.8rem; align-items: start; padding: 1.2rem var(--hpad) 2.5rem;
+}
+.home.noSide { grid-template-columns: minmax(0, 1fr); }
+@media (max-width: 1100px) { .home { grid-template-columns: minmax(0, 1fr); } }
+.hMain { min-width: 0; }
+.hSection { margin-bottom: 1.6rem; }
+.hHead { display: flex; align-items: center; gap: .6rem; margin-bottom: .7rem; }
+.hHead h2 { margin: 0 auto 0 0; font-size: 1.15rem; font-weight: 700; display: flex; align-items: center; gap: .5rem; }
+.hHead h2 svg.icon { color: var(--accent); width: 1.3rem; height: 1.3rem; }
+.hMore { display: inline-flex; align-items: center; color: var(--dim); font-size: .88rem; padding: .3rem .2rem .3rem .6rem; border-radius: .5rem; }
+.hMore svg.icon { width: 1.2rem; height: 1.2rem; }
+.hMore:hover, .hMore:focus-visible { color: #fff; outline: none; }
+.cwRow { padding: .2rem 0 .4rem; gap: .9rem; scroll-padding: 0; }
+.cwRow .card { width: clamp(14rem, 21vw, 19rem); padding: 0; }
+.cwRow .cardScalable, .cwGrid .cardScalable { border-radius: .7rem; }
+.home .scrollBtn { bottom: 3rem; border-radius: .6rem; }
+.hBar { display: flex; align-items: center; gap: .7rem; margin-bottom: 1.15rem; }
+.hBar #hTabs { min-width: 0; flex: 0 1 auto; }
+.hBar #hTabs.fadeR { -webkit-mask-image: linear-gradient(to right, #000 85%, transparent); mask-image: linear-gradient(to right, #000 85%, transparent); }
+.seg2 { display: flex; gap: .2rem; padding: .25rem; max-width: 100%; overflow-x: auto; scrollbar-width: none; background: #17171a; border: 1px solid rgba(255, 255, 255, .06); border-radius: .8rem; }
+.seg2::-webkit-scrollbar { display: none; }
+.seg2 button { flex: none; padding: .55rem .95rem; border-radius: .58rem; font-size: .78rem; font-weight: 700; letter-spacing: .045em; text-transform: uppercase; color: rgba(255, 255, 255, .62); white-space: nowrap; transition: background .15s, color .15s; }
+.seg2 button:hover { color: #fff; background: rgba(255, 255, 255, .05); }
+.seg2 button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.seg2 button.on { background: rgba(0, 164, 220, .2); color: #8fdcf7; }
+.seg2.small button { padding: .5rem .75rem; text-transform: none; letter-spacing: 0; font-size: .82rem; }
+.hBarRight { margin-left: auto; flex: none; display: flex; align-items: center; gap: .6rem; }
+.pager { display: flex; align-items: center; padding: .2rem; background: #17171a; border: 1px solid rgba(255, 255, 255, .06); border-radius: .8rem; }
+.pager button { width: 2.25rem; height: 2.25rem; border-radius: .58rem; display: flex; align-items: center; justify-content: center; color: rgba(255, 255, 255, .8); transition: background .15s; }
+.pager button svg.icon { width: 1.3rem; height: 1.3rem; }
+.pager button:hover:not([disabled]), .pager button:focus-visible { background: rgba(255, 255, 255, .08); outline: none; }
+.pager button[disabled] { opacity: .28; cursor: default; }
+.pager .pg { min-width: 2.4rem; text-align: center; font-size: .85rem; font-variant-numeric: tabular-nums; color: rgba(255, 255, 255, .8); }
+@media (max-width: 600px) { .hBar { flex-wrap: wrap; } .hBarRight { margin-left: 0; width: 100%; justify-content: space-between; } }
+.pGrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(clamp(7.6rem, 11.5vw, 11.2rem), 1fr)); gap: 1.6rem 1.1rem; }
+@media (max-width: 500px) { .pGrid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1.2rem .7rem; } }
+.pCard { display: block; min-width: 0; outline: none; }
+.pPoster { position: relative; aspect-ratio: 2 / 3; border-radius: .75rem; overflow: hidden; background: var(--card); box-shadow: 0 .4rem 1.2rem rgba(0, 0, 0, .35); transition: transform .22s ease, box-shadow .22s ease; }
+.pPoster .cardImg { transition: opacity .35s ease, transform .4s ease; }
+.pCard:hover .pPoster, .pCard:focus-visible .pPoster { transform: translateY(-3px); box-shadow: 0 0 0 2px var(--accent), 0 .9rem 1.8rem rgba(0, 0, 0, .5); }
+.pCard:hover .cardImg { transform: scale(1.045); }
+@media (hover: hover) { .pCard:hover .cardOverlay { opacity: 1; } }
+.pTitle { display: flex; align-items: center; gap: .45rem; margin-top: .7rem; font-weight: 600; font-size: .9rem; }
+.pTitle span { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pTitle .sDot { margin-top: 0; }
+.pCard .mChips { margin-top: .4rem; }
+@media (max-width: 500px) { .pCard .mChip:nth-child(n+3) { display: none; } .pTitle { font-size: .82rem; } }
+.hEmpty { grid-column: 1 / -1; padding: 3rem 1rem; text-align: center; color: var(--dim); }
+.hSide { display: flex; flex-direction: column; gap: 1.2rem; min-width: 0; }
+@media (max-width: 1100px) { .hSide { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(19rem, 100%), 1fr)); align-items: start; } }
+.sPanel { background: #141417; border: 1px solid rgba(255, 255, 255, .06); border-radius: 1rem; padding: .85rem .65rem .65rem; min-width: 0; }
+.sHead { display: flex; align-items: center; gap: .4rem; padding: 0 .35rem .65rem .45rem; }
+.sHead h2 { margin: 0 auto 0 0; min-width: 0; display: flex; align-items: center; gap: .5rem; font-size: 1rem; font-weight: 800; letter-spacing: .04em; text-transform: uppercase; }
+.sHead h2 span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sHead h2 svg.icon { color: var(--accent); width: 1.25rem; height: 1.25rem; }
+.sHead .headerButton { width: 2.1rem; height: 2.1rem; color: rgba(255, 255, 255, .55); }
+.sHead .headerButton svg.icon { width: 1.2rem; height: 1.2rem; }
+.sHead a.headerButton:hover, .sHead .headerButton:hover { color: #fff; }
+.sList { display: flex; flex-direction: column; gap: .45rem; }
+.sMore { display: flex; align-items: center; justify-content: center; width: 100%; height: 2.2rem; margin-top: .5rem; border-radius: .6rem; background: rgba(255, 255, 255, .04); color: var(--dim); transition: background .15s, color .15s; }
+.sMore:hover, .sMore:focus-visible { background: rgba(255, 255, 255, .08); color: #fff; outline: none; }
+.sMore svg.icon { transition: transform .2s; }
+.sMore.open svg.icon { transform: rotate(180deg); }
+.sEmpty { padding: 1.2rem .6rem; color: var(--dim); font-size: .88rem; text-align: center; }
+
+/* ---------------- continue watching page / calendar ---------------- */
+.pageHead { display: flex; align-items: baseline; gap: .8rem; padding: 1.4rem clamp(1rem, 2.2vw, 2.2rem) .9rem; }
+.pageHead h1 { margin: 0; font-size: 1.6rem; font-weight: 700; }
+.pageHead .count { color: var(--dim); }
+.cwGrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(16rem, 100%), 1fr)); gap: 1.4rem 1.1rem; padding: 0 clamp(1rem, 2.2vw, 2.2rem) 2.5rem; }
+.cwGrid .card { width: auto; padding: 0; }
+.cardRemove {
+  position: absolute; top: .45rem; right: .45rem; z-index: 2; width: 2rem; height: 2rem; border-radius: 50%; display: flex; align-items: center; justify-content: center;
+  background: rgba(0, 0, 0, .6); color: #fff; opacity: 0; transition: opacity .15s, background .15s;
+}
+.cardRemove svg.icon { width: 1.15rem; height: 1.15rem; }
+.cardRemove:hover { background: #c62828; }
+.card:hover .cardRemove, .cardRemove:focus-visible { opacity: 1; }
+@media (hover: none) { .cardRemove { opacity: 1; } }
+.card.removing { transition: opacity .2s, transform .2s; opacity: 0; transform: scale(.96); }
+.calFrame { display: block; width: 100%; border: 0; height: calc(100vh - var(--pageTop) - var(--pageBottom)); height: calc(100dvh - var(--pageTop) - var(--pageBottom)); background: var(--bg); }
 
 /* ---------------- sections and cards ---------------- */
 .section { margin: 1.2em 0 1.6em; }
@@ -572,11 +759,18 @@ a.sectionTitle:hover { color: var(--accent); }
     </div>
     <nav class="headerTabs" id="tabs"></nav>
     <div class="headerRight">
-      <a class="headerButton" id="btnSearch" href="#/search" title="Search" aria-label="Search"></a>
       <a class="headerUser" id="btnUser" title="Back to Jellyfin"></a>
     </div>
   </div>
 </header>
+<nav class="rail" id="rail" aria-label="Stream"></nav>
+<div class="searchScrim" id="searchScrim"></div>
+<aside class="searchPanel" id="searchPanel" role="dialog" aria-label="Search" aria-hidden="true">
+  <div class="spHead"><h2>Search</h2><button class="headerButton" id="spClose" title="Close" aria-label="Close search"></button></div>
+  <div class="spBox"><span id="spIcon"></span><input class="spInput" id="spInput" type="search" autocomplete="off" spellcheck="false" placeholder="Search movies, shows and anime" aria-label="Search"></div>
+  <div class="spBody" id="spBody"></div>
+  <div class="spFoot hide" id="spFoot"><a id="spAll" href="#/search"></a></div>
+</aside>
 <main id="view" class="page"></main>
 <div id="watch" class="hide">
   <div class="watchTop">
@@ -639,7 +833,14 @@ a.sectionTitle:hover { color: var(--accent); }
     speed: 'M20.38 8.57l-1.23 1.85a8 8 0 0 1-.22 7.58H5.07A8 8 0 0 1 15.58 6.85l1.85-1.23A10 10 0 0 0 3.35 19a2 2 0 0 0 1.72 1h13.85a2 2 0 0 0 1.74-1 10 10 0 0 0-.27-10.44zm-9.79 6.84a2 2 0 0 0 2.83 0l5.66-8.49-8.49 5.66a2 2 0 0 0 0 2.83z',
     size: 'M9 4v3h5v12h3V7h5V4H9zm-6 8h3v7h3v-7h3V9H3v3z',
     download: 'M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z',
-    bell: 'M12 22c1.1 0 2-.9 2-2h-4c0 1.1.89 2 2 2zm6-6v-5c0-3.07-1.64-5.64-4.5-6.32V4c0-.83-.67-1.5-1.5-1.5s-1.5.67-1.5 1.5v.68C7.63 5.36 6 7.92 6 11v5l-2 2v1h16v-1l-2-2z'
+    bell: 'M12 22c1.1 0 2-.9 2-2h-4c0 1.1.89 2 2 2zm6-6v-5c0-3.07-1.64-5.64-4.5-6.32V4c0-.83-.67-1.5-1.5-1.5s-1.5.67-1.5 1.5v.68C7.63 5.36 6 7.92 6 11v5l-2 2v1h16v-1l-2-2z',
+    dice: 'M19 3H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zM7.5 18c-.83 0-1.5-.67-1.5-1.5S6.67 15 7.5 15s1.5.67 1.5 1.5S8.33 18 7.5 18zm0-9C6.67 9 6 8.33 6 7.5S6.67 6 7.5 6 9 6.67 9 7.5 8.33 9 7.5 9zm4.5 4.5c-.83 0-1.5-.67-1.5-1.5s.67-1.5 1.5-1.5 1.5.67 1.5 1.5-.67 1.5-1.5 1.5zm4.5 4.5c-.83 0-1.5-.67-1.5-1.5s.67-1.5 1.5-1.5 1.5.67 1.5 1.5-.67 1.5-1.5 1.5zm0-9c-.83 0-1.5-.67-1.5-1.5S15.67 6 16.5 6s1.5.67 1.5 1.5S17.33 9 16.5 9z',
+    history: 'M13 3a9 9 0 0 0-9 9H1l3.89 3.89.07.14L9 12H6c0-3.87 3.13-7 7-7s7 3.13 7 7-3.13 7-7 7c-1.93 0-3.68-.79-4.94-2.06l-1.42 1.42A8.954 8.954 0 0 0 13 21a9 9 0 0 0 0-18zm-1 5v5l4.28 2.54.72-1.21-3.5-2.08V8H12z',
+    calendar: 'M19 4h-1V2h-2v2H8V2H6v2H5c-1.11 0-1.99.9-1.99 2L3 20a2 2 0 0 0 2 2h14c1.1 0 2-.9 2-2V6c0-1.1-.9-2-2-2zm0 16H5V10h14v10zM9 14H7v-2h2v2zm4 0h-2v-2h2v2zm4 0h-2v-2h2v2zm-8 4H7v-2h2v2zm4 0h-2v-2h2v2zm4 0h-2v-2h2v2z',
+    trend: 'M16 6l2.29 2.29-4.88 4.88-4-4L2 16.59 3.41 18l6-6 4 4 6.3-6.29L22 12V6z',
+    swap: 'M16 17.01V10h-2v7.01h-3L15 21l4-3.99h-3zM9 3L5 6.99h3V14h2V6.99h3L9 3z',
+    down: 'M16.59 8.59L12 13.17 7.41 8.59 6 10l6 6 6-6z',
+    grid: 'M4 8h4V4H4v4zm6 12h4v-4h-4v4zm-6 0h4v-4H4v4zm0-6h4v-4H4v4zm6 0h4v-4h-4v4zm6-10v4h4V4h-4zm-6 4h4V4h-4v4zm6 6h4v-4h-4v4zm0 6h4v-4h-4v4z'
   };
   function icon(name, cls) {
     return '<svg class="icon' + (cls ? ' ' + cls : '') + '" viewBox="0 0 24 24" aria-hidden="true"><path d="' + ICONS[name] + '"/></svg>';
@@ -812,7 +1013,6 @@ a.sectionTitle:hover { color: var(--accent); }
 
   // ------------------------------------------------------------------ header
   document.getElementById('btnBack').innerHTML = icon('back');
-  document.getElementById('btnSearch').innerHTML = icon('search');
   var jfHome = BASE + '/web/#/home';
   document.getElementById('btnJellyfin').innerHTML = icon('home');
   document.getElementById('btnJellyfin').href = jfHome;
@@ -863,6 +1063,7 @@ a.sectionTitle:hover { color: var(--accent); }
       indicator +
       (progress > 0 ? '<div class="progressBar"><div style="width:' + Math.min(100, progress * 100).toFixed(1) + '%"></div></div>' : '') +
       '<div class="cardOverlay"><button class="cardPlay" data-play title="Play" aria-label="Play">' + icon('play') + '</button></div>' +
+      (opts.removable ? '<button class="cardRemove" data-remove title="Remove from Continue Watching" aria-label="Remove from Continue Watching">' + icon('close') + '</button>' : '') +
       '</div>' +
       '<div class="cardText">' + esc(opts.title || m.name || '') + '</div>' +
       '<div class="cardText secondary">' + esc(opts.subtitle != null ? opts.subtitle : year) + '&nbsp;</div>' +
@@ -911,7 +1112,7 @@ a.sectionTitle:hover { color: var(--accent); }
   view.addEventListener('click', function (e) {
     var btn = e.target.closest('[data-play]');
     if (!btn) return;
-    var card = btn.closest('.card');
+    var card = btn.closest('[data-id]');
     if (!card) return;
     e.preventDefault();
     e.stopPropagation();
@@ -930,6 +1131,8 @@ a.sectionTitle:hover { color: var(--accent); }
     var m = /^#\/([^?]*)\??(.*)$/.exec(hash) || [];
     var name = m[1] || '', q = parseQuery(m[2]);
     closeSheet();
+    closeSearch();
+    markRail(name);
     window.scrollTo(0, 0);
     header.classList.add('solid');
     if (!CONFIG) return;
@@ -943,7 +1146,9 @@ a.sectionTitle:hover { color: var(--accent); }
     if (name === 'search') { renderTabs(''); renderSearch(q.q || '', seq); }
     else if (name === 'browse') { renderTabs('browse:' + q.type); renderBrowse(q, seq).then(restore); }
     else if (name === 'item') { renderTabs(''); renderItem(q.type, q.id, seq); }
-    else { renderTabs('home'); renderHome(seq); restore(); }
+    else if (name === 'continue') { renderTabs(''); renderContinue(); restore(); }
+    else if (name === 'calendar' && CONFIG.calendar) { renderTabs(''); renderCalendar(); }
+    else { renderTabs('home'); renderHome(seq, q); restore(); }
     document.title = 'Stream';
   }
   window.addEventListener('hashchange', function () { navDepth++; route(); });
@@ -960,8 +1165,104 @@ a.sectionTitle:hover { color: var(--accent); }
     document.getElementById('tabs').innerHTML = '';
   }
 
+  // ------------------------------------------------------------------ catalogs (home grid, side lists, random pick)
+  var catBuf = {};          // "type/id" -> titles loaded so far
+  function catKey(c) { return c.type + '/' + c.id; }
+  function browsableCatalogs() { return CONFIG.catalogs.filter(function (c) { return c.browsable; }); }
+  function homeCatalogs() { return browsableCatalogs().slice(0, CONFIG.homeRows); }
+  function catalogLabel(c, list) {
+    var dup = (list || browsableCatalogs()).filter(function (x) { return x.name === c.name; }).length > 1;
+    return dup ? c.name + ' · ' + typeLabel(c.type) : c.name;
+  }
+  /** Resolves with at least `need` titles of a catalog (all of them if it has fewer), loading more pages as needed. */
+  function catalogItems(c, need) {
+    var key = catKey(c), b = catBuf[key];
+    if (!b || (!b.loading && Date.now() - b.at > 30 * 60 * 1000)) b = catBuf[key] = { items: [], seen: {}, skip: 0, done: false, at: Date.now(), loading: null };
+    if (b.items.length >= need || b.done) return Promise.resolve(b.items);
+    if (!b.loading) {
+      b.loading = api('/AioStream/Catalog?' + qs({ type: c.type, id: c.id, skip: b.skip || null })).then(function (r) {
+        var raw = r.metas || [], added = 0;
+        raw.forEach(function (m) {
+          if (!m || !m.id || b.seen[m.id]) return;
+          b.seen[m.id] = 1;
+          added++;
+          if (!m.type) m.type = c.type;
+          b.items.push(m);
+        });
+        b.skip += raw.length;
+        b.done = !added || !c.paged;   // a page with nothing new: the catalog ignores skip, or that was all of it
+        b.loading = null;
+      }, function (err) { b.loading = null; throw err; });
+    }
+    return b.loading.then(function () { return catalogItems(c, need); });
+  }
+  /** The titles already loaded, if they cover `need` - draws without a flash of placeholders. */
+  function cachedItems(c, need) {
+    var b = catBuf[catKey(c)];
+    return b && (b.items.length >= need || b.done) ? b.items : null;
+  }
+
+  // ------------------------------------------------------------------ poster cards and media rows
+  function kindLabel(type) { return { movie: 'Movie', series: 'TV', anime: 'Anime', channel: 'Channel', tv: 'Live' }[type] || typeLabel(type); }
+  function yearText(m) {
+    var s = String(m.releaseInfo || (m.released ? String(m.released).slice(0, 4) : '')).trim();
+    return s.length > 11 ? s.slice(0, 11) : s;
+  }
+  /** "soon" (not out yet), "new" (out this year or still airing) or "": the dot beside a title. */
+  function releaseStatus(m) {
+    var now = new Date(), y = now.getFullYear();
+    if (m.released && new Date(m.released) > now) return 'soon';
+    var s = String(m.releaseInfo || '').trim(), years = s.match(/\d{4}/g);
+    if (!years) return '';
+    if (+years[0] > y) return 'soon';
+    return /[–-]$/.test(s) || +years[years.length - 1] >= y ? 'new' : '';
+  }
+  function dotHtml(m) {
+    var st = releaseStatus(m);
+    return '<i class="sDot' + (st ? ' ' + st : '') + '"' + (st ? ' title="' + (st === 'soon' ? 'Upcoming' : 'New or still airing') + '"' : '') + '></i>';
+  }
+  function chipsHtml(m) {
+    var out = ['<span class="mChip">' + esc(kindLabel(m.type)) + '</span>'], y = yearText(m), r = parseFloat(m.imdbRating);
+    if (y) out.push('<span class="mChip">' + esc(y) + '</span>');
+    if (r > 0) out.push('<span class="mChip rate">' + icon('star') + r.toFixed(1) + '</span>');
+    return '<div class="mChips">' + out.join('') + '</div>';
+  }
+  function cssUrl(u) { return u.replace(/["'()\\\s]/g, function (c) { return '%' + ('0' + c.charCodeAt(0).toString(16)).slice(-2); }); }
+  function thumbHtml(m) {
+    var img = safeUrl(m.poster);
+    return '<div class="cardFallback">' + icon(m.type === 'movie' ? 'movie' : 'tv') + '</div>' +
+      (img ? '<img class="cardImg" loading="lazy" decoding="async" alt="" src="' + esc(img) + '">' : '');
+  }
+  function posterHtml(m) {
+    remember(m);
+    var w = watchEntry(m.type, m.id, '');
+    return '<a class="pCard" href="' + esc(itemHref(m)) + '" data-type="' + esc(m.type) + '" data-id="' + esc(m.id) + '">' +
+      '<div class="pPoster">' + thumbHtml(m) + (w && w.played ? '<div class="cardIndicator">' + icon('check') + '</div>' : '') +
+      '<div class="cardOverlay"><button class="cardPlay" data-play title="Play" aria-label="Play ' + esc(m.name || '') + '">' + icon('play') + '</button></div></div>' +
+      '<div class="pTitle">' + dotHtml(m) + '<span title="' + esc(m.name || '') + '">' + esc(m.name || '') + '</span></div>' + chipsHtml(m) + '</a>';
+  }
+  /** A row with a small poster; `art` lays the title's backdrop faintly behind it. */
+  function mRowHtml(m, art) {
+    remember(m);
+    var bg = art ? safeUrl(m.background || m.poster) : '';
+    return '<a class="mRow' + (bg ? ' art' : '') + '" href="' + esc(itemHref(m)) + '" data-type="' + esc(m.type) + '" data-id="' + esc(m.id) + '"' +
+      (bg ? ' style="--art:url(&quot;' + esc(cssUrl(bg)) + '&quot;)"' : '') + '>' +
+      '<div class="mThumb">' + thumbHtml(m) + '</div>' +
+      '<div class="mBody"><div class="mTitle">' + dotHtml(m) + '<span>' + esc(m.name || '') + '</span></div>' + chipsHtml(m) + '</div></a>';
+  }
+  function skeletonPosters(n) {
+    var s = '';
+    for (var i = 0; i < n; i++) s += '<div class="pCard skeleton"><div class="pPoster"></div><div class="pTitle"><span></span></div></div>';
+    return s;
+  }
+  function skeletonRows(n) {
+    var s = '';
+    for (var i = 0; i < n; i++) s += '<div class="mRow skeleton"><div class="mThumb"></div><div class="mBody"><span></span><span></span></div></div>';
+    return s;
+  }
+
   // ------------------------------------------------------------------ home
-  function continueWatching() {
+  function continueWatching(limit) {
     var w = loadWatch(), seen = {}, items = [];
     Object.keys(w).map(function (k) { return w[k]; })
       .filter(function (e) { return !e.played && e.pos > 30 && e.dur && e.pos < e.dur * 0.92; })
@@ -971,54 +1272,457 @@ a.sectionTitle:hover { color: var(--accent); }
         seen[e.type + e.metaId] = 1;
         items.push(e);
       });
-    return items.slice(0, 20);
+    return items.slice(0, limit || 20);
   }
-  function renderHome(seq) {
-    var cats = CONFIG.catalogs.filter(function (c) { return c.browsable; }).slice(0, CONFIG.homeRows);
-    var names = {};
-    cats.forEach(function (c) { names[c.name] = (names[c.name] || 0) + 1; });
-    var html = '';
-    var cw = continueWatching();
-    if (cw.length) {
-      html += rowHtml('Continue Watching', null, cw.map(function (e) {
-        return cardHtml({ type: e.type, id: e.metaId, name: e.name, poster: e.poster }, {
-          shape: 'landscape', image: e.thumb || e.background || e.poster, videoId: e.videoId,
-          title: e.name, subtitle: e.epLabel ? e.epLabel + (e.epTitle ? ' - ' + e.epTitle : '') : '',
-          progress: e.dur ? e.pos / e.dur : 0
-        });
-      }).join(''));
-    }
-    cats.forEach(function (c, i) {
-      var title = names[c.name] > 1 ? c.name + ' - ' + typeLabel(c.type) : c.name;
-      html += rowHtml(title, '#/browse?' + qs({ type: c.type, catalog: c.id }), skeletonCards(8), 'row' + i);
-    });
+  function cwCards(list) {
+    return list.map(function (e) {
+      return cardHtml({ type: e.type, id: e.metaId, name: e.name, poster: e.poster }, {
+        shape: 'landscape', image: e.thumb || e.background || e.poster, videoId: e.videoId, removable: true,
+        title: e.name, subtitle: e.epLabel ? e.epLabel + (e.epTitle ? ' - ' + e.epTitle : '') : '',
+        progress: e.dur ? e.pos / e.dur : 0
+      });
+    }).join('');
+  }
+  var home = null, homeGridSeq = 0;
+  /** Titles per page: whole rows of the grid, about 24. */
+  function homePageSize() {
+    var g = document.getElementById('hGrid');
+    var cols = g ? getComputedStyle(g).gridTemplateColumns.split(' ').filter(Boolean).length : 6;
+    cols = Math.max(1, cols || 6);
+    return cols * Math.max(3, Math.round(24 / cols));
+  }
+  function renderHome(seq, q) {
+    q = q || {};
+    var cats = homeCatalogs(), cw = continueWatching(12);
     if (!cats.length && !cw.length) {
-      html = '<div class="message"><h2>Nothing to browse</h2><div>Your AIOStreams config has no catalogs. Use search to find something to watch.</div>' +
-        '<a class="raisedButton primary" href="#/search">' + icon('search') + 'Search</a></div>';
+      view.innerHTML = '<div class="message"><h2>Nothing to browse</h2><div>Your AIOStreams config has no catalogs. Use search to find something to watch.</div>' +
+        '<button class="raisedButton primary" id="homeSearch">' + icon('search') + 'Search</button></div>';
+      document.getElementById('homeSearch').addEventListener('click', function () { openSearch(); });
+      return;
     }
+    var types = [];
+    cats.forEach(function (c) { if (types.indexOf(c.type) < 0) types.push(c.type); });
+    var type = q.t && types.indexOf(q.t) >= 0 ? q.t : '';
+    var shown = cats.filter(function (c) { return !type || c.type === type; });
+    home = {
+      seq: seq, cats: cats, types: types, type: type,
+      cat: shown.filter(function (c) { return catKey(c) === q.c; })[0] || shown[0] || null,
+      page: Math.max(0, (parseInt(q.p, 10) || 1) - 1)
+    };
+    var html = '<div class="home"><div class="hMain">';
+    if (cw.length) {
+      html += '<section class="hSection" id="hContinue"><div class="hHead"><h2>' + icon('history') + 'Continue Watching</h2><a class="hMore" href="#/continue">See all' + icon('chevron') + '</a></div>' +
+        '<div class="scrollWrap"><button class="scrollBtn left" disabled aria-label="Scroll left">' + icon('chevronLeft') + '</button>' +
+        '<div class="scroller cwRow">' + cwCards(cw) + '</div>' +
+        '<button class="scrollBtn right" aria-label="Scroll right">' + icon('chevron') + '</button></div></section>';
+    }
+    if (home.cat) {
+      html += '<section class="hSection" id="hCatalog"><div class="hBar"><div class="seg2" id="hTabs" role="tablist" aria-label="Catalogs"></div><div class="hBarRight">' +
+        (types.length > 1 && cats.length > 6 ? '<div class="seg2 small" id="hTypes" aria-label="Type"></div>' : '') +
+        '<div class="pager"><button id="hPrev" title="Previous page" aria-label="Previous page">' + icon('chevronLeft') + '</button><span class="pg" id="hPage" aria-live="polite">1</span>' +
+        '<button id="hNext" title="Next page" aria-label="Next page">' + icon('chevron') + '</button></div>' +
+        '<a class="headerButton" id="hBrowse" title="Open the full catalog, with genres" aria-label="Open the full catalog">' + icon('grid') + '</a>' +
+        '</div></div><div class="pGrid" id="hGrid"></div></section>';
+    }
+    html += '</div><aside class="hSide" id="hSide"></aside></div>';
     view.innerHTML = html;
     wireScrollers(view);
-    // Rows load as they come near the screen, so AIOStreams isn't asked for every catalog at once.
-    var io = new IntersectionObserver(function (entries) {
-      entries.forEach(function (en) {
-        if (!en.isIntersecting) return;
-        io.unobserve(en.target);
-        var c = cats[+en.target.id.slice(3)];
-        api('/AioStream/Catalog?' + qs({ type: c.type, id: c.id })).then(function (r) {
-          if (seq !== routeSeq) return;
-          var metas = (r.metas || []).slice(0, 30);
-          var sc = en.target.querySelector('.scroller');
-          if (!metas.length) { en.target.remove(); return; }
-          sc.innerHTML = metas.map(function (m) { if (!m.type) m.type = c.type; return cardHtml(m); }).join('');
-          en.target.querySelector('.scrollWrap').__update();
-        }, function (err) {
-          if (seq !== routeSeq) return;
-          en.target.querySelector('.scroller').innerHTML = '<div class="rowMessage">' + esc(err.message) + '</div>';
-        });
+    if (home.cat) {
+      drawHomeBar();
+      drawHomeGrid();
+      $('hTabs').addEventListener('click', function (e) {
+        var b = e.target.closest('[data-cat]');
+        var c = b && home.cats.filter(function (x) { return catKey(x) === b.getAttribute('data-cat'); })[0];
+        if (!c || c === home.cat) return;
+        home.cat = c;
+        home.page = 0;
+        homeChanged();
       });
-    }, { rootMargin: '300px 0px' });
-    view.querySelectorAll('.section[id^="row"]').forEach(function (s) { io.observe(s); });
+      if ($('hTypes')) $('hTypes').addEventListener('click', function (e) {
+        var b = e.target.closest('[data-type]');
+        if (!b || b.getAttribute('data-type') === home.type) return;
+        home.type = b.getAttribute('data-type');
+        if (home.type && home.cat.type !== home.type) home.cat = home.cats.filter(function (c) { return c.type === home.type; })[0];
+        home.page = 0;
+        homeChanged();
+      });
+      // Many catalogs: the tabs scroll sideways, with the mouse wheel too.
+      $('hTabs').addEventListener('wheel', function (e) {
+        var t = this;
+        if (t.scrollWidth <= t.clientWidth || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
+        e.preventDefault();
+        t.scrollLeft += e.deltaY;
+      }, { passive: false });
+      $('hTabs').addEventListener('scroll', tabsFade, { passive: true });
+      $('hPrev').addEventListener('click', function () { if (home.page > 0) { home.page--; homeChanged(true); } });
+      $('hNext').addEventListener('click', function () { home.page++; homeChanged(true); });
+    }
+    drawSide();
+    $('hSide').addEventListener('click', onSideClick);
   }
+  /** Tab, type or page changed: kept in the address (without a history step) so Back returns to it. */
+  function homeChanged(toGrid) {
+    var q = qs({ c: home.cat ? catKey(home.cat) : '', t: home.type, p: home.page ? home.page + 1 : '' });
+    history.replaceState(null, '', '#/' + (q ? '?' + q : ''));
+    currentHash = location.hash;
+    drawHomeBar();
+    drawHomeGrid();
+    var sec = $('hCatalog');
+    if (toGrid && sec) {
+      var top = sec.getBoundingClientRect().top + window.scrollY - header.offsetHeight - 12;
+      if (top < window.scrollY) window.scrollTo({ top: top, behavior: 'smooth' });
+    }
+  }
+  function drawHomeBar() {
+    var tabs = $('hTabs');
+    tabs.innerHTML = home.cats.filter(function (c) { return !home.type || c.type === home.type; }).map(function (c) {
+      var on = c === home.cat;
+      return '<button role="tab" data-cat="' + esc(catKey(c)) + '" class="' + (on ? 'on' : '') + '" aria-selected="' + on + '">' +
+        esc(home.type ? c.name : catalogLabel(c, home.cats)) + '</button>';
+    }).join('');
+    var on = tabs.querySelector('.on');
+    if (on && (on.offsetLeft < tabs.scrollLeft || on.offsetLeft + on.offsetWidth > tabs.scrollLeft + tabs.clientWidth)) tabs.scrollLeft = on.offsetLeft - 12;
+    tabsFade();
+    var types = $('hTypes');
+    if (types) types.innerHTML = [''].concat(home.types).map(function (t) {
+      return '<button data-type="' + esc(t) + '" class="' + (t === home.type ? 'on' : '') + '" aria-pressed="' + (t === home.type) + '">' + esc(t ? typeLabel(t) : 'All') + '</button>';
+    }).join('');
+    $('hBrowse').href = '#/browse?' + qs({ type: home.cat.type, catalog: home.cat.id });
+  }
+  /** Fades the tabs' right edge while more of them are scrolled out of view. */
+  function tabsFade() {
+    var t = $('hTabs');
+    if (t) t.classList.toggle('fadeR', t.scrollLeft + t.clientWidth < t.scrollWidth - 4);
+  }
+  function drawHomeGrid() {
+    var grid = $('hGrid');
+    if (!grid || !home.cat) return;
+    var my = ++homeGridSeq, c = home.cat, size = homePageSize(), from = home.page * size;
+    $('hPage').textContent = home.page + 1;
+    $('hPrev').disabled = home.page === 0;
+    var show = function (items) {
+      if (my !== homeGridSeq || home.seq !== routeSeq) return;
+      var slice = items.slice(from, from + size);
+      if (!slice.length && home.page > 0) { home.page = 0; homeChanged(); return; }   // a page past the end (the catalog shrank)
+      grid.innerHTML = slice.length ? slice.map(posterHtml).join('') : '<div class="hEmpty">Nothing in this catalog right now.</div>';
+      $('hNext').disabled = items.length <= from + size;
+    };
+    var cached = cachedItems(c, from + size + 1);
+    if (cached) { show(cached); return; }
+    grid.innerHTML = skeletonPosters(size);
+    $('hNext').disabled = true;
+    catalogItems(c, from + size + 1).then(show, function (err) {
+      if (my !== homeGridSeq || home.seq !== routeSeq) return;
+      grid.innerHTML = '<div class="hEmpty">' + esc(err.message) + '</div>';
+    });
+  }
+
+  // ---- the lists beside the grid: two catalogs, each changeable from its header
+  var SIDE_KEY = 'aioStream.homeSide';
+  var SIDE_HINTS = [[/airing/i, /trend/i, /hot|top/i, /popular/i], [/upcoming|soon/i, /new|latest|recent/i, /season/i]];
+  var sideOpen = {};
+  function savedSide() {
+    try { var s = JSON.parse(localStorage.getItem(SIDE_KEY) || '[]'); return Array.isArray(s) ? s : []; } catch (e) { return []; }
+  }
+  /** The catalogs for the two lists: the user's choice, else ones whose names suit (airing / trending, upcoming / new). */
+  function sidePicks() {
+    var all = browsableCatalogs(), saved = savedSide(), main = home && home.cats[0], picks = [];
+    [0, 1].forEach(function (i) {
+      var free = all.filter(function (c) { return picks.indexOf(c) < 0; });
+      var c = free.filter(function (x) { return catKey(x) === saved[i]; })[0];
+      if (!c) {
+        var others = free.filter(function (x) { return x !== main; }), best = null, rank = 99;
+        others.forEach(function (x) {
+          SIDE_HINTS[i].some(function (re, r) { if (r < rank && re.test(x.name)) { best = x; rank = r; return true; } return false; });
+        });
+        c = best || others[0];
+      }
+      if (c) picks.push(c);
+    });
+    return picks;
+  }
+  function sideIcon(c) { return /upcoming|soon/i.test(c.name) ? 'calendar' : /airing|trend|hot|popular|top/i.test(c.name) ? 'trend' : 'star'; }
+  function drawSide() {
+    var side = $('hSide');
+    if (!side) return;
+    var picks = sidePicks();
+    side.parentNode.classList.toggle('noSide', !picks.length);
+    side.classList.toggle('hide', !picks.length);
+    side.innerHTML = picks.map(function (c, i) {
+      return '<section class="sPanel" data-panel="' + i + '" data-cat="' + esc(catKey(c)) + '"><div class="sHead"><h2>' + icon(sideIcon(c)) + '<span>' + esc(catalogLabel(c)) + '</span></h2>' +
+        '<button class="headerButton" data-swap title="Show another catalog here" aria-label="Show another catalog here">' + icon('swap') + '</button>' +
+        '<a class="headerButton" href="#/browse?' + esc(qs({ type: c.type, catalog: c.id })) + '" title="See all" aria-label="See all of ' + esc(c.name) + '">' + icon('chevron') + '</a></div>' +
+        '<div class="sList">' + skeletonRows(5) + '</div></section>';
+    }).join('');
+    picks.forEach(function (c, i) { fillSide(side.querySelector('[data-panel="' + i + '"]'), c); });
+  }
+  function fillSide(panel, c) {
+    var open = !!sideOpen[catKey(c)], list = panel.querySelector('.sList');
+    var show = function (items) {
+      if (!panel.isConnected) return;
+      list.innerHTML = items.length ? items.slice(0, open ? 10 : 5).map(function (m) { return mRowHtml(m, true); }).join('') : '<div class="sEmpty">Nothing here right now.</div>';
+      var more = panel.querySelector('.sMore');
+      if (items.length > 5) {
+        if (!more) { panel.insertAdjacentHTML('beforeend', '<button class="sMore">' + icon('down') + '</button>'); more = panel.querySelector('.sMore'); }
+        more.classList.toggle('open', open);
+        more.title = open ? 'Show fewer' : 'Show more';
+        more.setAttribute('aria-label', more.title);
+        more.setAttribute('aria-expanded', String(open));
+      } else if (more) more.remove();
+    };
+    var cached = cachedItems(c, 11);
+    if (cached) { show(cached); return; }
+    catalogItems(c, 11).then(show, function (err) {
+      if (panel.isConnected) list.innerHTML = '<div class="sEmpty">' + esc(err.message) + '</div>';
+    });
+  }
+  function onSideClick(e) {
+    var panel = e.target.closest('.sPanel');
+    if (!panel) return;
+    var all = browsableCatalogs(), key = panel.getAttribute('data-cat'), i = +panel.getAttribute('data-panel');
+    var c = all.filter(function (x) { return catKey(x) === key; })[0];
+    if (!c) return;
+    if (e.target.closest('.sMore')) {
+      sideOpen[key] = !sideOpen[key];
+      fillSide(panel, c);
+      return;
+    }
+    if (e.target.closest('[data-swap]')) {
+      listSheet('Show in this list', all.map(function (x) {
+        return { label: catalogLabel(x), secondary: typeLabel(x.type), selected: x === c, value: x };
+      }), function (pick) {
+        var saved = sidePicks().map(catKey);
+        var other = saved.indexOf(catKey(pick));
+        if (other >= 0 && other !== i) saved[other] = saved[i];   // already in the other list: swap them
+        saved[i] = catKey(pick);
+        try { localStorage.setItem(SIDE_KEY, JSON.stringify(saved)); } catch (x) { /* ignore */ }
+        drawSide();
+      });
+    }
+  }
+
+  // ------------------------------------------------------------------ continue watching / calendar
+  function renderContinue() {
+    var cw = continueWatching(200);
+    view.innerHTML = '<div class="pageHead"><h1>Continue Watching</h1>' + (cw.length ? '<span class="count">' + cw.length + '</span>' : '') + '</div>' +
+      (cw.length ? '<div class="cwGrid">' + cwCards(cw) + '</div>'
+        : '<div class="message"><h2>Nothing in progress</h2><div>What you start watching shows up here, so you can pick up where you left off.</div>' +
+          '<a class="raisedButton primary" href="#/">' + icon('home') + 'Browse</a></div>');
+  }
+  // "Remove from Continue Watching": forgets the position (the title stays unwatched).
+  view.addEventListener('click', function (e) {
+    var btn = e.target.closest('[data-remove]');
+    if (!btn) return;
+    e.preventDefault();
+    e.stopPropagation();
+    var card = btn.closest('.card'), type = card.getAttribute('data-type'), id = card.getAttribute('data-id');
+    var w = loadWatch();
+    Object.keys(w).forEach(function (k) { var x = w[k]; if (x.type === type && x.metaId === id && !x.played) x.pos = 0; });
+    saveWatch(w);
+    card.classList.add('removing');
+    setTimeout(function () {
+      var box = card.parentNode;
+      card.remove();
+      var left = box ? box.querySelectorAll('.card').length : 0;
+      if (/^#\/continue/.test(currentHash)) {
+        if (!left) renderContinue();
+        else { var n = view.querySelector('.pageHead .count'); if (n) n.textContent = left; }
+      } else if (!left) {
+        var sec = $('hContinue');
+        if (sec) sec.remove();
+      } else if (box.parentNode.__update) box.parentNode.__update();
+    }, 200);
+  });
+  function renderCalendar() {
+    view.innerHTML = '<iframe class="calFrame" src="' + esc(BASE + CONFIG.calendar) + '" title="Anime Calendar"></iframe>';
+  }
+
+  // ------------------------------------------------------------------ side rail
+  var railEl = document.getElementById('rail'), railRoute = '';
+  try { document.body.classList.toggle('railWide', localStorage.getItem('aioStream.railWide') === '1'); } catch (e) { /* ignore */ }
+  function renderRail() {
+    var items = [
+      { key: 'home', icon: 'home', label: 'Home', href: '#/' },
+      { key: 'search', icon: 'search', label: 'Search' },
+      { key: 'random', icon: 'dice', label: 'Random pick', short: 'Random' },
+      { key: 'continue', icon: 'history', label: 'Continue Watching', short: 'Continue', href: '#/continue' }
+    ];
+    if (CONFIG && CONFIG.calendar) items.push({ key: 'calendar', icon: 'calendar', label: 'Anime Calendar', short: 'Calendar', href: '#/calendar' });
+    railEl.innerHTML = items.map(function (it) {
+      var attrs = ' class="railItem" data-rail="' + it.key + '" title="' + esc(it.label) + '"';
+      var inner = icon(it.icon) + '<span class="railLabel"><span class="long">' + esc(it.label) + '</span><span class="short">' + esc(it.short || it.label) + '</span></span>';
+      return it.href ? '<a' + attrs + ' href="' + it.href + '">' + inner + '</a>' : '<button' + attrs + '>' + inner + '</button>';
+    }).join('') + '<div class="railSpacer"></div><div class="railSep"></div><button class="railItem railToggle" id="railToggle"></button>';
+    drawRailToggle();
+    markRail();
+  }
+  function drawRailToggle() {
+    var wide = document.body.classList.contains('railWide'), t = document.getElementById('railToggle');
+    t.innerHTML = icon(wide ? 'chevronLeft' : 'chevron') + '<span class="railLabel"><span class="long">Collapse</span></span>';
+    t.title = wide ? 'Collapse the menu' : 'Expand the menu';
+    t.setAttribute('aria-label', t.title);
+  }
+  /** Highlights the current place: the open search panel, else the page (route name). */
+  function markRail(name) {
+    if (name != null) railRoute = name;
+    var key = searchOpen || railRoute === 'search' ? 'search' : railRoute === '' ? 'home' : railRoute;
+    railEl.querySelectorAll('[data-rail]').forEach(function (b) {
+      var on = b.getAttribute('data-rail') === key;
+      b.classList.toggle('on', on);
+      if (on) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
+    });
+  }
+  railEl.addEventListener('click', function (e) {
+    var b = e.target.closest('.railItem');
+    if (!b) return;
+    if (b.id === 'railToggle') {
+      var wide = !document.body.classList.contains('railWide');
+      document.body.classList.toggle('railWide', wide);
+      try { localStorage.setItem('aioStream.railWide', wide ? '1' : '0'); } catch (x) { /* ignore */ }
+      drawRailToggle();
+      return;
+    }
+    var key = b.getAttribute('data-rail');
+    if (key === 'search') { if (searchOpen) closeSearch(); else openSearch(); return; }
+    if (key === 'random') { randomPick(b); return; }
+    closeSearch();
+  });
+  var randomBusy = false;
+  /** Opens a random title from a random catalog, preferring ones not watched yet. */
+  function randomPick(btn) {
+    if (randomBusy || !CONFIG || !CONFIG.configured || CONFIG.error) return;
+    var cats = browsableCatalogs();
+    if (!cats.length) { toast('There are no catalogs to pick from.'); return; }
+    randomBusy = true;
+    btn.classList.add('busy');
+    var c = cats[Math.floor(Math.random() * cats.length)];
+    catalogItems(c, 40).then(function (items) {
+      var fresh = items.filter(function (m) { var w = watchEntry(m.type, m.id, ''); return !(w && w.played); });
+      var pool = fresh.length ? fresh : items;
+      if (!pool.length) throw new Error('Nothing to pick from in ' + c.name + '.');
+      closeSearch();
+      location.hash = itemHref(pool[Math.floor(Math.random() * pool.length)]);
+    }).catch(function (err) { toast(err.message); }).then(function () {
+      randomBusy = false;
+      btn.classList.remove('busy');
+    });
+  }
+
+  // ------------------------------------------------------------------ search panel
+  var spEl = document.getElementById('searchPanel'), spScrim = document.getElementById('searchScrim'), spInput = document.getElementById('spInput');
+  var searchOpen = false, spTimer = 0, spSeq = 0, spReturn = null;
+  document.getElementById('spClose').innerHTML = icon('close');
+  document.getElementById('spIcon').outerHTML = icon('search');
+  var RECENT_KEY = 'aioStream.recentSearches';
+  function recentSearches() {
+    try { return (JSON.parse(localStorage.getItem(RECENT_KEY) || '[]') || []).filter(function (x) { return typeof x === 'string'; }).slice(0, 8); } catch (e) { return []; }
+  }
+  function addRecent(text) {
+    if (!text) return;
+    var list = recentSearches().filter(function (x) { return x.toLowerCase() !== text.toLowerCase(); });
+    list.unshift(text);
+    try { localStorage.setItem(RECENT_KEY, JSON.stringify(list.slice(0, 8))); } catch (e) { /* ignore */ }
+  }
+  function openSearch(text) {
+    if (!CONFIG) return;
+    if (!searchOpen) spReturn = document.activeElement;
+    searchOpen = true;
+    spEl.classList.add('open');
+    spEl.setAttribute('aria-hidden', 'false');
+    spScrim.classList.add('open');
+    if (text != null) spInput.value = text;
+    markRail();
+    setTimeout(function () { spInput.focus(); spInput.select(); }, 40);
+    panelSearch(spInput.value.trim());
+  }
+  function closeSearch() {
+    if (!searchOpen) return;
+    searchOpen = false;
+    clearTimeout(spTimer);
+    spSeq++;
+    spEl.classList.remove('open');
+    spEl.setAttribute('aria-hidden', 'true');
+    spScrim.classList.remove('open');
+    markRail();
+    if (spEl.contains(document.activeElement)) {
+      if (spReturn && spReturn.isConnected && spReturn !== document.body) spReturn.focus({ preventScroll: true }); else document.activeElement.blur();
+    }
+  }
+  function panelSearch(text) {
+    var body = document.getElementById('spBody'), foot = document.getElementById('spFoot'), all = document.getElementById('spAll');
+    var my = ++spSeq;
+    if (!text) {
+      foot.classList.add('hide');
+      var recent = recentSearches();
+      body.innerHTML = (recent.length ? '<div class="spGroup"><span>Recent searches</span><button class="hMore" data-clear-recent>Clear</button></div>' +
+        '<div class="spRecent">' + recent.map(function (r) { return '<button data-recent="' + esc(r) + '">' + esc(r) + '</button>'; }).join('') + '</div>' : '') +
+        '<div class="spHint">Find movies, shows and anime from your AIOStreams catalogs.<br>Press <kbd>/</kbd> anywhere to search.</div>';
+      return;
+    }
+    if (!CONFIG.catalogs.some(function (c) { return c.searchable; })) {
+      foot.classList.add('hide');
+      body.innerHTML = '<div class="spHint">Search isn\'t available: none of the addon\'s catalogs support it. Turn on a TMDB or similar catalog in AIOStreams.</div>';
+      return;
+    }
+    foot.classList.remove('hide');
+    all.innerHTML = 'See all results for “' + esc(text) + '”' + icon('chevron');
+    all.href = '#/search?' + qs({ q: text });
+    body.innerHTML = skeletonRows(5);
+    searchCatalogs(text, function () { return my === spSeq && searchOpen; }, function (types, byType, pending) {
+      var html = '';
+      types.forEach(function (t) {
+        var list = byType[t];
+        if (!list.length && !pending[t]) return;
+        html += '<div class="spGroup"><span>' + esc(typeLabel(t)) + '</span>' + (list.length ? '<span>' + list.length + '</span>' : '') + '</div>' +
+          (list.length ? list.slice(0, 6).map(function (m) { return mRowHtml(m, false); }).join('') : skeletonRows(2));
+      });
+      body.innerHTML = html || '<div class="spHint">Nothing matched “' + esc(text) + '”.</div>';
+    });
+  }
+  spInput.addEventListener('input', function () {
+    clearTimeout(spTimer);
+    spTimer = setTimeout(function () { panelSearch(spInput.value.trim()); }, 300);
+  });
+  spInput.addEventListener('keydown', function (e) {
+    var text = spInput.value.trim();
+    if (e.key === 'Enter' && text) {
+      addRecent(text);
+      closeSearch();
+      location.hash = '#/search?' + qs({ q: text });
+    } else if (e.key === 'ArrowDown') {
+      var first = document.getElementById('spBody').querySelector('.mRow, [data-recent]');
+      if (first) { e.preventDefault(); first.focus(); }
+    }
+  });
+  document.getElementById('spBody').addEventListener('keydown', function (e) {
+    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+    var rows = [].slice.call(this.querySelectorAll('.mRow, [data-recent]')), i = rows.indexOf(document.activeElement);
+    if (i < 0) return;
+    e.preventDefault();
+    if (e.key === 'ArrowUp' && i === 0) { spInput.focus(); return; }
+    var next = rows[i + (e.key === 'ArrowDown' ? 1 : -1)];
+    if (next) next.focus();
+  });
+  document.getElementById('spBody').addEventListener('click', function (e) {
+    var r = e.target.closest('[data-recent]');
+    if (r) { spInput.value = r.getAttribute('data-recent'); panelSearch(spInput.value); spInput.focus(); return; }
+    if (e.target.closest('[data-clear-recent]')) {
+      try { localStorage.removeItem(RECENT_KEY); } catch (x) { /* ignore */ }
+      panelSearch('');
+      spInput.focus();
+      return;
+    }
+    if (e.target.closest('.mRow')) { addRecent(spInput.value.trim()); closeSearch(); }   // the link itself navigates
+  });
+  document.getElementById('spAll').addEventListener('click', function () { addRecent(spInput.value.trim()); closeSearch(); });
+  document.getElementById('spClose').addEventListener('click', closeSearch);
+  spScrim.addEventListener('click', closeSearch);
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape' && searchOpen && !sheetEl) { e.preventDefault(); closeSearch(); return; }
+    var t = e.target, typing = t && (/^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName) || t.isContentEditable);
+    if (e.key === '/' && !searchOpen && !playerOpen && !typing && !e.ctrlKey && !e.metaKey && !e.altKey) { e.preventDefault(); openSearch(); }
+  });
+  renderRail();
 
   // ------------------------------------------------------------------ browse (a library view)
   function renderBrowse(q, seq) {
@@ -1089,6 +1793,30 @@ a.sectionTitle:hover { color: var(--accent); }
     runSearch(initial, seq);
   }
   var searchSeq = 0;
+  /** Asks each searchable catalog. update(types, byType, pending, type) runs as each answers, while current() holds. */
+  function searchCatalogs(text, current, update) {
+    var cats = CONFIG.catalogs.filter(function (c) { return c.searchable; });
+    var types = [], byType = {}, pending = {};
+    cats.forEach(function (c) {
+      if (types.indexOf(c.type) < 0) { types.push(c.type); byType[c.type] = []; pending[c.type] = 0; }
+      pending[c.type]++;
+    });
+    cats.forEach(function (c) {
+      api('/AioStream/Catalog?' + qs({ type: c.type, id: c.id, search: text })).then(function (r) {
+        return r.metas || [];
+      }, function () { return []; }).then(function (metas) {
+        if (!current()) return;
+        pending[c.type]--;
+        metas.forEach(function (m) {
+          if (!m || !m.id) return;
+          if (!m.type) m.type = c.type;
+          if (!byType[c.type].some(function (x) { return x.id === m.id; })) byType[c.type].push(m);
+        });
+        update(types, byType, pending, c.type);
+      });
+    });
+    return cats.length;
+  }
   function runSearch(text, seq) {
     var out = document.getElementById('searchResults');
     var my = ++searchSeq;
@@ -1096,36 +1824,23 @@ a.sectionTitle:hover { color: var(--accent); }
       out.innerHTML = '<div class="message"><div>Search everything your AIOStreams addon can find.</div></div>';
       return;
     }
-    var cats = CONFIG.catalogs.filter(function (c) { return c.searchable; });
-    if (!cats.length) { out.innerHTML = '<div class="message"><h2>Search isn\'t available</h2><div>None of the addon\'s catalogs support search. Turn on a TMDB or similar catalog in AIOStreams.</div></div>'; return; }
     var types = [];
-    cats.forEach(function (c) { if (types.indexOf(c.type) < 0) types.push(c.type); });
+    CONFIG.catalogs.forEach(function (c) { if (c.searchable && types.indexOf(c.type) < 0) types.push(c.type); });
+    if (!types.length) { out.innerHTML = '<div class="message"><h2>Search isn\'t available</h2><div>None of the addon\'s catalogs support search. Turn on a TMDB or similar catalog in AIOStreams.</div></div>'; return; }
     out.innerHTML = types.map(function (t) { return rowHtml(typeLabel(t), null, skeletonCards(6), 'sr-' + t); }).join('');
     wireScrollers(out);
-    var byType = {}, pending = {};
-    types.forEach(function (t) { byType[t] = []; pending[t] = 0; });
-    cats.forEach(function (c) { pending[c.type]++; });
-    cats.forEach(function (c) {
-      api('/AioStream/Catalog?' + qs({ type: c.type, id: c.id, search: text })).then(function (r) {
-        return r.metas || [];
-      }, function () { return []; }).then(function (metas) {
-        if (my !== searchSeq || seq !== routeSeq) return;
-        pending[c.type]--;
-        metas.forEach(function (m) {
-          if (!m.type) m.type = c.type;
-          if (!byType[c.type].some(function (x) { return x.id === m.id; })) byType[c.type].push(m);
-        });
-        var sec = document.getElementById('sr-' + c.type);
-        if (!sec) return;
-        if (!byType[c.type].length && !pending[c.type]) { sec.remove(); }
-        else if (byType[c.type].length) {
-          sec.querySelector('.scroller').innerHTML = byType[c.type].map(function (m) { return cardHtml(m); }).join('') + (pending[c.type] ? skeletonCards(2) : '');
+    searchCatalogs(text, function () { return my === searchSeq && seq === routeSeq; }, function (types, byType, pending, t) {
+      var sec = document.getElementById('sr-' + t);
+      if (sec) {
+        if (!byType[t].length && !pending[t]) sec.remove();
+        else if (byType[t].length) {
+          sec.querySelector('.scroller').innerHTML = byType[t].map(function (m) { return cardHtml(m); }).join('') + (pending[t] ? skeletonCards(2) : '');
           sec.querySelector('.scrollWrap').__update();
         }
-        if (!out.querySelector('.section') && Object.keys(pending).every(function (k) { return !pending[k]; })) {
-          out.innerHTML = '<div class="message"><h2>No results</h2><div>Nothing matched "' + esc(text) + '".</div></div>';
-        }
-      });
+      }
+      if (!out.querySelector('.section') && types.every(function (k) { return !pending[k]; })) {
+        out.innerHTML = '<div class="message"><h2>No results</h2><div>Nothing matched "' + esc(text) + '".</div></div>';
+      }
     });
   }
 
@@ -3034,6 +3749,7 @@ a.sectionTitle:hover { color: var(--accent); }
       CONFIG = res[0];
       CONFIG.catalogs = CONFIG.catalogs || [];
       USER = res[1];
+      renderRail();
       if (USER) {
         var u = document.getElementById('btnUser');
         u.title = USER.Name + ' - back to Jellyfin';
