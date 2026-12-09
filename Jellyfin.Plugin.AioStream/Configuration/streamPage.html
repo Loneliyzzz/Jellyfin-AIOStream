@@ -1390,14 +1390,27 @@ a.sectionTitle:hover { color: var(--accent); }
     return c === 'aac' || c === 'mp3' || (c === 'opus' && SUPPORT.opus) || (c === 'flac' && SUPPORT.flac) || c === 'vorbis' ||
       (c === 'ac3' && SUPPORT.ac3) || (c === 'eac3' && SUPPORT.eac3);
   }
+  var CODEC_STRINGS = {
+    h264: 'avc1.64001F', hevc: 'hvc1.1.6.L120.90', av1: 'av01.0.08M.08', vp9: 'vp09.00.10.08', vp8: 'vp8',
+    aac: 'mp4a.40.2', mp3: 'mp3', opus: 'opus', vorbis: 'vorbis', flac: 'flac', ac3: 'ac-3', eac3: 'ec-3'
+  };
+  /** Whether the browser says it can play this Matroska file's video and (default) audio as they are. */
+  function mkvPlayable(probe) {
+    var v = probe.video, a = (probe.audio || []).filter(function (x) { return x.index === defaultAudio(probe); })[0];
+    var codecs = [v && CODEC_STRINGS[v.codec], a && CODEC_STRINGS[a.codec]];
+    if (!codecs[0] || (a && !codecs[1])) return false;
+    try { return probeVideo.canPlayType('video/x-matroska; codecs="' + codecs.filter(Boolean).join(', ') + '"') === 'probably'; } catch (e) { return false; }
+  }
   function containerOk(probe, filename) {
     var c = probe.container || '';
     if (/mp4|mov/.test(c)) return true;
     if (/webm/.test(c) && /\.webm$/i.test(filename || '')) return true;
     if (/matroska|webm/.test(c)) {
-      // Chrome and Firefox open WebM-style Matroska (VP9/AV1 + Opus/Vorbis); not H.264 in MKV reliably.
       var v = probe.video;
-      return !!v && (v.codec === 'vp9' || v.codec === 'av1' || v.codec === 'vp8') && (probe.audio || []).every(function (a) { return a.codec === 'opus' || a.codec === 'vorbis'; });
+      // WebM-style Matroska (VP9/AV1 + Opus/Vorbis) opens everywhere.
+      if (!!v && (v.codec === 'vp9' || v.codec === 'av1' || v.codec === 'vp8') && (probe.audio || []).every(function (a) { return a.codec === 'opus' || a.codec === 'vorbis'; })) return true;
+      // Newer Chrome also plays MKV with H.264/HEVC and AAC etc. itself: no ffmpeg, so it starts much sooner.
+      return mkvPlayable(probe);
     }
     return false;
   }
@@ -1578,7 +1591,10 @@ a.sectionTitle:hover { color: var(--accent); }
     if (plan.mode === 'transcode' && !CONFIG.transcode) plan = { mode: 'remux', risky: true };
     P.plan = plan;
     var ticket = encodeURIComponent(P.stream.ticket);
-    if (plan.mode === 'direct') return setSource(BASE + '/AioStream/Play/' + ticket, 'direct', 0, at);
+    if (plan.mode === 'direct') {
+      setStatus('Starting stream…', true);
+      return setSource(BASE + '/AioStream/Play/' + ticket, 'direct', 0, at);
+    }
     var vt = plan.mode === 'transcode' ? 1 : 0;
     var my = P.seq;
     var start = Math.max(0, at || 0);
