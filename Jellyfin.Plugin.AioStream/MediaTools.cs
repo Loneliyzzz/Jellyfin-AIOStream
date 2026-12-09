@@ -134,7 +134,9 @@ public sealed class MediaTools
                 return ticket.Probe;
             }
 
-            var args = new List<string> { "-v", "error", "-print_format", "json", "-show_format", "-show_streams", "-probesize", "20000000", "-analyzeduration", "15000000" };
+            // MKV and MP4 describe their tracks up front: a few seconds of packets is enough, and every second
+            // more is megabytes from a debrid server before the page can list tracks.
+            var args = new List<string> { "-v", "error", "-print_format", "json", "-show_format", "-show_streams", "-probesize", "20000000", "-analyzeduration", "3000000" };
             AddInput(args, _cache.LocalUrl(ticket), null);
             (int code, string stdout, string stderr) = await RunAsync(ffprobe, args, TimeSpan.FromSeconds(45), ct).ConfigureAwait(false);
             if (code != 0 || string.IsNullOrWhiteSpace(stdout))
@@ -392,7 +394,9 @@ public sealed class MediaTools
     /// One text subtitle track as WebVTT from <paramref name="start"/>, for files played directly (a remux
     /// writes its own, see <see cref="TailSubtitleAsync"/>). Reading subtitles means reading the whole
     /// file, so the input is held to 1.5x real time after the first minute: unthrottled, ffmpeg would
-    /// download a multi-GB file as fast as the connection allows and starve the video.
+    /// download a multi-GB file as fast as the connection allows and starve the video. Between cues go
+    /// "NOTE read 123.4" blocks saying how far the file has been read, so the page can tell when the
+    /// server reads it slower than it plays.
     /// </summary>
     public async Task ExtractSubtitleAsync(StreamTicket ticket, HttpResponse response, int track, double start, string? player, CancellationToken ct)
     {
@@ -411,9 +415,17 @@ public sealed class MediaTools
             AddInput(args, url, start);
             args.AddRange(["-map", "0:s:" + Math.Max(0, track).ToString(CultureInfo.InvariantCulture), "-c:s", "webvtt", "-flush_packets", "1", "-f", "webvtt", "pipe:1"]);
 
+            // The audio's packets, one line each on stderr, show how far ffmpeg has read (subtitles are sparse).
+            bool hasAudio = ticket.Probe != null && JsonNode.Parse(ticket.Probe)?["audio"] is JsonArray { Count: > 0 };
+            var progress = hasAudio ? new ReadProgress() : null;
+            if (progress != null)
+            {
+                args.AddRange(["-map", "0:a:0", "-c", "copy", "-f", "framecrc", "pipe:2"]);
+            }
+
             response.ContentType = "text/vtt; charset=utf-8";
             response.Headers.CacheControl = "no-store";
-            await PipeAsync(ffmpeg, args, response, "subtitle extraction", ticket, start, cts.Token).ConfigureAwait(false);
+            await PipeAsync(ffmpeg, args, response, "subtitle extraction", ticket, start, cts.Token, progress).ConfigureAwait(false);
         }
         finally
         {
@@ -615,7 +627,7 @@ public sealed class MediaTools
         args.AddRange(["-i", url]);
     }
 
-    private async Task<bool> PipeAsync(string exe, List<string> args, HttpResponse response, string kind, StreamTicket ticket, double start, CancellationToken ct)
+    private async Task<bool> PipeAsync(string exe, List<string> args, HttpResponse response, string kind, StreamTicket ticket, double start, CancellationToken ct, ReadProgress? progress = null)
     {
         response.HttpContext.Features.Get<Microsoft.AspNetCore.Http.Features.IHttpResponseBodyFeature>()?.DisableBuffering();
         var clock = Stopwatch.StartNew();
@@ -623,7 +635,7 @@ public sealed class MediaTools
         _log.LogInformation("AIO Stream: {Kind} started for {File} at {Start:0.#} s", kind, name, start);
         using Process process = Start(exe, args, redirectInput: false);
         var stderr = new StringBuilder();
-        Task drain = DrainAsync(process.StandardError, stderr);
+        Task drain = DrainAsync(process.StandardError, stderr, progress == null ? null : line => progress.OnLineAsync(line, response, ct));
         bool wrote = false, rateLogged = false;
         long sent = 0;
         string ending = "finished";
@@ -641,8 +653,25 @@ public sealed class MediaTools
                     buffer[read++] = (byte)'\n';
                 }
 
-                await response.Body.WriteAsync(buffer.AsMemory(0, read), ct).ConfigureAwait(false);
-                await response.Body.FlushAsync(ct).ConfigureAwait(false);
+                if (progress != null)
+                {
+                    await progress.Lock.WaitAsync(ct).ConfigureAwait(false);
+                }
+
+                try
+                {
+                    await response.Body.WriteAsync(buffer.AsMemory(0, read), ct).ConfigureAwait(false);
+                    await response.Body.FlushAsync(ct).ConfigureAwait(false);
+                    if (progress != null)
+                    {
+                        progress.AtCueBoundary = buffer[read - 1] == (byte)'\n' && (read < 2 || buffer[read - 2] == (byte)'\n');
+                    }
+                }
+                finally
+                {
+                    progress?.Lock.Release();
+                }
+
                 if (!wrote)
                 {
                     _log.LogInformation("AIO Stream: {Kind} of {File} sent its first data after {Seconds:0.0} s", kind, name, clock.Elapsed.TotalSeconds);
@@ -740,13 +769,18 @@ public sealed class MediaTools
         return Process.Start(psi) ?? throw new InvalidOperationException("ffmpeg didn't start.");
     }
 
-    private static async Task DrainAsync(StreamReader reader, StringBuilder into)
+    private static async Task DrainAsync(StreamReader reader, StringBuilder into, Func<string, Task<bool>>? handled = null)
     {
         try
         {
             string? line;
             while ((line = await reader.ReadLineAsync().ConfigureAwait(false)) != null)
             {
+                if (handled != null && await handled(line).ConfigureAwait(false))
+                {
+                    continue;
+                }
+
                 if (into.Length < 8000)
                 {
                     into.AppendLine(line);
@@ -868,6 +902,84 @@ public sealed class MediaTools
         result["audio"] = audio;
         result["subs"] = subs;
         return result;
+    }
+}
+
+/// <summary>
+/// How far a subtitle extraction has read the file, from the framecrc lines of its audio on stderr, passed
+/// on to the page as WebVTT NOTE blocks written between cues.
+/// </summary>
+internal sealed class ReadProgress
+{
+    private double _timeBase = 0.001;
+    private double _sent = double.MinValue;
+
+    /// <summary>Held while writing to the response, so a note never lands inside a cue.</summary>
+    public SemaphoreSlim Lock { get; } = new(1, 1);
+
+    /// <summary>Whether what was written last ended a cue (or the header).</summary>
+    public bool AtCueBoundary { get; set; }
+
+    /// <summary>Handles a stderr line; true when it was one of the progress lines.</summary>
+    public async Task<bool> OnLineAsync(string line, HttpResponse response, CancellationToken ct)
+    {
+        if (line.StartsWith("#tb 0:", StringComparison.Ordinal))
+        {
+            string[] parts = line[6..].Trim().Split('/');
+            if (parts.Length == 2 && double.TryParse(parts[0], NumberStyles.Float, CultureInfo.InvariantCulture, out double n)
+                && double.TryParse(parts[1], NumberStyles.Float, CultureInfo.InvariantCulture, out double d) && n > 0 && d > 0)
+            {
+                _timeBase = n / d;
+            }
+
+            return true;
+        }
+
+        if (line.StartsWith('#'))
+        {
+            return true;
+        }
+
+        if (!line.StartsWith("0,", StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        string[] fields = line.Split(',');
+        if (fields.Length < 2 || !long.TryParse(fields[1].Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out long dts))
+        {
+            return true;
+        }
+
+        double seconds = dts * _timeBase;
+        if (seconds - _sent < 2 || !AtCueBoundary)
+        {
+            return true;
+        }
+
+        try
+        {
+            await Lock.WaitAsync(ct).ConfigureAwait(false);
+            try
+            {
+                if (AtCueBoundary)
+                {
+                    _sent = seconds;
+                    await response.Body.WriteAsync(Encoding.UTF8.GetBytes("NOTE read " + seconds.ToString("0.0", CultureInfo.InvariantCulture) + "\n\n"), ct).ConfigureAwait(false);
+                    await response.Body.FlushAsync(ct).ConfigureAwait(false);
+                }
+            }
+            finally
+            {
+                Lock.Release();
+            }
+        }
+        catch (Exception ex) when (ex is OperationCanceledException or IOException or ObjectDisposedException or InvalidOperationException)
+        {
+            // The page went away.
+        }
+
+        return true;
     }
 }
 

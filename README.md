@@ -89,10 +89,18 @@ sources, the file probe (codecs, how long it took), the play method and its URL 
 the file's info reached the browser, when playback starts, stalls, and errors.
 
 Each request to a debrid server waits a second or more before data arrives, and opening a file takes
-several: its start (MKV releases with many subtitle tracks carry megabytes of fonts there), the seek index
-at its end, then the position wanted. The server keeps the first 32 MB and last 4 MB of the last few
-files played in memory, so after the probe, starting, seeking and switching tracks fetch only the position
-wanted.
+several: its start, the seek index at its end, then the position wanted. The server keeps the start of
+the file, the seek index and the first seconds of video of the last few files played in memory, so after
+the probe, starting, seeking and switching tracks fetch only the position wanted. MKV releases with many
+subtitle tracks carry tens of MB of fonts at the start; Jellyfin's ffmpeg never needs them (subtitles are
+sent as text), so it skips them instead of downloading them.
+
+The server log has a line for each download from the debrid server: `AIO Stream: source of <file>
+answered in <n> s, then sent <n> MB in <n> s (<n> Mbps)`. Subtitles from the file and audio tracks the
+browser can't play are read by the server even when "Play through the server" is off, so the server needs
+to download faster than the file's bitrate. When it can't, the page says so: subtitles restart a little
+ahead of the picture (some lines are missed), and another audio track falls back to the original one
+instead of pausing again and again.
 
 The Jellyfin server log has a line for each ffmpeg run: `AIO Stream: remux started for <file> at <n> s`,
 `… sent its first data after <n> s`, `… sent <n> MB in its first 10 s`, and `… finished / stopped by the

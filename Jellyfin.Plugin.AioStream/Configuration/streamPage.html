@@ -1563,6 +1563,7 @@ a.sectionTitle:hover { color: var(--accent); }
     P.streamIndex = i;
     P.stream = s;
     P.tries = {};
+    P.switchedFrom = null;
     if (!keepTracks) { P.audioIndex = null; P.subSel = null; P.cues = []; renderSubs(true); stopExtraction(); }
     removeOverlays();
     setStatus('Opening ' + (s.resolution && s.resolution !== 'Unknown' ? s.resolution + ' ' : '') + 'source…', true);
@@ -1644,18 +1645,21 @@ a.sectionTitle:hover { color: var(--accent); }
   function setSource(url, mode, offset, seekTo) {
     log('play as ' + mode + (seekTo > 0 ? ' from ' + seekTo.toFixed(1) + ' s' : offset ? ' from ' + offset.toFixed(1) + ' s' : '') + ':', url.replace(BASE, ''));
     P.stallRetries = P.stallRetries || 0;
+    var previousMode = P.mode;
     P.mode = mode;
     P.offset = offset || 0;
     P.pendingSeek = mode === 'direct' && seekTo > 0 ? seekTo : null;
     P.loadStarted = Date.now();
+    P.rebuffers = [];
     P.gotData = false;
     P.logged = false;
     P.gotMeta = false;
     video.src = url; // setting src starts loading; an extra load() would abort it and start ffmpeg twice
     var pr = video.play();
     if (pr && pr.catch) pr.catch(function (e) { if (e && e.name === 'NotAllowedError') showBigPlay(true); });
-    // A remux writes the subtitles itself, so each new one needs a new subtitle request.
-    if (P.subSel && P.subSel.kind === 'embedded') ensureExtraction(absTimeAfter(seekTo), mode !== 'direct');
+    // A remux writes the subtitles itself, so each new one needs a new subtitle request; and a request that
+    // read a remux's subtitles ends with it, so going back to direct play needs a new one too.
+    if (P.subSel && P.subSel.kind === 'embedded') ensureExtraction(absTimeAfter(seekTo), mode !== 'direct' || previousMode !== 'direct');
     armWatchdog();
   }
   function absTimeAfter(seekTo) { return seekTo > 0 ? seekTo : P.offset; }
@@ -1681,12 +1685,32 @@ a.sectionTitle:hover { color: var(--accent); }
       for (var i = 0; i < b.length; i++) ranges.push(b.start(i).toFixed(1) + '-' + b.end(i).toFixed(1));
       log('no playback after ' + (waited / 1000).toFixed(0) + ' s: readyState ' + video.readyState + ', networkState ' + video.networkState + ', buffered ' + (ranges.join(' ') || 'nothing'));
       onMediaError('The source didn\'t start in time.');
-    }, direct ? 20000 : 75000);
+    }, direct ? 20000 : P.switchedFrom ? 45000 : 75000);
   }
 
+  /**
+   * The file was playing as is, and another audio track needed the server, which then stalled or failed:
+   * the server reads the source slower than it plays. Back to the file as is, with its own audio.
+   */
+  function backToDirect(reason) {
+    if (!P || !P.switchedFrom || P.mode === 'direct') return false;
+    var from = P.switchedFrom;
+    P.switchedFrom = null;
+    P.audioIndex = from.audio;
+    // Next episodes start with the track that plays, not the one the server couldn't keep up with.
+    if (from.lang) setTrackPref(P.info.metaId, { audio: from.lang });
+    log('back to direct play (' + reason + '): the server reads this source slower than it plays');
+    toast('The server can\'t read this source fast enough for that audio track, so the original audio is playing.');
+    var at = P.pendingSeek || absTime() || 0;
+    P.plan = { mode: 'direct' };
+    setStatus('Starting stream…', true);
+    setSource(from.url, 'direct', 0, at);
+    return true;
+  }
   /** Falls back step by step: direct -> repackage -> convert -> give up. */
   function onMediaError(reason) {
     if (!P || !P.stream) return;
+    if (backToDirect(reason)) return;
     log('media problem (' + (P.plan ? P.plan.mode : P.mode) + '):', reason, video.error ? 'code ' + video.error.code + ' ' + (video.error.message || '') : '');
     var at = P.pendingSeek || absTime() || P.startAt || 0;
     var plan = P.plan || { mode: 'direct' };
@@ -1734,16 +1758,23 @@ a.sectionTitle:hover { color: var(--accent); }
   video.addEventListener('waiting', function () {
     if (!P) return;
     setStatus(P.gotData ? '' : $('pstatus').textContent, true);
+    // Another audio track through the server that keeps pausing to load: the server can't keep up.
+    if (P.switchedFrom && P.gotData && P.mode !== 'direct') {
+      var now = Date.now();
+      P.rebuffers = (P.rebuffers || []).filter(function (x) { return now - x < 60000; }).concat([now]);
+      if (P.rebuffers.length >= 3 && backToDirect('kept pausing to load')) return;
+    }
     if (!P.gotData || stallTimer) return;
-    var my = P.seq, started = P.loadStarted, at = absTime();
+    var my = P.seq, started = P.loadStarted, at = absTime(), wait = P.switchedFrom ? 10000 : 25000;
     stallTimer = setTimeout(function () {
       stallTimer = null;
       if (!P || P.seq !== my || P.loadStarted !== started || !video.paused && video.readyState >= 3) return;
-      log('stalled for 25 s at ' + at.toFixed(1) + ' s (' + P.mode + ')');
+      log('stalled for ' + wait / 1000 + ' s at ' + at.toFixed(1) + ' s (' + P.mode + ')');
       if (P.mode === 'direct') return onMediaError('The source stopped sending data.');
+      if (backToDirect('stalled')) return;
       if ((P.stallRetries = (P.stallRetries || 0) + 1) <= 2) { setStatus('Reconnecting…', true); return begin(absTime() || at); }
       onMediaError('The source stopped sending data.');
-    }, 25000);
+    }, wait);
   });
   video.addEventListener('timeupdate', function () { if (stallTimer && video.readyState >= 3) clearStall(); });
   video.addEventListener('canplay', function () { if (P) { P.gotData = true; if (!video.paused) setStatus('', false); } });
@@ -1754,6 +1785,7 @@ a.sectionTitle:hover { color: var(--accent); }
     if (!P) return;
     if (!P.pendingSeek) updateSlider();
     if (Date.now() - lastSave > 10000) { lastSave = Date.now(); saveProgress(); }
+    checkSubtitlePace();
     if (P.nextEp && totalDuration() && totalDuration() - absTime() < 1 && !P.upNextShown) showUpNext();
   });
   video.addEventListener('progress', updateSlider);
@@ -1954,12 +1986,25 @@ a.sectionTitle:hover { color: var(--accent); }
       return { label: bits.join(' - '), secondary: a.title || (a.isDefault ? 'Default' : ''), selected: a.index === P.audioIndex, value: a.index };
     }), function (index) {
       if (index === P.audioIndex) return;
+      var previous = P.audioIndex;
       P.audioIndex = index;
       var a = list.filter(function (x) { return x.index === index; })[0];
       if (a && a.lang) setTrackPref(P.info.metaId, { audio: lang3(a.lang) });
       var plan = planFor(P.probe, P.stream.filename, index);
       if (plan.mode !== 'direct' && !CONFIG.remux) return toast('Switching audio needs conversion, which is turned off on this server.');
-      begin(absTime());
+      var at = P.pendingSeek != null ? P.pendingSeek : absTime();
+      // The file plays as is but this track needs the server: if the server can't keep up with the source,
+      // going back beats stalling (see backToDirect).
+      if (P.mode === 'direct' && plan.mode !== 'direct' && !P.switchedFrom) {
+        var was = list.filter(function (x) { return x.index === previous; })[0];
+        P.switchedFrom = { audio: previous, lang: was && lang3(was.lang), url: video.getAttribute('src') };
+      }
+      if (plan.mode === 'direct') P.switchedFrom = null;
+      // Hold the picture while the new track is prepared, so it starts where it was rather than earlier.
+      var hold = P.mode === 'direct' && plan.mode !== 'direct';
+      if (hold) { video.pause(); log('switching audio to track ' + index + ' at ' + at.toFixed(1) + ' s'); }
+      begin(at);
+      if (hold) setStatus('Switching audio…', true);
     });
   });
   $('oSubs').addEventListener('click', function () {
@@ -2284,7 +2329,8 @@ a.sectionTitle:hover { color: var(--accent); }
     var sel = P.subSel, my = P.seq;
     var from = Math.max(0, t - 8);
     var ctrl = new AbortController();
-    extraction = { ctrl: ctrl, index: sel.index, from: from, reached: from };
+    // read: how far the server has read the file ("NOTE read" blocks), which says whether it keeps up.
+    extraction = { ctrl: ctrl, index: sel.index, from: from, reached: from, read: null, started: Date.now() };
     var ex = extraction;
     fetch(BASE + '/AioStream/EmbeddedSub/' + encodeURIComponent(P.stream.ticket) + '?' + qs(P.mode !== 'direct'
       ? { s: sel.index, t: from.toFixed(3), p: PLAYER_ID, r: P.offset.toFixed(3) } // read from the running remux
@@ -2300,6 +2346,8 @@ a.sectionTitle:hover { color: var(--accent); }
             if (cut >= 0) {
               var chunk = buf.slice(0, cut);
               buf = buf.slice(cut + 2);
+              var note = /NOTE read ([\d.]+)/g, m;
+              while ((m = note.exec(chunk))) { ex.read = Math.max(ex.read || 0, +m[1]); ex.reached = Math.max(ex.reached, ex.read); }
               var before = P.cues.length;
               P.cues = parseVtt(chunk, P.cues);
               if (P.cues.length > before) ex.reached = Math.max(ex.reached, P.cues[P.cues.length - 1].start);
@@ -2311,6 +2359,23 @@ a.sectionTitle:hover { color: var(--accent); }
         return pump();
       })
       .catch(function () { /* aborted or failed */ });
+  }
+  /**
+   * Playing the file as is while the server reads it slower than it plays: its subtitles only fall further
+   * behind, so it starts again a little ahead of the picture. Some lines are missed, the rest show on time.
+   */
+  function checkSubtitlePace() {
+    var ex = extraction;
+    if (!ex || ex.read == null || !P || P.mode !== 'direct' || video.paused || Date.now() - ex.started < 20000) return;
+    var t = absTime();
+    if (t < ex.read + 5) return;
+    var lead = 25;
+    log('subtitles are ' + (t - ex.read).toFixed(0) + ' s behind: the server reads this file slower than it plays; restarting them at ' + (t + lead).toFixed(0) + ' s');
+    if (!P.subPaceWarned) {
+      P.subPaceWarned = true;
+      toast('The server can\'t read this source as fast as it plays, so some subtitle lines will be missing.');
+    }
+    ensureExtraction(t + lead + 8, true);
   }
   function parseTs(s) {
     var m = /(?:(\d+):)?(\d{1,2}):(\d{2})[.,](\d{1,3})/.exec(s);
