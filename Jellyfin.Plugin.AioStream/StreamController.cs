@@ -447,7 +447,7 @@ public class StreamController : ControllerBase
             {
                 // The header right away, before ffmpeg or the remux has anything: a page that receives
                 // nothing at all can then tell that a proxy on the way is holding the stream back.
-                MediaTools.NoBuffering(Response, "text/vtt; charset=utf-8");
+                MediaTools.NoBuffering(Response, MediaTools.CueStreamType);
                 await Response.WriteAsync("WEBVTT\n\n", ct).ConfigureAwait(false);
                 await Response.Body.FlushAsync(ct).ConfigureAwait(false);
             }

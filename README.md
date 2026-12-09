@@ -10,8 +10,11 @@ What the page has:
 - A tab per type (Movies, Series…) with catalog/genre filters and infinite scroll
 - Search grouped by type
 - Detail pages with seasons/episodes, a source picker, trailer, watched marks and resume
-- A player with audio/subtitle selection, addon subtitles, speed, picture-in-picture,
-  keyboard shortcuts, Up Next, playback info and an "open in external player" option
+- A watch page: the player sits in a 16:9 box (full screen on demand) with the season's episodes
+  (or the sources, for a movie) in a side panel, plus Auto next, previous/next episode and a source switch
+- A player with an audio and subtitle panel (file and addon subtitles, language search, subtitle size
+  and style), speed, picture-in-picture, keyboard shortcuts, Up Next, playback info and an
+  "open in external player" option
 
 Playback picks the lightest method that works in the browser:
 1. **Direct**: the file is relayed as is.

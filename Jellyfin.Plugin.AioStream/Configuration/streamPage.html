@@ -256,7 +256,8 @@ a.sectionTitle:hover { color: var(--accent); }
 .actionSheet {
   position: fixed; z-index: 201; left: 50%; top: 50%; transform: translate(-50%, -46%) scale(.97); opacity: 0;
   width: min(34em, calc(100vw - 2em)); max-height: min(80vh, 46em); display: flex; flex-direction: column;
-  background: #202020; border-radius: .35em; box-shadow: 0 .6em 2.4em rgba(0, 0, 0, .6); transition: transform .2s ease, opacity .2s ease;
+  background: rgba(30, 30, 34, .97); border: 1px solid rgba(255, 255, 255, .07); border-radius: 1rem; box-shadow: 0 1rem 3rem rgba(0, 0, 0, .6);
+  transition: transform .2s ease, opacity .2s ease; overflow: hidden;
 }
 .actionSheet.wide { width: min(52em, calc(100vw - 2em)); }
 .actionSheet.open { transform: translate(-50%, -50%) scale(1); opacity: 1; }
@@ -264,9 +265,9 @@ a.sectionTitle:hover { color: var(--accent); }
   .actionSheet, .actionSheet.wide { left: 0; right: 0; top: auto; bottom: 0; width: 100%; transform: translateY(100%); border-radius: .8em .8em 0 0; max-height: 82vh; padding-bottom: env(safe-area-inset-bottom); }
   .actionSheet.open { transform: translateY(0); }
 }
-.actionSheetTitle { margin: 0; padding: 1em 1.2em .6em; font-size: 1.2em; font-weight: 400; }
-.actionSheetScroller { overflow-y: auto; padding: 0 0 .6em; }
-.actionSheetItem { display: flex; align-items: center; gap: 1em; width: 100%; text-align: left; padding: .8em 1.2em; transition: background .12s; }
+.actionSheetTitle { margin: 0; padding: 1em 1.2em .6em; font-size: 1.1em; font-weight: 600; }
+.actionSheetScroller { overflow-y: auto; padding: 0 .5em .6em; scrollbar-width: thin; }
+.actionSheetItem { display: flex; align-items: center; gap: 1em; width: 100%; text-align: left; padding: .75em .8em; border-radius: .65em; transition: background .12s; }
 .actionSheetItem:hover, .actionSheetItem:focus-visible { background: rgba(255, 255, 255, .08); outline: none; }
 .actionSheetItem .check { width: 1.5em; flex: none; color: var(--accent); }
 .actionSheetItem .text { min-width: 0; flex: 1; }
@@ -288,7 +289,120 @@ a.sectionTitle:hover { color: var(--accent); }
 .toast.show { opacity: 1; transform: translate(-50%, 0); }
 
 /* ---------------- player (Jellyfin videoOsd) ---------------- */
-#player { position: fixed; inset: 0; z-index: 300; background: #000; color: #fff; user-select: none; -webkit-user-select: none; }
+/* The watch page: the player in a box, what to watch next beside it (below it on narrow screens). */
+#watch { position: fixed; inset: 0; z-index: 300; background: var(--bg); overflow-y: auto; overscroll-behavior: contain; }
+.watchTop {
+  position: sticky; top: 0; z-index: 10; display: flex; align-items: center; gap: .4em; min-height: 3.4em;
+  padding: env(safe-area-inset-top) max(.5em, env(safe-area-inset-right)) 0 max(.5em, env(safe-area-inset-left));
+  background: rgba(16, 16, 16, .9); -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px);
+}
+.watchTitle { min-width: 0; }
+.watchTitle .t1 { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.watchTitle .t2 { color: var(--dim); font-size: .85em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.watchLayout {
+  display: grid; grid-template-columns: minmax(0, 1fr) clamp(19rem, 27vw, 27rem); gap: 1.2em; align-items: start;
+  padding: .3em max(1.3em, env(safe-area-inset-right)) 2.5em max(1.3em, env(safe-area-inset-left));
+}
+.watchMain { min-width: 0; }
+.playerFrame { border-radius: .9rem; overflow: hidden; background: #000; box-shadow: 0 .8rem 2.4rem rgba(0, 0, 0, .55); }
+#player {
+  position: relative; width: 100%; aspect-ratio: 16 / 9; max-height: calc(100vh - 8.8em); background: #000; color: #fff;
+  user-select: none; -webkit-user-select: none; outline: none;
+}
+#player:fullscreen { max-height: none; height: 100%; aspect-ratio: auto; }
+#player:-webkit-full-screen { max-height: none; height: 100%; aspect-ratio: auto; }
+#player:not(.fs) .osdTop { display: none; }
+.watchTools { display: flex; flex-wrap: wrap; align-items: center; gap: .5em; padding: .85em 0 .1em; }
+.watchTools .grow { flex: 1; }
+.pill {
+  display: inline-flex; align-items: center; gap: .4em; padding: .5em .95em; border-radius: 2em; background: rgba(255, 255, 255, .08);
+  font-size: .88em; font-weight: 600; transition: background .15s, opacity .15s; white-space: nowrap;
+}
+.pill:hover, .pill:focus-visible { background: rgba(255, 255, 255, .15); outline: none; }
+.pill[disabled] { opacity: .35; pointer-events: none; }
+.pill svg.icon { width: 1.25em; height: 1.25em; }
+.switch { display: inline-flex; align-items: center; gap: .55em; font-size: .88em; font-weight: 600; color: rgba(255, 255, 255, .82); cursor: pointer; padding: .3em .2em; position: relative; }
+.switch input { position: absolute; opacity: 0; pointer-events: none; }
+.switch .knob { position: relative; width: 2.3em; height: 1.3em; border-radius: 1em; background: rgba(255, 255, 255, .2); transition: background .15s; flex: none; }
+.switch .knob::after { content: ""; position: absolute; top: .15em; left: .15em; width: 1em; height: 1em; border-radius: 50%; background: #fff; transition: transform .15s; }
+.switch input:checked + .knob { background: var(--accent); }
+.switch input:checked + .knob::after { transform: translateX(1em); }
+.switch input:focus-visible + .knob { outline: 2px solid var(--accent); outline-offset: 2px; }
+.watchInfo { padding: .9em 0 0; max-width: 62em; }
+.wiKicker { color: var(--accent); font-weight: 600; font-size: .88em; }
+.wiKicker:hover { text-decoration: underline; }
+.wiTitle { font-size: 1.45em; font-weight: 600; margin: .15em 0 .3em; line-height: 1.25; }
+.wiMeta { color: rgba(255, 255, 255, .6); font-size: .88em; display: flex; flex-wrap: wrap; gap: .3em 1em; }
+.wiOverview { color: rgba(255, 255, 255, .78); line-height: 1.6; margin: .7em 0 0; font-size: .95em; white-space: pre-line; }
+.watchSide {
+  position: sticky; top: calc(3.7em + env(safe-area-inset-top)); height: calc(100vh - 4.6em - env(safe-area-inset-top)); min-height: 20em;
+  display: flex; flex-direction: column; background: #181818; border: 1px solid rgba(255, 255, 255, .06); border-radius: .9rem; overflow: hidden;
+}
+.sideHead { padding: .8em .8em .65em; display: grid; gap: .6em; border-bottom: 1px solid rgba(255, 255, 255, .06); }
+.sideHeadRow { display: flex; align-items: center; gap: .6em; }
+.sideHeadRow h2 { font-size: 1.02em; font-weight: 600; margin: 0; flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sideCount { color: var(--dim); font-size: .82em; white-space: nowrap; }
+.sideSeason {
+  appearance: none; -webkit-appearance: none; border: 0; border-radius: .6em; color: #fff; font: inherit; font-size: .86em; font-weight: 600; cursor: pointer;
+  padding: .42em 2em .42em .75em; max-width: 60%;
+  background: rgba(255, 255, 255, .08) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='%23ddd'%3E%3Cpath d='M7 10l5 5 5-5z'/%3E%3C/svg%3E") no-repeat right .4em center / 1.3em;
+}
+.sideSeason:focus-visible { outline: 2px solid var(--accent); }
+.sideSeason option { background: #222; }
+.sideSearch { position: relative; }
+.sideSearch svg.icon { position: absolute; left: .65em; top: 50%; transform: translateY(-50%); width: 1.15em; height: 1.15em; color: var(--dim); }
+.sideSearch input {
+  width: 100%; font: inherit; font-size: .9em; color: #fff; background: rgba(255, 255, 255, .06); border: 1px solid rgba(255, 255, 255, .08);
+  border-radius: .65em; padding: .55em .8em .55em 2.3em; outline: none; transition: border-color .15s;
+}
+.sideSearch input:focus { border-color: var(--accent); }
+.sideList { flex: 1; overflow-y: auto; padding: .5em; display: flex; flex-direction: column; gap: .3em; scrollbar-width: thin; }
+.epRow { display: flex; gap: .75em; width: 100%; text-align: left; padding: .45em; border-radius: .75em; transition: background .12s; align-items: stretch; }
+.epRow:hover, .epRow:focus-visible { background: rgba(255, 255, 255, .06); outline: none; }
+.epRow.current { background: rgba(0, 164, 220, .13); box-shadow: inset 0 0 0 1px rgba(0, 164, 220, .55); }
+.epRow.unaired { opacity: .5; }
+.epThumb { position: relative; flex: none; width: 8.8em; aspect-ratio: 16 / 9; border-radius: .5em; overflow: hidden; background: #242424; }
+.epThumb img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; opacity: 0; transition: opacity .3s; }
+.epThumb img.loaded { opacity: 1; }
+.epThumb .cardFallback svg.icon { width: 38%; }
+.epBadge { position: absolute; left: .35em; bottom: .4em; font-size: .68em; font-weight: 800; letter-spacing: .03em; padding: .15em .45em; border-radius: .35em; background: rgba(0, 0, 0, .75); }
+.epThumb .cardIndicator { top: .3em; right: .3em; width: 1.4em; height: 1.4em; }
+.epNow { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; background: rgba(0, 0, 0, .5); }
+.eq { display: flex; gap: 3px; align-items: flex-end; height: 1.1em; }
+.eq i { width: 3px; border-radius: 1px; background: var(--accent); animation: eq .9s ease-in-out infinite; }
+.eq i:nth-child(2) { animation-delay: -.35s; }
+.eq i:nth-child(3) { animation-delay: -.65s; }
+.paused .eq i { animation-play-state: paused; }
+@keyframes eq { 0%, 100% { height: 30%; } 50% { height: 100%; } }
+.epText { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: .2em; padding: .05em 0; }
+.epTitle { font-weight: 600; font-size: .9em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.epDesc { font-size: .77em; line-height: 1.4; color: rgba(255, 255, 255, .55); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.epMeta { margin-top: auto; font-size: .72em; color: rgba(255, 255, 255, .45); }
+.sideFoot { padding: .75em .9em; border-top: 1px solid rgba(255, 255, 255, .06); font-size: .88em; text-align: center; color: rgba(255, 255, 255, .6); }
+.sideFoot b { color: #fff; }
+.sideFoot svg.icon { display: inline-block; vertical-align: -.22em; width: 1.15em; height: 1.15em; margin-right: .3em; color: var(--accent); }
+.epThumb .progressBar > span { display: block; height: 100%; background: var(--accent); }
+.sideEmpty { padding: 2.5em 1em; text-align: center; color: var(--dim); font-size: .92em; }
+.srcRow { display: flex; flex-direction: column; gap: .35em; width: 100%; text-align: left; padding: .65em .7em; border-radius: .7em; transition: background .12s; }
+.srcRow:hover, .srcRow:focus-visible { background: rgba(255, 255, 255, .06); outline: none; }
+.srcRow.current { background: rgba(0, 164, 220, .13); box-shadow: inset 0 0 0 1px rgba(0, 164, 220, .55); }
+.srcRow .name { font-size: .8em; color: rgba(255, 255, 255, .7); word-break: break-word; line-height: 1.4; }
+.srcRow .size { font-size: .75em; color: var(--dim); }
+@media (max-width: 980px) {
+  .watchLayout { grid-template-columns: minmax(0, 1fr); gap: 0; padding: 0 0 2.5em; }
+  .playerFrame { position: sticky; top: calc(3.4em + env(safe-area-inset-top)); z-index: 5; border-radius: 0; box-shadow: none; }
+  #player { max-height: 62vh; }
+  .watchTools, .watchInfo { padding-left: max(1em, env(safe-area-inset-left)); padding-right: max(1em, env(safe-area-inset-right)); }
+  .watchSide { position: static; height: auto; min-height: 0; margin: 1.2em .6em 0; }
+  .sideList { overflow: visible; }
+}
+#player.compact .upNext { right: .7em; bottom: 4.8em; width: min(17em, 70%); }
+#player.compact .upNext .img { display: none; }
+#player.compact .playbackInfo { top: .6em; left: .6em; font-size: .72em; }
+#player.compact .errorPanel { font-size: .85em; padding: 1em; max-height: calc(100% - 1em); overflow-y: auto; }
+#player.compact .osdBottom { padding-top: 2.2em; }
+#player.compact .bigPlay { width: 3.8em; height: 3.8em; }
+#player.compact .bigPlay svg.icon { width: 2.2em; height: 2.2em; }
 #player video { position: absolute; inset: 0; width: 100%; height: 100%; background: #000; object-fit: contain; }
 #player.idle { cursor: none; }
 .osdTop, .osdBottom { position: absolute; left: 0; right: 0; z-index: 3; transition: opacity .3s ease, transform .3s ease; }
@@ -348,13 +462,77 @@ a.sectionTitle:hover { color: var(--accent); }
 .bigPlay svg.icon { width: 3em; height: 3em; }
 .subtitles {
   position: absolute; left: 4%; right: 4%; bottom: 7%; z-index: 2; text-align: center; pointer-events: none; transition: bottom .3s ease;
-  font-size: var(--subSize, clamp(1.05em, 2.6vw, 2.1em)); line-height: 1.3;
+  font-size: var(--subSize, clamp(15px, calc(var(--pw, 960px) * .034), 54px)); line-height: 1.3;
 }
-#player:not(.hideOsd) .subtitles { bottom: 9.5em; }
+/* While the controls show, the lines sit just above them (--osdH: the controls' height, measured in script). */
+#player:not(.hideOsd) .subtitles { bottom: calc(var(--osdH, 6rem) + .6rem); }
 .subtitles span {
   display: inline; padding: .05em .25em; color: #fff; white-space: pre-line;
   text-shadow: 0 0 .12em #000, 0 0 .12em #000, .06em .06em .1em #000, -.06em -.06em .1em #000, .06em -.06em .1em #000, -.06em .06em .1em #000;
 }
+.subtitles.st-shadow span { font-weight: 500; text-shadow: 0 .04em .18em rgba(0, 0, 0, .95), 0 0 .6em rgba(0, 0, 0, .6); }
+.subtitles.st-box span {
+  text-shadow: none; background: rgba(8, 8, 8, .78); padding: .06em .45em; border-radius: .2em; line-height: 1.45;
+  -webkit-box-decoration-break: clone; box-decoration-break: clone;
+}
+
+/* Audio and subtitles: a panel over the player (a sheet from the bottom on phones). */
+.trackBackdrop { position: absolute; inset: 0; z-index: 7; }
+.trackBackdrop.dim { position: fixed; background: rgba(0, 0, 0, .5); opacity: 0; transition: opacity .2s; }
+.trackBackdrop.dim.open { opacity: 1; }
+.trackPanel {
+  position: absolute; right: .9em; bottom: 5.4em; z-index: 8; width: min(23rem, calc(100% - 1.8em)); max-height: calc(100% - 6.4em);
+  display: flex; flex-direction: column; font-size: .95rem; color: #fff; text-align: left;
+  background: rgba(22, 22, 26, .88); -webkit-backdrop-filter: blur(18px) saturate(1.4); backdrop-filter: blur(18px) saturate(1.4);
+  border: 1px solid rgba(255, 255, 255, .09); border-radius: 1rem; box-shadow: 0 1rem 3rem rgba(0, 0, 0, .55);
+  opacity: 0; transform: translateY(.5rem) scale(.98); transform-origin: bottom right; transition: opacity .18s ease, transform .18s ease;
+}
+.trackPanel.open { opacity: 1; transform: none; }
+#player.compact .trackPanel { bottom: 4.6em; max-height: calc(100% - 5.4em); font-size: .88rem; }
+.trackPanel.asSheet {
+  position: fixed; left: 0; right: 0; bottom: 0; width: auto; max-height: 80vh; border-radius: 1.2rem 1.2rem 0 0; z-index: 320;
+  padding-bottom: env(safe-area-inset-bottom); background: rgba(26, 26, 30, .98); transform: translateY(100%);
+}
+.trackPanel.asSheet.open { transform: none; }
+.trackBackdrop.dim { z-index: 319; }
+.tpHead { display: flex; align-items: center; gap: .5em; padding: .7em .7em .55em; }
+.tpTabs { display: flex; flex: 1; gap: .2em; background: rgba(255, 255, 255, .07); border-radius: .75em; padding: .2em; }
+.tpTab { flex: 1; padding: .5em .6em; border-radius: .6em; font-weight: 600; font-size: .9em; color: rgba(255, 255, 255, .62); transition: background .15s, color .15s; }
+.tpTab:hover { color: #fff; }
+.tpTab.on { background: rgba(255, 255, 255, .15); color: #fff; }
+.tpTab .n { opacity: .55; font-weight: 500; margin-left: .3em; }
+.tpClose { width: 2.2em; height: 2.2em; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; color: rgba(255, 255, 255, .7); flex: none; }
+.tpClose:hover, .tpClose:focus-visible { background: rgba(255, 255, 255, .1); color: #fff; outline: none; }
+.tpClose svg.icon { width: 1.2em; height: 1.2em; }
+.tpSearch { position: relative; margin: 0 .7em .35em; }
+.tpSearch svg.icon { position: absolute; left: .6em; top: 50%; transform: translateY(-50%); width: 1.1em; height: 1.1em; color: rgba(255, 255, 255, .45); }
+.tpSearch input {
+  width: 100%; font: inherit; font-size: .88em; color: #fff; background: rgba(255, 255, 255, .07); border: 1px solid transparent; border-radius: .65em;
+  padding: .5em .7em .5em 2.1em; outline: none;
+}
+.tpSearch input:focus { border-color: rgba(0, 164, 220, .7); }
+.tpBody { overflow-y: auto; padding: .1em .45em .55em; scrollbar-width: thin; overscroll-behavior: contain; }
+.tpGroup { font-size: .7em; font-weight: 700; letter-spacing: .09em; text-transform: uppercase; color: rgba(255, 255, 255, .42); padding: .95em .75em .35em; }
+.tpEmpty { padding: 1.4em .8em; color: rgba(255, 255, 255, .55); font-size: .88em; text-align: center; }
+.tpEmpty.inline { padding: .5em .8em .7em; text-align: left; }
+.trk { display: flex; align-items: center; gap: .7em; width: 100%; text-align: left; padding: .58em .7em; border-radius: .65em; transition: background .12s; }
+.trk:hover, .trk:focus-visible { background: rgba(255, 255, 255, .08); outline: none; }
+.trk.on { background: rgba(0, 164, 220, .17); }
+.trk.dim { opacity: .45; }
+.trkText { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: .1em; }
+.trkLang { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.trkNote { font-size: .78em; color: rgba(255, 255, 255, .5); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.trkTags { display: flex; gap: .3em; flex: none; }
+.tTag { font-style: normal; font-size: .66em; font-weight: 700; letter-spacing: .04em; padding: .22em .5em; border-radius: .4em; background: rgba(255, 255, 255, .1); color: rgba(255, 255, 255, .75); }
+.tTag.hi { background: rgba(0, 164, 220, .25); color: #8fdcf7; }
+.trkCheck { width: 1.25em; height: 1.25em; flex: none; color: var(--accent); }
+.trkCheck svg.icon { width: 1.25em; height: 1.25em; }
+.tpFoot { border-top: 1px solid rgba(255, 255, 255, .08); padding: .65em .9em .8em; display: grid; gap: .55em; }
+.tpRow { display: flex; align-items: center; justify-content: space-between; gap: 1em; font-size: .85em; color: rgba(255, 255, 255, .72); }
+.seg { display: flex; gap: .15em; background: rgba(255, 255, 255, .07); border-radius: .65em; padding: .18em; }
+.seg button { padding: .32em .68em; border-radius: .5em; font-size: .88em; font-weight: 600; color: rgba(255, 255, 255, .7); transition: background .15s, color .15s; }
+.seg button:hover { color: #fff; }
+.seg button.on { background: #fff; color: #111; }
 .playbackInfo {
   position: absolute; left: 1em; top: 5em; z-index: 4; background: rgba(0, 0, 0, .78); border-radius: .3em; padding: .8em 1em; font-size: .82em;
   line-height: 1.6; max-width: min(30em, 80vw); word-break: break-word;
@@ -400,7 +578,20 @@ a.sectionTitle:hover { color: var(--accent); }
   </div>
 </header>
 <main id="view" class="page"></main>
-<div id="player" class="hide" tabindex="-1"></div>
+<div id="watch" class="hide">
+  <div class="watchTop">
+    <button class="headerButton" id="wBack" title="Back" aria-label="Back"></button>
+    <div class="watchTitle"><div class="t1" id="wTitle"></div><div class="t2" id="wSub"></div></div>
+  </div>
+  <div class="watchLayout">
+    <div class="watchMain">
+      <div class="playerFrame"><div id="player" tabindex="-1"></div></div>
+      <div class="watchTools" id="wTools"></div>
+      <div class="watchInfo" id="wInfo"></div>
+    </div>
+    <aside class="watchSide" id="wSide"></aside>
+  </div>
+</div>
 <div id="toast" class="toast" role="status"></div>
 
 <script>
@@ -447,7 +638,8 @@ a.sectionTitle:hover { color: var(--accent); }
     info: 'M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 15h-2v-6h2v6zm0-8h-2V7h2v2z',
     speed: 'M20.38 8.57l-1.23 1.85a8 8 0 0 1-.22 7.58H5.07A8 8 0 0 1 15.58 6.85l1.85-1.23A10 10 0 0 0 3.35 19a2 2 0 0 0 1.72 1h13.85a2 2 0 0 0 1.74-1 10 10 0 0 0-.27-10.44zm-9.79 6.84a2 2 0 0 0 2.83 0l5.66-8.49-8.49 5.66a2 2 0 0 0 0 2.83z',
     size: 'M9 4v3h5v12h3V7h5V4H9zm-6 8h3v7h3v-7h3V9H3v3z',
-    download: 'M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z'
+    download: 'M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z',
+    bell: 'M12 22c1.1 0 2-.9 2-2h-4c0 1.1.89 2 2 2zm6-6v-5c0-3.07-1.64-5.64-4.5-6.32V4c0-.83-.67-1.5-1.5-1.5s-1.5.67-1.5 1.5v.68C7.63 5.36 6 7.92 6 11v5l-2 2v1h16v-1l-2-2z'
   };
   function icon(name, cls) {
     return '<svg class="icon' + (cls ? ' ' + cls : '') + '" viewBox="0 0 24 24" aria-hidden="true"><path d="' + ICONS[name] + '"/></svg>';
@@ -1259,13 +1451,7 @@ a.sectionTitle:hover { color: var(--accent); }
     return (label ? label + ' - ' : '') + name;
   }
   function sourceItemHtml(s, i, selected) {
-    var badges = [];
-    if (s.resolution && s.resolution !== 'Unknown') badges.push('<span class="badge res">' + esc(s.resolution) + '</span>');
-    (s.visualTags || []).forEach(function (t) { if (/HDR|DV|Dolby/i.test(t)) badges.push('<span class="badge hdr">' + esc(t) + '</span>'); });
-    if (s.quality && s.quality !== 'Unknown') badges.push('<span class="badge">' + esc(s.quality) + '</span>');
-    if (s.encode && s.encode !== 'Unknown') badges.push('<span class="badge">' + esc(s.encode) + '</span>');
-    (s.audioTags || []).slice(0, 2).forEach(function (t) { badges.push('<span class="badge">' + esc(t) + '</span>'); });
-    if (s.service) badges.push('<span class="badge ' + (s.cached === true ? 'cached' : s.cached === false ? 'uncached' : '') + '">' + esc(String(s.service).toUpperCase()) + (s.cached === true ? ' ⚡' : s.cached === false ? ' ⏳' : '') + '</span>');
+    var badges = sourceBadges(s);
     var lines = [];
     if (s.filename) lines.push(s.filename);
     else if (s.description) lines.push(s.description);
@@ -1280,6 +1466,16 @@ a.sectionTitle:hover { color: var(--accent); }
       '<span class="text">' + (badges.length ? '<span class="sourceBadges">' + badges.join('') + '</span>' : '') +
       '<span class="secondary">' + lines.map(esc).join('<br>') + '</span></span>' +
       '<span class="aside">' + esc(fmtSize(s.size)) + '</span></button>';
+  }
+  function sourceBadges(s) {
+    var badges = [];
+    if (s.resolution && s.resolution !== 'Unknown') badges.push('<span class="badge res">' + esc(s.resolution) + '</span>');
+    (s.visualTags || []).forEach(function (t) { if (/HDR|DV|Dolby/i.test(t)) badges.push('<span class="badge hdr">' + esc(t) + '</span>'); });
+    if (s.quality && s.quality !== 'Unknown') badges.push('<span class="badge">' + esc(s.quality) + '</span>');
+    if (s.encode && s.encode !== 'Unknown') badges.push('<span class="badge">' + esc(s.encode) + '</span>');
+    (s.audioTags || []).slice(0, 2).forEach(function (t) { badges.push('<span class="badge">' + esc(t) + '</span>'); });
+    if (s.service) badges.push('<span class="badge ' + (s.cached === true ? 'cached' : s.cached === false ? 'uncached' : '') + '">' + esc(String(s.service).toUpperCase()) + (s.cached === true ? ' ⚡' : s.cached === false ? ' ⏳' : '') + '</span>');
+    return badges;
   }
   function sourceSheet(streamsPromise, selected, onPick) {
     var sheet = openSheet('Sources', '<div class="centerSpinner" style="padding:3em 0"><div class="spinner"></div></div>', true);
@@ -1310,7 +1506,7 @@ a.sectionTitle:hover { color: var(--accent); }
     sheetEl.setAttribute('role', 'dialog');
     sheetEl.innerHTML = '<h2 class="actionSheetTitle">' + esc(title) + '</h2><div class="actionSheetScroller">' + bodyHtml + '</div>';
     sheetBackdrop.addEventListener('click', closeSheet);
-    var host = playerOpen ? document.getElementById('player') : document.body;
+    var host = playerOpen ? (isFullscreen() ? document.getElementById('player') : document.getElementById('watch')) : document.body;
     host.appendChild(sheetBackdrop);
     host.appendChild(sheetEl);
     requestAnimationFrame(function () { sheetBackdrop.classList.add('open'); sheetEl.classList.add('open'); });
@@ -1319,8 +1515,10 @@ a.sectionTitle:hover { color: var(--accent); }
     return sheetEl;
   }
   function closeSheet() {
+    var had = !!sheetEl;
     if (sheetEl) { sheetEl.remove(); sheetEl = null; }
     if (sheetBackdrop) { sheetBackdrop.remove(); sheetBackdrop = null; }
+    if (had && playerOpen && typeof scheduleHide === 'function') scheduleHide();
   }
   /** A list sheet: items [{label, secondary, aside, selected, value}] -> onPick(value). */
   function listSheet(title, items, onPick) {
@@ -1444,6 +1642,8 @@ a.sectionTitle:hover { color: var(--accent); }
   var playerOpen = false;
   var P = null;          // current playback
   var playerEl = document.getElementById('player');
+  var watchEl = document.getElementById('watch');
+  function isFullscreen() { return (document.fullscreenElement || document.webkitFullscreenElement) === playerEl; }
   playerEl.innerHTML =
     '<video id="video" playsinline preload="auto"></video>' +
     '<div class="subtitles" id="subs"></div>' +
@@ -1502,25 +1702,27 @@ a.sectionTitle:hover { color: var(--accent); }
     if (!playerOpen) {
       playerOpen = true;
       document.body.classList.add('playerOpen');
-      playerEl.classList.remove('hide');
+      watchEl.classList.remove('hide');
+      watchEl.scrollTop = 0;
       history.pushState({ aioPlayer: 1 }, '', location.href);
       playerEl.focus({ preventScroll: true });
     } else if (P) {
       saveProgress();
       stopMedia();
     }
-    P = { info: info, seq: (P ? P.seq : 0) + 1, offset: 0, mode: null, stream: null, probe: null, tries: {}, cues: [], subSel: null, startAt: opts.startAt || 0 };
+    P = { info: info, seq: (P ? P.seq : 0) + 1, offset: 0, mode: null, stream: null, probe: null, tries: {}, cues: [], subSel: null, startAt: opts.startAt || 0, t0: Date.now() };
     var my = P.seq;
     $('oTitle').textContent = info.name;
     $('oSub').textContent = info.epLabel ? info.epLabel + ' - ' + info.epTitle : '';
     var eps = info.meta && isSeries(info.meta) ? episodesOf(info.meta) : [];
     var idx = eps.map(function (v) { return v.id; }).indexOf(info.videoId);
     P.prevEp = idx > 0 ? eps[idx - 1] : null;
-    P.nextEp = idx >= 0 && idx < eps.length - 1 ? eps[idx + 1] : null;
+    P.nextEp = idx >= 0 && idx < eps.length - 1 && aired(eps[idx + 1]) ? eps[idx + 1] : null;
     $('oPrev').disabled = !P.prevEp;
     $('oNext').disabled = !P.nextEp;
     $('oPrev').classList.toggle('hide', !eps.length);
     $('oNext').classList.toggle('hide', !eps.length);
+    renderWatch();
     removeOverlays();
     showOsd();
     setStatus('Finding sources…', true);
@@ -1532,8 +1734,9 @@ a.sectionTitle:hover { color: var(--accent); }
       : Promise.resolve([]);
     sp.then(function (r) {
       if (!P || P.seq !== my) return;
-      if (!r.streams.length) return fail(r.error || 'No playable sources were found for this title.', { noSources: true });
       P.streams = r.streams;
+      if (!eps.length) renderWatchSide();
+      if (!r.streams.length) return fail(r.error || 'No playable sources were found for this title.', { noSources: true });
       log(r.streams.length + ' sources for', info.type, info.streamId);
       P.addonSubs = (r.subtitles || []).slice();
       subsPromise.then(function (list) {
@@ -1545,6 +1748,8 @@ a.sectionTitle:hover { color: var(--accent); }
       startStream(i, P.startAt);
     }, function (err) {
       if (!P || P.seq !== my) return;
+      P.streams = [];
+      if (!eps.length) renderWatchSide();
       fail(err.message, { noSources: true });
     });
   }
@@ -1562,6 +1767,7 @@ a.sectionTitle:hover { color: var(--accent); }
     var s = P.streams[i];
     P.streamIndex = i;
     P.stream = s;
+    markSource();
     P.tries = {};
     P.switchedFrom = null;
     if (!keepTracks) { P.audioIndex = null; P.subSel = null; P.cues = []; renderSubs(true); stopExtraction(); }
@@ -1596,6 +1802,7 @@ a.sectionTitle:hover { color: var(--accent); }
       P.probe = probe && probe.container ? probe : null;
       if (P.audioIndex == null) P.audioIndex = chooseAudio(P.probe);
       if (!keepTracks) autoSubtitles();
+      if (sheetEl && sheetEl.__redraw) sheetEl.__redraw();
       if (early) {
         if (P.mode !== 'direct' || P.tries.direct) return; // already fell back on its own
         var plan = planFor(P.probe, s.filename, P.audioIndex);
@@ -1778,8 +1985,8 @@ a.sectionTitle:hover { color: var(--accent); }
   });
   video.addEventListener('timeupdate', function () { if (stallTimer && video.readyState >= 3) clearStall(); });
   video.addEventListener('canplay', function () { if (P) { P.gotData = true; if (!video.paused) setStatus('', false); } });
-  video.addEventListener('pause', function () { updatePlayButton(); showOsd(); saveProgress(); });
-  video.addEventListener('play', updatePlayButton);
+  video.addEventListener('pause', function () { updatePlayButton(); showOsd(); saveProgress(); watchEl.classList.add('paused'); });
+  video.addEventListener('play', function () { updatePlayButton(); watchEl.classList.remove('paused'); });
   var lastSave = 0;
   video.addEventListener('timeupdate', function () {
     if (!P) return;
@@ -1798,7 +2005,7 @@ a.sectionTitle:hover { color: var(--accent); }
       return begin(absTime());
     }
     saveProgress(true);
-    if (P.nextEp) showUpNext(true); else closePlayer();
+    if (P.nextEp) showUpNext(autoNext()); else closePlayer();
   });
 
   function saveProgress(ended) {
@@ -1967,9 +2174,29 @@ a.sectionTitle:hover { color: var(--accent); }
     else if (playerEl.webkitRequestFullscreen) playerEl.webkitRequestFullscreen();
     else if (video.webkitEnterFullscreen) video.webkitEnterFullscreen();
   }
-  document.addEventListener('fullscreenchange', function () {
-    $('oFull').innerHTML = icon(document.fullscreenElement ? 'fullscreenExit' : 'fullscreen');
-  });
+  function onFullscreenChange() {
+    var fs = isFullscreen();
+    $('oFull').innerHTML = icon(fs ? 'fullscreenExit' : 'fullscreen');
+    $('oFull').title = fs ? 'Exit full screen' : 'Full screen';
+    playerEl.classList.toggle('fs', fs);
+    closeSheet(); // it was opened in the page or in the player, and would now be out of sight
+  }
+  document.addEventListener('fullscreenchange', onFullscreenChange);
+  document.addEventListener('webkitfullscreenchange', onFullscreenChange);
+  // The player's size sets the subtitles' size, and small players get a more compact layout.
+  // The control bar's height (without its fade) keeps subtitles clear of the time and buttons.
+  if (window.ResizeObserver) {
+    var osdBottomEl = playerEl.querySelector('.osdBottom'), osdTimesEl = playerEl.querySelector('.osdTimes');
+    var sizeObserver = new ResizeObserver(function () {
+      var w = playerEl.clientWidth, h = playerEl.clientHeight;
+      if (!w) return;
+      playerEl.style.setProperty('--pw', w + 'px');
+      playerEl.classList.toggle('compact', h < 400 || w < 560);
+      if (osdBottomEl && osdTimesEl) playerEl.style.setProperty('--osdH', (osdBottomEl.offsetHeight - osdTimesEl.offsetTop) + 'px');
+    });
+    sizeObserver.observe(playerEl);
+    if (osdBottomEl) sizeObserver.observe(osdBottomEl);
+  }
   function playEpisode(v) {
     if (!P) return;
     var meta = P.info.meta;
@@ -1977,86 +2204,377 @@ a.sectionTitle:hover { color: var(--accent); }
     play(Object.assign(baseInfo(meta), episodeInfo(meta, v)), { startAt: e && !e.played && e.pos > 30 ? e.pos : 0 });
   }
 
-  $('oAudio').addEventListener('click', function () {
-    if (!P || !P.stream) return;
-    var list = (P.probe && P.probe.audio) || [];
-    if (!list.length) return toast(CONFIG.probe ? 'No track details for this source.' : 'Track switching needs playback through the server.');
-    listSheet('Audio', list.map(function (a) {
-      var bits = [langName(a.lang) || 'Track ' + (a.index + 1), (a.codec || '').toUpperCase(), channelsLabel(a.channels)].filter(Boolean);
-      return { label: bits.join(' - '), secondary: a.title || (a.isDefault ? 'Default' : ''), selected: a.index === P.audioIndex, value: a.index };
-    }), function (index) {
-      if (index === P.audioIndex) return;
-      var previous = P.audioIndex;
-      P.audioIndex = index;
-      var a = list.filter(function (x) { return x.index === index; })[0];
-      if (a && a.lang) setTrackPref(P.info.metaId, { audio: lang3(a.lang) });
-      var plan = planFor(P.probe, P.stream.filename, index);
-      if (plan.mode !== 'direct' && !CONFIG.remux) return toast('Switching audio needs conversion, which is turned off on this server.');
-      var at = P.pendingSeek != null ? P.pendingSeek : absTime();
-      // The file plays as is but this track needs the server: if the server can't keep up with the source,
-      // going back beats stalling (see backToDirect).
-      if (P.mode === 'direct' && plan.mode !== 'direct' && !P.switchedFrom) {
-        var was = list.filter(function (x) { return x.index === previous; })[0];
-        P.switchedFrom = { audio: previous, lang: was && lang3(was.lang), url: video.getAttribute('src') };
-      }
-      if (plan.mode === 'direct') P.switchedFrom = null;
-      // Hold the picture while the new track is prepared, so it starts where it was rather than earlier.
-      var hold = P.mode === 'direct' && plan.mode !== 'direct';
-      if (hold) { video.pause(); log('switching audio to track ' + index + ' at ' + at.toFixed(1) + ' s'); }
-      begin(at);
-      if (hold) setStatus('Switching audio…', true);
-    });
+  // ---- the watch page around the player
+  $('wBack').innerHTML = icon('back');
+  $('wBack').addEventListener('click', function () { closePlayer(); });
+  function autoNext() { try { return localStorage.getItem('aioStream.autoNext') !== '0'; } catch (e) { return true; } }
+  function switchSource(i) {
+    if (!P || !P.streams || !P.streams[i] || i === P.streamIndex) return;
+    var t = absTime();
+    saveProgress();
+    stopMedia();
+    startStream(i, t);
+  }
+  /** Fills the page around the player for what P plays: title, buttons, details, and episodes or sources. */
+  function renderWatch() {
+    var info = P.info;
+    $('wTitle').textContent = info.name || '';
+    $('wSub').textContent = info.epLabel ? info.epLabel + ' · ' + info.epTitle : '';
+    document.title = (info.name || 'Stream') + (info.epLabel ? ' ' + info.epLabel : '') + ' - Stream';
+    var series = !!(info.meta && isSeries(info.meta));
+    $('wTools').innerHTML =
+      (series ? '<label class="switch" title="Play the next episode when this one ends"><input type="checkbox" id="wAutoNext"' + (autoNext() ? ' checked' : '') + '><span class="knob"></span>Auto next</label>' : '') +
+      '<span class="grow"></span>' +
+      (series ? '<button class="pill" id="wPrev"' + (P.prevEp ? ' title="' + esc(epLabel(P.prevEp) + ' - ' + epTitle(P.prevEp)) + '"' : ' disabled') + '>' + icon('prev') + 'Previous</button>' +
+        '<button class="pill" id="wNext"' + (P.nextEp ? ' title="' + esc(epLabel(P.nextEp) + ' - ' + epTitle(P.nextEp)) + '"' : ' disabled') + '>Next' + icon('next') + '</button>' : '') +
+      '<button class="pill" id="wSource" title="Choose another source">' + icon('list') + 'Source</button>' +
+      '<button class="pill" id="wExternal" title="Open in another player">' + icon('external') + '<span class="hideNarrow">Other player</span></button>';
+    var meta = info.meta || {}, v = info.video, bits = [];
+    if (v) {
+      var d = v.released ? new Date(v.released) : null;
+      if (d && !isNaN(d)) bits.push(d.toLocaleDateString([], { year: 'numeric', month: 'short', day: 'numeric' }));
+      var rt = runtimeMinutes(v.runtime) || info.runtime;
+      if (rt) bits.push(fmtRuntime(rt));
+    } else {
+      var year = meta.releaseInfo || (meta.released ? String(meta.released).slice(0, 4) : '');
+      if (year) bits.push(year);
+      if (meta.imdbRating) bits.push('★ ' + meta.imdbRating);
+      if (info.runtime) bits.push(fmtRuntime(info.runtime));
+      var genres = meta.genres && meta.genres.length ? meta.genres : linksOf(meta, 'genres');
+      if (genres && genres.length) bits.push(genres.slice(0, 3).join(', '));
+    }
+    var overview = v ? (v.overview || v.description || '') : (meta.description || '');
+    $('wInfo').innerHTML = (meta.id && v ? '<a class="wiKicker" href="' + esc(itemHref(meta)) + '" data-detail>' + esc(info.name) + (info.epLabel ? ' · ' + esc(info.epLabel) : '') + '</a>' : '') +
+      '<h1 class="wiTitle">' + esc(v ? info.epTitle : info.name) + '</h1>' +
+      (bits.length ? '<div class="wiMeta">' + bits.map(function (b) { return '<span>' + esc(b) + '</span>'; }).join('') + '</div>' : '') +
+      (overview ? '<p class="wiOverview">' + esc(overview) + '</p>' : '');
+    renderWatchSide();
+  }
+  $('wTools').addEventListener('click', function (e) {
+    var b = e.target.closest('button');
+    if (!b || !P) return;
+    if (b.id === 'wPrev' && P.prevEp) playEpisode(P.prevEp);
+    else if (b.id === 'wNext' && P.nextEp) playEpisode(P.nextEp);
+    else if (b.id === 'wSource') sourceSheet(Promise.resolve({ streams: P.streams || [] }), P.streamIndex, switchSource);
+    else if (b.id === 'wExternal') externalSheet();
   });
-  $('oSubs').addEventListener('click', function () {
+  $('wTools').addEventListener('change', function (e) {
+    if (e.target.id === 'wAutoNext') { try { localStorage.setItem('aioStream.autoNext', e.target.checked ? '1' : '0'); } catch (x) { /* ignore */ } }
+  });
+  $('wInfo').addEventListener('click', function (e) {
+    var a = e.target.closest('[data-detail]');
+    if (!a || !P) return;
+    e.preventDefault();
+    // Back out of the player's history entry first, then go to the title's page.
+    var target = a.getAttribute('href');
+    var once = function () { window.removeEventListener('popstate', once); setTimeout(function () { if (location.hash !== target) location.hash = target; }, 0); };
+    window.addEventListener('popstate', once);
+    closePlayer();
+  });
+
+  // Beside the player: the show's episodes (a season at a time), or a movie's sources.
+  var side = { metaId: null, season: 0, filter: '' };
+  function renderWatchSide() {
+    var info = P.info, meta = info.meta, box = $('wSide');
+    if (!(meta && isSeries(meta))) {
+      box.innerHTML = '<div class="sideHead"><div class="sideHeadRow"><h2>Sources</h2><span class="sideCount">' + (P.streams ? P.streams.length + ' found' : '') + '</span></div></div>' +
+        '<div class="sideList" id="wList">' + (!P.streams ? '<div class="centerSpinner" style="padding:3em 0"><div class="spinner"></div></div>'
+          : P.streams.length ? P.streams.map(function (s, i) {
+            var b = sourceBadges(s);
+            return '<button class="srcRow" data-src="' + i + '">' + (b.length ? '<span class="sourceBadges">' + b.join('') + '</span>' : '') +
+              '<span class="name">' + esc(s.filename || (s.name || '').split('\n')[0] || 'Source ' + (i + 1)) + '</span>' + (s.size ? '<span class="size">' + esc(fmtSize(s.size)) + '</span>' : '') + '</button>';
+          }).join('') : '<div class="sideEmpty">No sources found.</div>') + '</div>';
+      markSource();
+      return;
+    }
+    var eps = episodesOf(meta), seasons = [];
+    eps.forEach(function (v) { var n = v.season || 0; if (seasons.indexOf(n) < 0) seasons.push(n); });
+    if (side.metaId !== meta.id) side = { metaId: meta.id, season: 0, filter: '' };
+    side.season = info.video ? (info.video.season || 0) : seasons[0];
+    box.innerHTML = '<div class="sideHead"><div class="sideHeadRow"><h2>Episodes</h2>' +
+      (seasons.length > 1 ? '<select class="sideSeason" id="wSeason" aria-label="Season">' + seasons.map(function (n) {
+        return '<option value="' + n + '"' + (n === side.season ? ' selected' : '') + '>' + (n === 0 ? 'Specials' : 'Season ' + n) + '</option>';
+      }).join('') + '</select>' : '<span class="sideCount" id="wCount"></span>') + '</div>' +
+      '<div class="sideSearch">' + icon('search') + '<input type="search" id="wFilter" placeholder="Filter episodes…" aria-label="Filter episodes" autocomplete="off" value="' + esc(side.filter) + '"></div></div>' +
+      '<div class="sideList" id="wList" role="list"></div>' + nextAiringHtml(eps);
+    drawEpisodes(true);
+  }
+  function drawEpisodes(toCurrent) {
+    var meta = P.info.meta, w = loadWatch(), q = side.filter.trim().toLowerCase().replace(/^(ep|episode)\s*/, '');
+    var list = episodesOf(meta).filter(function (v) { return (v.season || 0) === side.season; });
+    var shown = list.filter(function (v) { return !q || String(v.episode) === q || epTitle(v).toLowerCase().indexOf(q) >= 0; });
+    var count = $('wCount');
+    if (count) count.textContent = list.length + (list.length === 1 ? ' episode' : ' episodes');
+    var el = $('wList');
+    el.innerHTML = shown.length ? shown.map(function (v) {
+      var e = w[meta.type + '|' + meta.id + '|' + v.id];
+      var pct = e && !e.played && e.dur ? e.pos / e.dur : 0;
+      var current = v.id === P.info.videoId;
+      var thumb = safeUrl(v.thumbnail);
+      var d = v.released ? new Date(v.released) : null, bits = [];
+      if (d && !isNaN(d)) bits.push(aired(v) ? d.toLocaleDateString([], { year: 'numeric', month: 'short', day: 'numeric' }) : 'Airs ' + d.toLocaleDateString([], { month: 'short', day: 'numeric' }));
+      if (e && e.played) bits.push('Watched'); else if (pct > 0.02) bits.push(Math.round(pct * 100) + '% watched');
+      var desc = v.overview || v.description || '';
+      return '<button class="epRow' + (current ? ' current' : '') + (aired(v) ? '' : ' unaired') + '" data-video="' + esc(v.id) + '" role="listitem"' + (current ? ' aria-current="true"' : '') + '>' +
+        '<span class="epThumb"><span class="cardFallback">' + icon('tv') + '</span>' + (thumb ? '<img loading="lazy" alt="" src="' + esc(thumb) + '">' : '') +
+        '<span class="epBadge">' + (v.season === 0 ? 'SP ' : 'EP ') + esc(v.episode != null ? v.episode : '?') + '</span>' +
+        (e && e.played && !current ? '<span class="cardIndicator">' + icon('check') + '</span>' : '') +
+        (pct > 0 && !current ? '<span class="progressBar"><span style="width:' + (pct * 100).toFixed(1) + '%"></span></span>' : '') +
+        (current ? '<span class="epNow" title="Now playing"><span class="eq"><i></i><i></i><i></i></span></span>' : '') + '</span>' +
+        '<span class="epText"><span class="epTitle">' + esc(epTitle(v)) + '</span>' + (desc ? '<span class="epDesc">' + esc(desc) + '</span>' : '') +
+        (bits.length ? '<span class="epMeta">' + esc(bits.join(' · ')) + '</span>' : '') + '</span></button>';
+    }).join('') : '<div class="sideEmpty">' + (list.length ? 'No episodes match "' + esc(side.filter.trim()) + '".' : 'No episodes.') + '</div>';
+    var c = toCurrent && el.querySelector('.epRow.current');
+    // Scroll the list (not the page) to the episode playing, when the list scrolls on its own.
+    if (c && el.scrollHeight > el.clientHeight + 4) el.scrollTop = c.offsetTop - el.offsetTop - (el.clientHeight - c.offsetHeight) / 2;
+  }
+  /** "Episode 11 in 4d 0h · Dec 14, 03:20" for the next episode that hasn't aired, if the addon lists one. */
+  function nextAiringHtml(eps) {
+    var now = Date.now();
+    var up = eps.map(function (v) { return { v: v, t: v.released ? new Date(v.released).getTime() : NaN }; })
+      .filter(function (x) { return x.t > now; }).sort(function (a, b) { return a.t - b.t; })[0];
+    if (!up) return '';
+    var ms = up.t - now, d = Math.floor(ms / 864e5), h = Math.floor(ms % 864e5 / 36e5), m = Math.floor(ms % 36e5 / 6e4);
+    var when = new Date(up.t);
+    var cur = P.info.video, sameSeason = cur && (cur.season || 0) === (up.v.season || 0);
+    var name = up.v.episode == null ? epTitle(up.v) : sameSeason ? 'Episode ' + up.v.episode : epLabel(up.v);
+    var date = when.toLocaleDateString([], d > 300 ? { year: 'numeric', month: 'short', day: 'numeric' } : { month: 'short', day: 'numeric' });
+    // A countdown while it's close; past two weeks just the date.
+    return '<div class="sideFoot">' + icon('bell') + '<b>' + esc(name) + '</b> ' + (d >= 14 ? 'airs ' + esc(date)
+      : 'in ' + esc(d ? d + 'd ' + h + 'h' : h ? h + 'h ' + m + 'm' : Math.max(1, m) + 'm') + ' · ' + esc(date + ', ' + when.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }))) + '</div>';
+  }
+  function markSource() {
+    document.querySelectorAll('#wSide .srcRow').forEach(function (b) {
+      var on = !!P && +b.getAttribute('data-src') === P.streamIndex;
+      b.classList.toggle('current', on);
+      if (on) b.setAttribute('aria-current', 'true'); else b.removeAttribute('aria-current');
+    });
+  }
+  $('wSide').addEventListener('change', function (e) {
+    if (e.target.id !== 'wSeason') return;
+    side.season = +e.target.value;
+    drawEpisodes(false);
+    $('wList').scrollTop = 0;
+  });
+  $('wSide').addEventListener('input', function (e) {
+    if (e.target.id !== 'wFilter') return;
+    side.filter = e.target.value;
+    drawEpisodes(false);
+  });
+  $('wSide').addEventListener('click', function (e) {
+    if (!P) return;
+    var src = e.target.closest('[data-src]');
+    if (src) return switchSource(+src.getAttribute('data-src'));
+    var row = e.target.closest('.epRow');
+    if (!row || row.classList.contains('current')) return;
+    var v = episodesOf(P.info.meta).filter(function (x) { return x.id === row.getAttribute('data-video'); })[0];
+    if (!v) return;
+    if (!aired(v)) return toast('This episode hasn\'t aired yet.');
+    playEpisode(v);
+  });
+
+  $('oAudio').addEventListener('click', function () { openTrackPanel('audio'); });
+  $('oSubs').addEventListener('click', function () { openTrackPanel('subs'); });
+  /** Plays another of the file's audio tracks (which may need the server to repackage the file). */
+  function pickAudio(index) {
+    if (!P || !P.stream || index === P.audioIndex) return;
+    var list = (P.probe && P.probe.audio) || [];
+    var previous = P.audioIndex;
+    P.audioIndex = index;
+    var a = list.filter(function (x) { return x.index === index; })[0];
+    if (a && a.lang) setTrackPref(P.info.metaId, { audio: lang3(a.lang) });
+    var plan = planFor(P.probe, P.stream.filename, index);
+    if (plan.mode !== 'direct' && !CONFIG.remux) { P.audioIndex = previous; return toast('Switching audio needs conversion, which is turned off on this server.'); }
+    var at = P.pendingSeek != null ? P.pendingSeek : absTime();
+    // The file plays as is but this track needs the server: if the server can't keep up with the source,
+    // going back beats stalling (see backToDirect).
+    if (P.mode === 'direct' && plan.mode !== 'direct' && !P.switchedFrom) {
+      var was = list.filter(function (x) { return x.index === previous; })[0];
+      P.switchedFrom = { audio: previous, lang: was && lang3(was.lang), url: video.getAttribute('src') };
+    }
+    if (plan.mode === 'direct') P.switchedFrom = null;
+    // Hold the picture while the new track is prepared, so it starts where it was rather than earlier.
+    var hold = P.mode === 'direct' && plan.mode !== 'direct';
+    if (hold) { video.pause(); log('switching audio to track ' + index + ' at ' + at.toFixed(1) + ' s'); }
+    begin(at);
+    if (hold) setStatus('Switching audio…', true);
+  }
+  function pickSubtitle(sel) {
     if (!P || !P.stream) return;
-    var items = [{ label: 'Off', selected: !P.subSel, value: null }];
+    if (sel && (sel.kind === 'unsupported' || sel.kind === 'none')) return toast(sel.kind === 'none' ? 'No subtitles for this source.' : 'Picture-based subtitles can\'t be shown yet.');
+    setTrackPref(P.info.metaId, { sub: sel ? lang3(sel.lang) || 'on' : 'off' });
+    selectSubtitle(sel);
+  }
+
+  // ---- the audio + subtitles panel
+  var SUB_CODECS = { subrip: 'SRT', srt: 'SRT', ass: 'ASS', ssa: 'SSA', webvtt: 'VTT', mov_text: 'TX3G', hdmv_pgs_subtitle: 'PGS', dvd_subtitle: 'VobSub', dvb_subtitle: 'DVB', text: 'TXT' };
+  function subCodec(c) { return SUB_CODECS[c] || String(c || '').toUpperCase(); }
+  /** The panel's subtitle rows: the file's own tracks, then the addon's. */
+  function subtitleRows() {
+    var rows = [];
     ((P.probe && P.probe.subs) || []).forEach(function (s) {
-      var label = (langName(s.lang) || 'Track ' + (s.index + 1)) + (s.isForced ? ' (Forced)' : '');
-      items.push({
-        label: label, secondary: [s.title, (s.codec || '').toUpperCase(), s.text ? '' : 'picture subtitles, not supported'].filter(Boolean).join(' - '),
-        aside: 'In file', selected: P.subSel && P.subSel.kind === 'embedded' && P.subSel.index === s.index,
-        value: s.text && CONFIG.embeddedSubs ? { kind: 'embedded', index: s.index, lang: s.lang } : { kind: 'unsupported' }
+      var ok = s.text && CONFIG.embeddedSubs;
+      var tags = [];
+      if (s.isForced) tags.push({ t: 'Forced', hi: true });
+      if (/\b(sdh|cc)\b/i.test(s.title || '')) tags.push({ t: 'CC' });
+      tags.push({ t: subCodec(s.codec) });
+      rows.push({
+        group: 'file', lang: langName(s.lang) || 'Track ' + (s.index + 1), note: !s.text ? 'Picture subtitles can\'t be shown yet' : !CONFIG.embeddedSubs ? 'Turned off in the plugin settings' : (s.title || ''),
+        tags: tags, dim: !ok, on: !!(P.subSel && P.subSel.kind === 'embedded' && P.subSel.index === s.index),
+        value: ok ? { kind: 'embedded', index: s.index, lang: s.lang } : { kind: 'unsupported' }
       });
     });
     (P.addonSubs || []).forEach(function (s) {
-      items.push({
-        label: langName(s.lang) || s.lang || 'Subtitle', secondary: s.label && s.label !== s.lang ? s.label : '', aside: 'Online',
-        selected: P.subSel && P.subSel.kind === 'addon' && P.subSel.ticket === s.ticket, value: { kind: 'addon', ticket: s.ticket, lang: s.lang }
+      rows.push({
+        group: 'online', lang: langName(s.lang) || s.lang || 'Subtitle', note: s.label && s.label !== s.lang ? s.label : '', tags: [],
+        on: !!(P.subSel && P.subSel.kind === 'addon' && P.subSel.ticket === s.ticket), value: { kind: 'addon', ticket: s.ticket, lang: s.lang }
       });
     });
-    if (items.length === 1) items.push({ label: 'No subtitles found', value: { kind: 'none' } });
-    listSheet('Subtitles', items, function (sel) {
-      if (sel && (sel.kind === 'unsupported' || sel.kind === 'none')) return toast(sel.kind === 'none' ? 'No subtitles for this source.' : 'Picture-based subtitles can\'t be shown yet.');
-      setTrackPref(P.info.metaId, { sub: sel ? lang3(sel.lang) || 'on' : 'off' });
-      selectSubtitle(sel);
+    return rows;
+  }
+  function audioRows() {
+    return ((P.probe && P.probe.audio) || []).map(function (a) {
+      var tags = [{ t: String(a.codec || '').toUpperCase() }];
+      if (a.channels) tags.push({ t: channelsLabel(a.channels) });
+      if (a.isDefault) tags.push({ t: 'Default', hi: true });
+      return { lang: langName(a.lang) || 'Track ' + (a.index + 1), note: a.title || '', tags: tags, on: a.index === P.audioIndex, value: a.index };
     });
-  });
+  }
+  function trackRowHtml(r, attr) {
+    return '<button class="trk' + (r.on ? ' on' : '') + (r.dim ? ' dim' : '') + '" ' + attr + ' role="menuitemradio" aria-checked="' + r.on + '" data-find="' + esc((r.lang + ' ' + r.note).toLowerCase()) + '">' +
+      '<span class="trkText"><span class="trkLang">' + esc(r.lang) + '</span>' + (r.note ? '<span class="trkNote">' + esc(r.note) + '</span>' : '') + '</span>' +
+      '<span class="trkTags">' + r.tags.filter(function (t) { return t.t; }).map(function (t) { return '<i class="tTag' + (t.hi ? ' hi' : '') + '">' + esc(t.t) + '</i>'; }).join('') + '</span>' +
+      '<span class="trkCheck">' + (r.on ? icon('check') : '') + '</span></button>';
+  }
+  var SUB_STYLES = [{ key: 'outline', label: 'Outline' }, { key: 'shadow', label: 'Shadow' }, { key: 'box', label: 'Box' }];
+  function subStyleKey() { try { return localStorage.getItem('aioStream.subStyle') || 'outline'; } catch (e) { return 'outline'; } }
+  function applySubStyle() {
+    var el = $('subs'), k = subStyleKey();
+    SUB_STYLES.forEach(function (st) { el.classList.toggle('st-' + st.key, st.key === k); });
+  }
+  /** Opens the panel on the subtitles ("subs") or audio tab: over the player, or as a sheet on phones. */
+  function openTrackPanel(tab) {
+    if (!P || !P.stream) return;
+    closeSheet();
+    var asSheet = !isFullscreen() && matchMedia('(max-width: 700px)').matches;
+    var host = asSheet ? watchEl : playerEl;
+    sheetBackdrop = document.createElement('div');
+    sheetBackdrop.className = 'trackBackdrop' + (asSheet ? ' dim' : '');
+    sheetEl = document.createElement('div');
+    sheetEl.className = 'trackPanel' + (asSheet ? ' asSheet' : '');
+    sheetEl.setAttribute('role', 'dialog');
+    sheetEl.setAttribute('aria-label', 'Audio and subtitles');
+    var panel = sheetEl;
+    sheetBackdrop.addEventListener('click', closeSheet);
+    host.appendChild(sheetBackdrop);
+    host.appendChild(panel);
+    function draw(which) {
+      tab = which;
+      var subs = subtitleRows(), auds = audioRows();
+      // The file's own tracks are still being read (the panel redraws when they arrive).
+      var pending = CONFIG.probe && !!P.stream && !('__probe' in P.stream);
+      var reading = 'Reading the file\'s tracks…';
+      var body = '';
+      if (tab === 'subs') {
+        var file = subs.filter(function (r) { return r.group === 'file'; }), online = subs.filter(function (r) { return r.group === 'online'; });
+        body = trackRowHtml({ lang: 'Off', note: '', tags: [], on: !P.subSel }, 'data-sub="off"') +
+          (file.length ? '<div class="tpGroup">In this file</div>' + file.map(function (r) { return trackRowHtml(r, 'data-sub="' + subs.indexOf(r) + '"'); }).join('')
+            : pending ? '<div class="tpGroup">In this file</div><div class="tpEmpty inline">' + reading + '</div>' : '') +
+          (online.length ? '<div class="tpGroup">Online</div>' + online.map(function (r) { return trackRowHtml(r, 'data-sub="' + subs.indexOf(r) + '"'); }).join('') : '') +
+          (!subs.length && !pending ? '<div class="tpEmpty">No subtitles for this source.</div>' : '');
+      } else {
+        body = auds.length ? auds.map(function (r, i) { return trackRowHtml(r, 'data-aud="' + i + '"'); }).join('')
+          : '<div class="tpEmpty">' + (!CONFIG.probe ? 'Track switching needs playback through the server.' : pending ? reading : 'No track details for this source.') + '</div>';
+      }
+      var sizeKey = subSizeKey(), styleKey = subStyleKey();
+      panel.innerHTML = '<div class="tpHead"><div class="tpTabs" role="tablist">' +
+        '<button class="tpTab' + (tab === 'subs' ? ' on' : '') + '" data-tab="subs" role="tab" aria-selected="' + (tab === 'subs') + '">Subtitles<span class="n">' + subs.length + '</span></button>' +
+        '<button class="tpTab' + (tab === 'audio' ? ' on' : '') + '" data-tab="audio" role="tab" aria-selected="' + (tab === 'audio') + '">Audio<span class="n">' + auds.length + '</span></button>' +
+        '</div><button class="tpClose" data-close title="Close" aria-label="Close">' + icon('close') + '</button></div>' +
+        (tab === 'subs' && subs.length > 6 ? '<div class="tpSearch">' + icon('search') + '<input type="search" placeholder="Find a language" aria-label="Find a language" autocomplete="off"></div>' : '') +
+        '<div class="tpBody" role="menu">' + body + '</div>' +
+        (tab === 'subs' ? '<div class="tpFoot">' +
+          '<div class="tpRow"><span>Size</span><div class="seg">' + SUB_SIZES.map(function (z) { return '<button data-size="' + z.key + '" class="' + (z.key === sizeKey ? 'on' : '') + '" title="' + esc(z.label) + '">' + z.key.toUpperCase() + '</button>'; }).join('') + '</div></div>' +
+          '<div class="tpRow"><span>Style</span><div class="seg">' + SUB_STYLES.map(function (z) { return '<button data-style="' + z.key + '" class="' + (z.key === styleKey ? 'on' : '') + '">' + esc(z.label) + '</button>'; }).join('') + '</div></div>' +
+          '</div>' : '');
+      var input = panel.querySelector('.tpSearch input');
+      if (input) {
+        input.addEventListener('input', function () {
+          var q = input.value.trim().toLowerCase();
+          panel.querySelectorAll('.trk[data-sub]').forEach(function (b) {
+            b.classList.toggle('hide', !!q && b.getAttribute('data-sub') !== 'off' && b.getAttribute('data-find').indexOf(q) < 0);
+          });
+          panel.querySelectorAll('.tpGroup').forEach(function (g) {
+            var n = g.nextElementSibling, any = false;
+            while (n && !n.classList.contains('tpGroup')) { if (!n.classList.contains('hide')) any = true; n = n.nextElementSibling; }
+            g.classList.toggle('hide', !any);
+          });
+        });
+      }
+      // Scroll the list (only the list: scrollIntoView would move the page too) to the track in use.
+      var current = panel.querySelector('.trk.on'), list = panel.querySelector('.tpBody');
+      if (current && list.scrollHeight > list.clientHeight) list.scrollTop = Math.max(0, current.offsetTop - list.offsetTop - list.clientHeight / 3);
+      panel.__rows = { subs: subs, auds: auds };
+    }
+    panel.addEventListener('click', function (e) {
+      var b = e.target.closest('button');
+      if (!b || !panel.__rows) return;
+      if (b.hasAttribute('data-close')) return closeSheet();
+      if (b.hasAttribute('data-tab')) return draw(b.getAttribute('data-tab'));
+      if (b.hasAttribute('data-size')) {
+        try { localStorage.setItem('aioStream.subSize', b.getAttribute('data-size')); } catch (x) { /* ignore */ }
+        applySubSize();
+        panel.querySelectorAll('[data-size]').forEach(function (x) { x.classList.toggle('on', x === b); });
+        return;
+      }
+      if (b.hasAttribute('data-style')) {
+        try { localStorage.setItem('aioStream.subStyle', b.getAttribute('data-style')); } catch (x) { /* ignore */ }
+        applySubStyle();
+        panel.querySelectorAll('[data-style]').forEach(function (x) { x.classList.toggle('on', x === b); });
+        return;
+      }
+      if (b.hasAttribute('data-sub')) {
+        var k = b.getAttribute('data-sub');
+        var row = k === 'off' ? null : panel.__rows.subs[+k];
+        if (row && row.value.kind === 'unsupported') return toast('Picture-based subtitles can\'t be shown yet.');
+        closeSheet();
+        return pickSubtitle(row ? row.value : null);
+      }
+      if (b.hasAttribute('data-aud')) {
+        var a = panel.__rows.auds[+b.getAttribute('data-aud')];
+        closeSheet();
+        return pickAudio(a.value);
+      }
+    });
+    draw(tab);
+    // Called when the file's tracks arrive while the panel is open; keeps what was typed in the search.
+    panel.__redraw = function () {
+      var old = panel.querySelector('.tpSearch input'), q = old ? old.value : '';
+      draw(tab);
+      var input = panel.querySelector('.tpSearch input');
+      if (input && q) { input.value = q; input.dispatchEvent(new Event('input')); }
+    };
+    showOsd(true);
+    requestAnimationFrame(function () { sheetBackdrop && sheetBackdrop.classList.add('open'); panel.classList.add('open'); });
+    var focus = panel.querySelector('.trk.on') || panel.querySelector('.trk');
+    if (focus) setTimeout(function () { focus.focus({ preventScroll: true }); }, 60);
+  }
+
   $('oSettings').addEventListener('click', function () {
     if (!P) return;
     var speedNow = video.playbackRate;
     listSheet('Settings', [
       { label: 'Source', secondary: P.stream ? sourceTitle(P.stream) : '', value: 'source' },
       { label: 'Playback speed', aside: speedNow === 1 ? 'Normal' : speedNow + 'x', value: 'speed' },
-      { label: 'Subtitle size', aside: subSizeLabel(), value: 'subsize' },
       { label: 'Playback info', aside: infoOn ? 'On' : 'Off', value: 'info' },
       { label: 'Open in another player', secondary: 'VLC, MPV, Infuse… or copy the link', value: 'external' }
     ], function (v) {
       if (v === 'source') {
-        sourceSheet(Promise.resolve({ streams: P.streams || [] }), P.streamIndex, function (i) {
-          var t = absTime();
-          saveProgress();
-          stopMedia();
-          startStream(i, t);
-        });
+        sourceSheet(Promise.resolve({ streams: P.streams || [] }), P.streamIndex, switchSource);
       } else if (v === 'speed') {
         listSheet('Playback speed', [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2].map(function (s) {
           return { label: s === 1 ? 'Normal' : s + 'x', selected: s === video.playbackRate, value: s };
         }), function (s) { video.playbackRate = s; });
-      } else if (v === 'subsize') {
-        listSheet('Subtitle size', SUB_SIZES.map(function (s) { return { label: s.label, selected: s.key === subSizeKey(), value: s.key }; }), function (k) {
-          try { localStorage.setItem('aioStream.subSize', k); } catch (e) { /* ignore */ }
-          applySubSize();
-        });
       } else if (v === 'info') {
         infoOn = !infoOn;
         renderInfo();
@@ -2093,7 +2611,7 @@ a.sectionTitle:hover { color: var(--accent); }
     P = null;
     closeSheet();
     removeOverlays();
-    playerEl.classList.add('hide');
+    watchEl.classList.add('hide');
     document.body.classList.remove('playerOpen');
     if (document.fullscreenElement) document.exitFullscreen().catch(function () { /* ignore */ });
     if (!fromHistory) history.back();
@@ -2284,15 +2802,19 @@ a.sectionTitle:hover { color: var(--accent); }
   }
 
   // ------------------------------------------------------------------ subtitles: loading + drawing
-  var SUB_SIZES = [{ key: 's', label: 'Small', css: 'clamp(.9em, 2vw, 1.6em)' }, { key: 'm', label: 'Normal', css: '' }, { key: 'l', label: 'Large', css: 'clamp(1.3em, 3.4vw, 2.7em)' }, { key: 'xl', label: 'Extra large', css: 'clamp(1.6em, 4.2vw, 3.3em)' }];
+  // Relative to the player's width (--pw), so they suit a small player and full screen alike.
+  var SUB_SIZES = [
+    { key: 's', label: 'Small', css: 'clamp(13px, calc(var(--pw, 960px) * .027), 42px)' }, { key: 'm', label: 'Normal', css: '' },
+    { key: 'l', label: 'Large', css: 'clamp(17px, calc(var(--pw, 960px) * .043), 66px)' }, { key: 'xl', label: 'Extra large', css: 'clamp(19px, calc(var(--pw, 960px) * .052), 80px)' }
+  ];
   function subSizeKey() { try { return localStorage.getItem('aioStream.subSize') || 'm'; } catch (e) { return 'm'; } }
-  function subSizeLabel() { var k = subSizeKey(); return (SUB_SIZES.filter(function (s) { return s.key === k; })[0] || SUB_SIZES[1]).label; }
   function applySubSize() {
     var k = subSizeKey(), s = SUB_SIZES.filter(function (x) { return x.key === k; })[0];
     $('subs').style.setProperty('--subSize', s && s.css ? s.css : '');
     if (!s || !s.css) $('subs').style.removeProperty('--subSize');
   }
   applySubSize();
+  applySubStyle();
 
   function selectSubtitle(sel) {
     if (!P) return;
@@ -2327,8 +2849,10 @@ a.sectionTitle:hover { color: var(--accent); }
    * at all, ask for the subtitles in pieces that each end instead: a finished response always gets through.
    * Remembered for a day so later playbacks don't wait for the check.
    */
+  // (A new key: subtitles are now labelled so that most proxies stream them, so everyone starts over.)
+  var SUB_PIECES_KEY = 'aioStream.subPieces2';
   var subPieces = (function () {
-    try { return Date.now() - (+localStorage.getItem('aioStream.subPieces') || 0) < 864e5; } catch (e) { return false; }
+    try { return Date.now() - (+localStorage.getItem(SUB_PIECES_KEY) || 0) < 864e5; } catch (e) { return false; }
   })();
   /** Embedded subtitles are read by ffmpeg from the seek point on; restart when the viewer jumps outside what's loaded. */
   function ensureExtraction(t, force) {
@@ -2337,11 +2861,11 @@ a.sectionTitle:hover { color: var(--accent); }
     if (!force && ex0 && ex0.index === P.subSel.index) {
       if (ex0.pieces ? (ex0.remux || (t >= ex0.from - 1 && t < ex0.end - 5)) : (t >= ex0.from - 1 && t <= ex0.reached + 45)) return;
     }
-    fetchSubtitles(Math.max(0, t - 8), 30);
+    fetchSubtitles(Math.max(0, t - (subPieces ? 3 : 8)), subPieces ? 15 : 30);
   }
   /**
    * Starts a request for the selected track's cues from `from`: a streamed one, or when proxies buffer one
-   * piece of `len` seconds (short at first so lines show soon, longer once playing).
+   * piece of `len` seconds (each shows only once complete: short at first so lines show soon, then longer).
    */
   function fetchSubtitles(from, len) {
     stopExtraction();
@@ -2373,7 +2897,13 @@ a.sectionTitle:hover { color: var(--accent); }
               while ((m = note.exec(chunk))) { ex.read = Math.max(ex.read || 0, +m[1]); ex.reached = Math.max(ex.reached, ex.read); }
               var before = P.cues.length;
               P.cues = parseVtt(chunk, P.cues);
-              if (P.cues.length > before) ex.reached = Math.max(ex.reached, P.cues[P.cues.length - 1].start);
+              if (P.cues.length > before) {
+                ex.reached = Math.max(ex.reached, P.cues[P.cues.length - 1].start);
+                if (!P.subShownLogged) {
+                  P.subShownLogged = true;
+                  log('first subtitle lines ' + ((Date.now() - P.t0) / 1000).toFixed(1) + ' s after pressing play (subtitle request took ' + ((Date.now() - ex.started) / 1000).toFixed(1) + ' s)');
+                }
+              }
             }
             if (res.done) {
               ex.done = true;
@@ -2401,8 +2931,8 @@ a.sectionTitle:hover { color: var(--accent); }
       if (!ex.got && !video.paused && Date.now() - ex.started > 8000) {
         log('no subtitle data arrived in ' + ((Date.now() - ex.started) / 1000).toFixed(0) + ' s: something between this page and the server holds streamed responses back; loading them in pieces');
         subPieces = true;
-        try { localStorage.setItem('aioStream.subPieces', String(Date.now())); } catch (e) { /* ignore */ }
-        fetchSubtitles(Math.max(0, absTime() - 8), 30);
+        try { localStorage.setItem(SUB_PIECES_KEY, String(Date.now())); } catch (e) { /* ignore */ }
+        fetchSubtitles(Math.max(0, absTime() - 3), 15);
         return;
       }
       checkSubtitlePace();
@@ -2412,7 +2942,7 @@ a.sectionTitle:hover { color: var(--accent); }
     if (ex.remux) {
       if (Date.now() - ex.finished > 6000) fetchSubtitles(ex.from, 30);
     } else if (ex.end < absTime() + 100) {
-      fetchSubtitles(Math.max(0, ex.end - 1), 60);
+      fetchSubtitles(Math.max(0, ex.end - 1), ex.end - ex.from < 30 ? 30 : 60); // 15, 30, then 60 s pieces
     }
   }
   /**

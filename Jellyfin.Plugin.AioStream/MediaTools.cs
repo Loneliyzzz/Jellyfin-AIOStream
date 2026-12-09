@@ -134,6 +134,8 @@ public sealed class MediaTools
                 return ticket.Probe;
             }
 
+            _cache.WarmTail(ticket);
+
             // MKV and MP4 describe their tracks up front: a few seconds of packets is enough, and every second
             // more is megabytes from a debrid server before the page can list tracks.
             var args = new List<string> { "-v", "error", "-print_format", "json", "-show_format", "-show_streams", "-probesize", "20000000", "-analyzeduration", "3000000" };
@@ -407,7 +409,9 @@ public sealed class MediaTools
 
         try
         {
-            var args = new List<string> { "-hide_banner", "-loglevel", "error", "-nostdin", "-copyts", "-readrate", "1.5", "-readrate_initial_burst", "60" };
+            // -analyzeduration 1 s: the probe already read the start of the file (3 s of it), and ffmpeg's
+            // default 5 s goes past that, costing one more wait on the debrid server before the first line.
+            var args = new List<string> { "-hide_banner", "-loglevel", "error", "-nostdin", "-copyts", "-readrate", "1.5", "-readrate_initial_burst", "60", "-analyzeduration", "1000000" };
             AddInput(args, url, start);
             args.AddRange(["-map", "0:s:" + Math.Max(0, track).ToString(CultureInfo.InvariantCulture), "-c:s", "webvtt", "-flush_packets", "1", "-f", "webvtt", "pipe:1"]);
 
@@ -421,7 +425,7 @@ public sealed class MediaTools
                 args.AddRange(["-map", hasAudio ? "0:a:0" : "0:v:0", "-c", "copy", "-f", "framecrc", "pipe:2"]);
             }
 
-            NoBuffering(response, "text/vtt; charset=utf-8");
+            NoBuffering(response, CueStreamType);
             await PipeAsync(ffmpeg, args, response, length is > 0 ? "subtitle window" : "subtitle extraction", ticket, start, cts.Token, progress).ConfigureAwait(false);
         }
         finally
@@ -455,7 +459,7 @@ public sealed class MediaTools
     /// </summary>
     public async Task TailSubtitleAsync(PlaybackSession session, int track, HttpResponse response, bool once, CancellationToken ct)
     {
-        NoBuffering(response, "text/vtt; charset=utf-8");
+        NoBuffering(response, CueStreamType);
         if (!session.SubtitleFiles.TryGetValue(track, out string? path))
         {
             await response.WriteAsync("WEBVTT\n\n", ct).ConfigureAwait(false);
@@ -630,6 +634,13 @@ public sealed class MediaTools
     /// either (nginx reads X-Accel-Buffering; no-transform stops compressing proxies such as Cloudflare
     /// from collecting the text first). Otherwise subtitle cues sit in a proxy buffer for minutes.
     /// </summary>
+    /// <summary>
+    /// Subtitle cues as the page receives them: WebVTT text, labelled as an event stream because proxies
+    /// such as Cloudflare pass those through as they're written, while other text they may collect first.
+    /// The page reads the body itself, so the label changes nothing else.
+    /// </summary>
+    internal const string CueStreamType = "text/event-stream; charset=utf-8";
+
     internal static void NoBuffering(HttpResponse response, string contentType)
     {
         if (!response.HasStarted)
@@ -670,7 +681,7 @@ public sealed class MediaTools
             byte[] buffer = new byte[64 * 1024];
             Stream output = process.StandardOutput.BaseStream;
             int read;
-            bool cues = response.ContentType?.StartsWith("text/vtt", StringComparison.Ordinal) == true;
+            bool cues = response.ContentType == CueStreamType;
             while ((read = await output.ReadAsync(buffer, ct).ConfigureAwait(false)) > 0)
             {
                 if (cues && buffer[read - 1] == (byte)'\n' && read < buffer.Length)

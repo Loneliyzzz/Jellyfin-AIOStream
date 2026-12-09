@@ -27,6 +27,7 @@ public sealed class SourceCache : IDisposable
     private const int LeadMax = 6 * 1024 * 1024;
     private const int TailMax = 4 * 1024 * 1024;
     private const int TailSlack = 256 * 1024;
+    private const int TailWarm = 1024 * 1024;
     private const int Chunk = 1024 * 1024;
     private const int MaxEntries = 4;
     private const int Prefetch = 2 * 1024 * 1024;
@@ -77,7 +78,47 @@ public sealed class SourceCache : IDisposable
     /// Returns 0 once sent (or once the client went away), otherwise an HTTP status for an error that
     /// happened before <paramref name="headers"/> was called (416 or 502).
     /// </summary>
-    public async Task<int> SendAsync(StreamTicket ticket, long start, long? end, bool headOnly, HeaderWriter headers, Stream body, CancellationToken ct)
+    public Task<int> SendAsync(StreamTicket ticket, long start, long? end, bool headOnly, HeaderWriter headers, Stream body, CancellationToken ct)
+        => SendAsync(ticket, start, end, headOnly, headers, body, false, ct);
+
+    /// <summary>
+    /// Starts fetching the end of the file in the background as soon as its size is known: MKV keeps its seek
+    /// index there, and every resume, seek or subtitle read from the middle needs it. Called when a file is
+    /// probed, so that wait overlaps the probe's own instead of following it.
+    /// </summary>
+    public void WarmTail(StreamTicket ticket)
+    {
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                Entry e = EntryFor(ticket);
+                for (int i = 0; i < 150 && Volatile.Read(ref e.Size) < 0; i++)
+                {
+                    await Task.Delay(100, _stop.Token).ConfigureAwait(false);
+                }
+
+                long size = Volatile.Read(ref e.Size);
+                lock (e.Gate)
+                {
+                    if (size < 2 * TailMax || e.Tail != null || e.TailLoading != null)
+                    {
+                        return;
+                    }
+                }
+
+                using var cts = CancellationTokenSource.CreateLinkedTokenSource(_stop.Token);
+                cts.CancelAfter(TimeSpan.FromSeconds(60));
+                await SendAsync(ticket, size - TailWarm, null, false, NoHeaders, Stream.Null, cts.Token).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is OperationCanceledException or IOException or HttpRequestException or ObjectDisposedException)
+            {
+                // Only a head start: the readers fetch it themselves otherwise.
+            }
+        });
+    }
+
+    private async Task<int> SendAsync(StreamTicket ticket, long start, long? end, bool headOnly, HeaderWriter headers, Stream body, bool waited, CancellationToken ct)
     {
         Entry e = EntryFor(ticket);
         long size = Volatile.Read(ref e.Size);
@@ -104,7 +145,7 @@ public sealed class SourceCache : IDisposable
             {
                 await headers(size, start, last, e.ContentType).ConfigureAwait(false);
                 await SendZerosAsync(body, Math.Min(hiddenEnd, last + 1) - start, ct).ConfigureAwait(false);
-                return hiddenEnd > last ? 0 : await SendAsync(ticket, hiddenEnd, end, false, NoHeaders, body, ct).ConfigureAwait(false);
+                return hiddenEnd > last ? 0 : await SendAsync(ticket, hiddenEnd, end, false, NoHeaders, body, waited, ct).ConfigureAwait(false);
             }
 
             // The file's start, or (for ffmpeg) the video right after the hidden attachments.
@@ -156,7 +197,7 @@ public sealed class SourceCache : IDisposable
 
                     if (intoHidden)
                     {
-                        return await SendAsync(ticket, cachedEnd, end, false, NoHeaders, body, ct).ConfigureAwait(false);
+                        return await SendAsync(ticket, cachedEnd, end, false, NoHeaders, body, waited, ct).ConfigureAwait(false);
                     }
 
                     rest ??= OpenAsync(ticket, e, cachedEnd, last, ct);
@@ -180,7 +221,64 @@ public sealed class SourceCache : IDisposable
         // A read near the end (the MKV index) also fetches a little before it, so the next reader of the index,
         // which may start a few bytes earlier, finds it all in the cache. Not the whole last TailMax: on a slow
         // source every extra MB is a second before seeking works.
-        long fetchFrom = size >= 0 && end is null && start > size - TailMax ? Math.Max(0, Math.Max(size - TailMax, start - TailSlack)) : start;
+        bool tailRead = size >= 0 && end is null && start > size - TailMax;
+        long fetchFrom = tailRead ? Math.Max(0, Math.Max(size - TailMax, start - TailSlack)) : start;
+
+        // Another reader is already fetching the end (WarmTail, or the keyframe lookup next to a subtitle
+        // read): wait for that rather than paying for a second request, then use the cache.
+        TaskCompletionSource? mine = null;
+        if (tailRead && !waited)
+        {
+            Task? other;
+            lock (e.Gate)
+            {
+                other = e.TailLoading;
+                if (other == null)
+                {
+                    mine = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                    e.TailLoading = mine.Task;
+                }
+            }
+
+            if (other != null)
+            {
+                try
+                {
+                    await other.WaitAsync(TimeSpan.FromSeconds(20), ct).ConfigureAwait(false);
+                }
+                catch (TimeoutException)
+                {
+                }
+
+                return await SendAsync(ticket, start, end, headOnly, headers, body, true, ct).ConfigureAwait(false);
+            }
+        }
+
+        try
+        {
+            return await FetchAsync(ticket, e, fetchFrom, start, end, headOnly, headers, body, ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            if (mine != null)
+            {
+                lock (e.Gate)
+                {
+                    if (e.TailLoading == mine.Task)
+                    {
+                        e.TailLoading = null;
+                    }
+                }
+
+                mine.TrySetResult();
+            }
+        }
+    }
+
+    /// <summary>Requests the source from <paramref name="fetchFrom"/> and relays it from <paramref name="start"/>.</summary>
+    private async Task<int> FetchAsync(StreamTicket ticket, Entry e, long fetchFrom, long start, long? end, bool headOnly, HeaderWriter headers, Stream body, CancellationToken ct)
+    {
+        long size;
         using (Upstream? up = await OpenAsync(ticket, e, fetchFrom, end, ct).ConfigureAwait(false))
         {
             if (up == null)
@@ -678,6 +776,9 @@ public sealed class SourceCache : IDisposable
         public long Size = -1;
         public long TailStart;
         public byte[]? Tail;
+
+        /// <summary>A request for the end of the file in progress (completes when it ends); null if none.</summary>
+        public Task? TailLoading;
         public volatile string? ContentType;
         public volatile string? Error;
         public DateTime Used = DateTime.UtcNow;
