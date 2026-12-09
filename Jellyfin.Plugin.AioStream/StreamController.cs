@@ -25,25 +25,16 @@ namespace Jellyfin.Plugin.AioStream;
 [Authorize]
 public class StreamController : ControllerBase
 {
-    private static readonly HttpClient Relay = new(new SocketsHttpHandler
-    {
-        AllowAutoRedirect = true,
-        MaxAutomaticRedirections = 8,
-        ConnectTimeout = TimeSpan.FromSeconds(15),
-        PooledConnectionLifetime = TimeSpan.FromMinutes(5),
-    })
-    {
-        Timeout = Timeout.InfiniteTimeSpan,
-    };
-
     private readonly AioClient _aio;
     private readonly TicketStore _tickets;
     private readonly MediaTools _media;
+    private readonly SourceCache _cache;
     private readonly IServerSettings _server;
     private readonly ILogger<StreamController> _log;
 
-    public StreamController(AioClient aio, TicketStore tickets, MediaTools media, IServerSettings server, ILogger<StreamController> log)
+    public StreamController(AioClient aio, TicketStore tickets, MediaTools media, SourceCache cache, IServerSettings server, ILogger<StreamController> log)
     {
+        _cache = cache;
         _server = server;
         _aio = aio;
         _tickets = tickets;
@@ -334,93 +325,61 @@ public class StreamController : ControllerBase
         }
 
         HttpContext.Features.Get<Microsoft.AspNetCore.Http.Features.IHttpResponseBodyFeature>()?.DisableBuffering();
-        for (int attempt = 0; attempt < 2; attempt++)
+        long start = 0;
+        long? end = null;
+        bool ranged = false;
+        if (System.Net.Http.Headers.RangeHeaderValue.TryParse(Request.Headers.Range.ToString(), out var range)
+            && string.Equals(range.Unit, "bytes", StringComparison.OrdinalIgnoreCase)
+            && range.Ranges.Count == 1
+            && range.Ranges.First().From is long from)
         {
-            string url;
-            try
-            {
-                url = await TicketStore.ResolveAsync(t, attempt > 0, ct).ConfigureAwait(false);
-            }
-            catch (HttpRequestException ex)
-            {
-                _log.LogWarning("AIO Stream: resolving a stream failed: {Message}", ex.Message);
-                Response.StatusCode = StatusCodes.Status502BadGateway;
-                return;
-            }
-
-            using var request = new HttpRequestMessage(HttpMethods.IsHead(Request.Method) ? HttpMethod.Head : HttpMethod.Get, url);
-            TicketStore.AddHeaders(request, t.Headers);
-            if (Request.Headers.Range.Count > 0)
-            {
-                request.Headers.TryAddWithoutValidation("Range", Request.Headers.Range.ToString());
-            }
-
-            HttpResponseMessage upstream;
-            try
-            {
-                upstream = await Relay.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
-            }
-            catch (HttpRequestException ex)
-            {
-                _log.LogWarning("AIO Stream: stream request failed: {Message}", ex.Message);
-                Response.StatusCode = StatusCodes.Status502BadGateway;
-                return;
-            }
-
-            using (upstream)
-            {
-                int status = (int)upstream.StatusCode;
-                if (status >= 400 && status != 416 && attempt == 0)
-                {
-                    continue; // the debrid link may have expired: resolve again once
-                }
-
-                Response.StatusCode = status;
-                var content = upstream.Content.Headers;
-                string type = content.ContentType?.MediaType ?? string.Empty;
-                if (type.Length == 0 || type == "application/octet-stream" || type == "binary/octet-stream")
-                {
-                    type = GuessType(t.Filename ?? url);
-                }
-
-                Response.ContentType = type;
-                if (content.ContentLength is long length)
-                {
-                    Response.ContentLength = length;
-                }
-
-                if (content.ContentRange != null)
-                {
-                    Response.Headers.ContentRange = content.ContentRange.ToString();
-                }
-
-                Response.Headers.AcceptRanges = "bytes";
-                Response.Headers.CacheControl = "no-store";
-                if (!string.IsNullOrEmpty(t.Filename))
-                {
-                    Response.Headers.ContentDisposition = "inline; filename*=UTF-8''" + Uri.EscapeDataString(t.Filename);
-                }
-
-                if (HttpMethods.IsHead(Request.Method))
-                {
-                    return;
-                }
-
-                try
-                {
-                    await using Stream body = await upstream.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
-                    await body.CopyToAsync(Response.Body, 128 * 1024, ct).ConfigureAwait(false);
-                }
-                catch (Exception ex) when (ex is OperationCanceledException or IOException or HttpRequestException)
-                {
-                    // Seeking, pausing for long, or closing the player.
-                }
-
-                return;
-            }
+            ranged = true;
+            start = from;
+            end = range.Ranges.First().To;
         }
 
-        Response.StatusCode = StatusCodes.Status502BadGateway;
+        try
+        {
+            int status = await _cache.SendAsync(
+                t,
+                start,
+                end,
+                HttpMethods.IsHead(Request.Method),
+                (size, first, last, type) =>
+                {
+                    Response.StatusCode = ranged ? StatusCodes.Status206PartialContent : StatusCodes.Status200OK;
+                    if (string.IsNullOrEmpty(type) || type == "application/octet-stream" || type == "binary/octet-stream")
+                    {
+                        type = GuessType(t.Filename ?? string.Empty);
+                    }
+
+                    Response.ContentType = type;
+                    Response.ContentLength = last - first + 1;
+                    if (ranged)
+                    {
+                        Response.Headers.ContentRange = $"bytes {first.ToString(CultureInfo.InvariantCulture)}-{last.ToString(CultureInfo.InvariantCulture)}/{size.ToString(CultureInfo.InvariantCulture)}";
+                    }
+
+                    Response.Headers.AcceptRanges = "bytes";
+                    Response.Headers.CacheControl = "no-store";
+                    if (!string.IsNullOrEmpty(t.Filename))
+                    {
+                        Response.Headers.ContentDisposition = "inline; filename*=UTF-8''" + Uri.EscapeDataString(t.Filename);
+                    }
+
+                    return Task.CompletedTask;
+                },
+                Response.Body,
+                ct).ConfigureAwait(false);
+            if (status != 0 && !Response.HasStarted)
+            {
+                Response.StatusCode = status;
+            }
+        }
+        catch (Exception ex) when (ex is OperationCanceledException or IOException or HttpRequestException)
+        {
+            // Seeking, pausing for long, or closing the player.
+        }
     }
 
     /// <summary>Repackaged (or converted) for the browser with Jellyfin's ffmpeg, from <paramref name="t"/> seconds.</summary>

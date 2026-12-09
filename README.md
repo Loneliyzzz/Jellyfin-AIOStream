@@ -86,12 +86,19 @@ The page itself is at `https://<your-jellyfin>/AioStream/Watch` if you'd rather 
 ## Troubleshooting playback
 Open the browser console on the Stream page and filter for `[AIO Stream]`. Each step is logged: number of
 sources, the file probe (codecs, how long it took), the play method and its URL (ticket shortened), when
-playback starts, stalls, and errors. A remote file usually takes 10 to 20 seconds to start: reading its
-details, finding the start point and starting ffmpeg each wait on the debrid server.
+the file's info reached the browser, when playback starts, stalls, and errors.
+
+Each request to a debrid server waits a second or more before data arrives, and opening a file takes
+several: its start (MKV releases with many subtitle tracks carry megabytes of fonts there), the seek index
+at its end, then the position wanted. The server keeps the first 32 MB and last 4 MB of the last few
+files played in memory, so after the probe, starting, seeking and switching tracks fetch only the position
+wanted.
 
 The Jellyfin server log has a line for each ffmpeg run: `AIO Stream: remux started for <file> at <n> s`,
-`… sent its first data after <n> s`, and `… finished / stopped by the page after <n> s, <n> MB sent`, with
-ffmpeg's error if it failed. Each player page runs one remux at a time; it also writes the file's text
+`… sent its first data after <n> s`, `… sent <n> MB in its first 10 s`, and `… finished / stopped by the
+page after <n> s, <n> MB sent`, with ffmpeg's error if it failed. If the browser starts playing long after
+"sent its first data", or the first 10 s carry much less than the file's bitrate × 10, the connection
+between Jellyfin and the browser is the bottleneck (home upload speed, a reverse proxy or Cloudflare). Each player page runs one remux at a time; it also writes the file's text
 subtitles, so a file is downloaded once, at the pace it's watched.
 
 The page lives at `/AioStream/Watch` (the old `/AioStream/Web` redirects there): several plugins treat any

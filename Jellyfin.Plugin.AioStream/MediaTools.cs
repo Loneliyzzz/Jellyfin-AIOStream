@@ -75,6 +75,7 @@ public sealed class MediaTools
 
     private readonly IFfmpegPaths _paths;
     private readonly IServerSettings _server;
+    private readonly SourceCache _cache;
     private readonly ILogger<MediaTools> _log;
 
     /// <summary>Until when hardware encoding is skipped after it failed to start.</summary>
@@ -89,10 +90,11 @@ public sealed class MediaTools
     /// <summary>The running stand-alone subtitle extraction of each player page.</summary>
     private readonly ConcurrentDictionary<string, CancellationTokenSource> _extractions = new();
 
-    public MediaTools(IFfmpegPaths paths, IServerSettings server, ILogger<MediaTools> log)
+    public MediaTools(IFfmpegPaths paths, IServerSettings server, SourceCache cache, ILogger<MediaTools> log)
     {
         _paths = paths;
         _server = server;
+        _cache = cache;
         _log = log;
         try
         {
@@ -132,12 +134,17 @@ public sealed class MediaTools
                 return ticket.Probe;
             }
 
-            string url = await TicketStore.ResolveAsync(ticket, false, ct).ConfigureAwait(false);
             var args = new List<string> { "-v", "error", "-print_format", "json", "-show_format", "-show_streams", "-probesize", "20000000", "-analyzeduration", "15000000" };
-            AddInput(args, ticket, url, null);
+            AddInput(args, _cache.LocalUrl(ticket), null);
             (int code, string stdout, string stderr) = await RunAsync(ffprobe, args, TimeSpan.FromSeconds(45), ct).ConfigureAwait(false);
             if (code != 0 || string.IsNullOrWhiteSpace(stdout))
             {
+                // A dead or expired link is reported as such rather than as a probe failure.
+                if (_cache.ErrorFor(ticket) is string error)
+                {
+                    throw new HttpRequestException(error);
+                }
+
                 _log.LogWarning("AIO Stream: ffprobe failed ({Code}): {Error}", code, Tail(stderr));
                 return null;
             }
@@ -163,13 +170,13 @@ public sealed class MediaTools
             return Math.Max(0, seconds);
         }
 
-        string url = await TicketStore.ResolveAsync(ticket, false, ct).ConfigureAwait(false);
+        string url = _cache.LocalUrl(ticket);
         var args = new List<string>
         {
             "-v", "error", "-select_streams", "v:0", "-skip_frame", "nokey", "-show_entries", "frame=pts_time,best_effort_timestamp_time",
             "-of", "json", "-read_intervals", seconds.ToString("0.###", CultureInfo.InvariantCulture) + "%+#1",
         };
-        AddInput(args, ticket, url, null);
+        AddInput(args, url, null);
         (int code, string stdout, _) = await RunAsync(ffprobe, args, TimeSpan.FromSeconds(20), ct).ConfigureAwait(false);
         if (code == 0 && JsonNode.Parse(stdout) is JsonObject root && root["frames"] is JsonArray frames && frames.Count > 0)
         {
@@ -197,7 +204,7 @@ public sealed class MediaTools
     public async Task RemuxAsync(StreamTicket ticket, HttpResponse response, double start, int audio, bool transcodeVideo, string? player, long maxBitrate, CancellationToken ct)
     {
         string ffmpeg = _paths.Ffmpeg ?? throw new InvalidOperationException("Jellyfin's ffmpeg wasn't found.");
-        string url = await TicketStore.ResolveAsync(ticket, false, ct).ConfigureAwait(false);
+        string url = _cache.LocalUrl(ticket);
 
         JsonObject? probe = ticket.Probe == null ? null : JsonNode.Parse(ticket.Probe) as JsonObject;
         string videoCodec = probe?["video"]?["codec"]?.GetValue<string>() ?? string.Empty;
@@ -227,7 +234,7 @@ public sealed class MediaTools
                 encoder = built.Name;
             }
 
-            AddInput(args, ticket, url, seek);
+            AddInput(args, url, seek);
             args.AddRange(["-map", "0:v:0", "-map", "0:a:" + Math.Max(0, audio).ToString(CultureInfo.InvariantCulture) + "?"]);
             if (video != null)
             {
@@ -390,7 +397,7 @@ public sealed class MediaTools
     public async Task ExtractSubtitleAsync(StreamTicket ticket, HttpResponse response, int track, double start, string? player, CancellationToken ct)
     {
         string ffmpeg = _paths.Ffmpeg ?? throw new InvalidOperationException("Jellyfin's ffmpeg wasn't found.");
-        string url = await TicketStore.ResolveAsync(ticket, false, ct).ConfigureAwait(false);
+        string url = _cache.LocalUrl(ticket);
 
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         if (!string.IsNullOrEmpty(player))
@@ -401,7 +408,7 @@ public sealed class MediaTools
         try
         {
             var args = new List<string> { "-hide_banner", "-loglevel", "error", "-nostdin", "-copyts", "-readrate", "1.5", "-readrate_initial_burst", "60" };
-            AddInput(args, ticket, url, start);
+            AddInput(args, url, start);
             args.AddRange(["-map", "0:s:" + Math.Max(0, track).ToString(CultureInfo.InvariantCulture), "-c:s", "webvtt", "-flush_packets", "1", "-f", "webvtt", "pipe:1"]);
 
             response.ContentType = "text/vtt; charset=utf-8";
@@ -592,25 +599,9 @@ public sealed class MediaTools
         }
     }
 
-    private static void AddInput(List<string> args, StreamTicket ticket, string url, double? start)
+    /// <summary>Input options for a stream read through <see cref="SourceCache"/> (which adds the source's headers).</summary>
+    private static void AddInput(List<string> args, string url, double? start)
     {
-        if (ticket.Headers.Count > 0)
-        {
-            var sb = new StringBuilder();
-            foreach (var kv in ticket.Headers)
-            {
-                if (kv.Key.IndexOfAny(['\r', '\n', ':']) < 0 && kv.Value.IndexOfAny(['\r', '\n']) < 0)
-                {
-                    sb.Append(kv.Key).Append(": ").Append(kv.Value).Append("\r\n");
-                }
-            }
-
-            if (sb.Length > 0)
-            {
-                args.AddRange(["-headers", sb.ToString()]);
-            }
-        }
-
         args.AddRange([
             "-protocol_whitelist", Protocols,
             "-reconnect", "1", "-reconnect_on_network_error", "1", "-reconnect_delay_max", "10",
@@ -633,7 +624,7 @@ public sealed class MediaTools
         using Process process = Start(exe, args, redirectInput: false);
         var stderr = new StringBuilder();
         Task drain = DrainAsync(process.StandardError, stderr);
-        bool wrote = false;
+        bool wrote = false, rateLogged = false;
         long sent = 0;
         string ending = "finished";
         try
@@ -659,6 +650,12 @@ public sealed class MediaTools
 
                 wrote = true;
                 sent += read;
+                if (!rateLogged && clock.Elapsed.TotalSeconds >= 10)
+                {
+                    // How fast the browser takes it: well under the file's bitrate points at the network.
+                    rateLogged = true;
+                    _log.LogInformation("AIO Stream: {Kind} of {File} sent {MB:0.0} MB in its first {Seconds:0} s", kind, name, sent / 1048576.0, clock.Elapsed.TotalSeconds);
+                }
             }
         }
         catch (Exception ex) when (ex is OperationCanceledException or IOException)

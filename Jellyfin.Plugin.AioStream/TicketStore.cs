@@ -21,7 +21,7 @@ public sealed class StreamTicket
 
     public DateTime LastUsed { get; set; } = DateTime.UtcNow;
 
-    /// <summary>Where the link ends up after redirects, reused for a while so seeking doesn't re-resolve.</summary>
+    /// <summary>Where the link ends up after redirects (set by <see cref="SourceCache"/>), reused for a while.</summary>
     public string? ResolvedUrl { get; set; }
 
     public DateTime ResolvedAt { get; set; }
@@ -40,16 +40,6 @@ public sealed class StreamTicket
 public sealed class TicketStore
 {
     private static readonly TimeSpan Lifetime = TimeSpan.FromHours(12);
-
-    private static readonly HttpClient NoRedirect = new(new SocketsHttpHandler
-    {
-        AllowAutoRedirect = false,
-        ConnectTimeout = TimeSpan.FromSeconds(15),
-        PooledConnectionLifetime = TimeSpan.FromMinutes(5),
-    })
-    {
-        Timeout = TimeSpan.FromSeconds(60),
-    };
 
     private readonly ConcurrentDictionary<string, StreamTicket> _byId = new();
     private readonly ConcurrentDictionary<string, string> _idByUrl = new();
@@ -99,52 +89,6 @@ public sealed class TicketStore
 
         ticket.LastUsed = DateTime.UtcNow;
         return ticket;
-    }
-
-    /// <summary>
-    /// Follows the link's redirects once and remembers where it ends (debrid CDN links stay valid for
-    /// hours), so every range request and ffmpeg restart doesn't go back through AIOStreams.
-    /// </summary>
-    public static async Task<string> ResolveAsync(StreamTicket ticket, bool force, CancellationToken ct)
-    {
-        if (!force && ticket.ResolvedUrl != null && DateTime.UtcNow - ticket.ResolvedAt < TimeSpan.FromMinutes(45))
-        {
-            return ticket.ResolvedUrl;
-        }
-
-        string url = ticket.Url;
-        for (int hop = 0; hop < 8; hop++)
-        {
-            using var request = new HttpRequestMessage(HttpMethod.Get, url);
-            request.Headers.Range = new System.Net.Http.Headers.RangeHeaderValue(0, 0);
-            AddHeaders(request, ticket.Headers);
-            using var response = await NoRedirect.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
-            int status = (int)response.StatusCode;
-            if (status is >= 300 and < 400 && response.Headers.Location != null)
-            {
-                Uri next = response.Headers.Location.IsAbsoluteUri
-                    ? response.Headers.Location
-                    : new Uri(new Uri(url), response.Headers.Location);
-                if (next.Scheme != Uri.UriSchemeHttp && next.Scheme != Uri.UriSchemeHttps)
-                {
-                    break;
-                }
-
-                url = next.AbsoluteUri;
-                continue;
-            }
-
-            if (status >= 400)
-            {
-                throw new HttpRequestException($"The stream link answered {status}.", null, response.StatusCode);
-            }
-
-            break;
-        }
-
-        ticket.ResolvedUrl = url;
-        ticket.ResolvedAt = DateTime.UtcNow;
-        return url;
     }
 
     public static void AddHeaders(HttpRequestMessage request, IDictionary<string, string> headers)

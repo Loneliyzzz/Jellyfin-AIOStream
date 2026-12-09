@@ -1637,6 +1637,7 @@ a.sectionTitle:hover { color: var(--accent); }
     P.loadStarted = Date.now();
     P.gotData = false;
     P.logged = false;
+    P.gotMeta = false;
     video.src = url; // setting src starts loading; an extra load() would abort it and start ffmpeg twice
     var pr = video.play();
     if (pr && pr.catch) pr.catch(function (e) { if (e && e.name === 'NotAllowedError') showBigPlay(true); });
@@ -1657,10 +1658,17 @@ a.sectionTitle:hover { color: var(--accent); }
   function armWatchdog() {
     clearTimeout(watchdog);
     var my = P.seq, started = P.loadStarted;
-    watchdog = setTimeout(function () {
+    // Direct play gets 20 s to receive the file's header (repackaging is the fallback), 45 s to start.
+    var direct = P.mode === 'direct';
+    watchdog = setTimeout(function check() {
       if (!P || P.seq !== my || P.loadStarted !== started || P.gotData) return;
+      var waited = Date.now() - started;
+      if (direct && P.gotMeta && waited < 45000) { watchdog = setTimeout(check, 45000 - waited); return; }
+      var b = video.buffered, ranges = [];
+      for (var i = 0; i < b.length; i++) ranges.push(b.start(i).toFixed(1) + '-' + b.end(i).toFixed(1));
+      log('no playback after ' + (waited / 1000).toFixed(0) + ' s: readyState ' + video.readyState + ', networkState ' + video.networkState + ', buffered ' + (ranges.join(' ') || 'nothing'));
       onMediaError('The source didn\'t start in time.');
-    }, P.mode === 'direct' ? 45000 : 75000);
+    }, direct ? 20000 : 75000);
   }
 
   /** Falls back step by step: direct -> repackage -> convert -> give up. */
@@ -1689,6 +1697,7 @@ a.sectionTitle:hover { color: var(--accent); }
   });
   video.addEventListener('loadedmetadata', function () {
     if (!P) return;
+    if (!P.gotMeta) { P.gotMeta = true; log('file info reached the browser after ' + ((Date.now() - P.loadStarted) / 1000).toFixed(1) + ' s'); }
     if (P.pendingSeek && P.mode === 'direct') { try { video.currentTime = P.pendingSeek; } catch (e) { /* ignore */ } }
     // Audio-only playback means the browser couldn't decode the picture.
     if (P.probe && P.probe.video && video.videoWidth === 0 && P.mode === 'direct') {
