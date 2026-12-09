@@ -43,6 +43,10 @@ Requires Jellyfin 12.x.
 
          (function(){var b=location.pathname.split('/web/')[0];var s=document.createElement('script');s.src=b+'/AioStream/Button.js';document.head.appendChild(s);})();
 
+Where the button goes: into a row of home-screen pill buttons with the id `customHomeActionButtons`
+if one exists (it takes their look and slide-in), otherwise into the header next to search, otherwise
+into its own pill row above the first home section.
+
 The page itself is at `https://<your-jellyfin>/AioStream/Web` if you'd rather link it elsewhere.
 
 ## Settings
@@ -67,9 +71,20 @@ The page itself is at `https://<your-jellyfin>/AioStream/Web` if you'd rather li
   appear in Jellyfin's own Continue Watching.
 - Only the web client (and apps that wrap it) shows the button. Native TV and mobile apps don't.
 - Torrent-only results (no debrid link) can't be played. Configure a debrid service in AIOStreams.
-- With proxying on, every stream uses your server's upload bandwidth.
+- With proxying on, every stream uses your server's upload bandwidth. Behind Cloudflare's proxy, video
+  traffic also passes through Cloudflare, whose plan terms limit serving large amounts of video.
 - Anyone signed in to Jellyfin can use it unless **Admins only** is on. Playback links are
   random, unguessable and expire after 12 hours idle.
+
+## Troubleshooting playback
+Open the browser console on the Stream page and filter for `[AIO Stream]`. Each step is logged: number of
+sources, the file probe (codecs, how long it took), the play method and its URL (ticket shortened), when
+playback starts, stalls, and errors. A remote file usually takes 10 to 20 seconds to start: reading its
+details, finding the start point and starting ffmpeg each wait on the debrid server.
+
+The page deliberately has no closing `</head>`/`</body>` tags. Other plugins (Media Bar, Jellyfin Enhanced,
+Custom Tabs, Home Screen Sections…) insert their scripts before those tags in any HTML page Jellyfin
+serves, and those scripts interfere with this page.
 
 ## Releasing a new version
 GitHub → Actions → Release → Run workflow, enter a version like `1.0.0.0`.

@@ -380,7 +380,10 @@ a.sectionTitle:hover { color: var(--accent); }
 .trailerFrame iframe { width: 100%; height: 100%; border: 0; }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation-duration: .01ms !important; } }
 </style>
-</head>
+<!-- No closing head/body/html tags on purpose: other plugins (File Transformation users, Media Bar, Jellyfin
+     Enhanced, Custom Tabs…) splice their scripts in before those tags in any HTML Jellyfin serves. Those
+     scripts expect Jellyfin's own page and break this one (they hooked the player). Both tags are optional
+     in HTML, and the plaintext element at the end turns anything appended after it into inert text. -->
 <body>
 <header class="skinHeader" id="header">
   <div class="headerTop">
@@ -1446,6 +1449,13 @@ a.sectionTitle:hover { color: var(--accent); }
   var video = document.getElementById('video');
   var $ = function (id) { return document.getElementById(id); };
 
+  /** Playback steps in the browser console, for troubleshooting ("[AIO Stream] …"). Tickets are cut short. */
+  function log() {
+    var args = ['[AIO Stream]'].concat([].slice.call(arguments).map(function (a) {
+      return typeof a === 'string' ? a.replace(/(Play|Remux|Probe|Keyframe|EmbeddedSub|Sub)\/([\w-]{6})[\w-]+/g, '$1/$2…') : a;
+    }));
+    try { console.info.apply(console, args); } catch (e) { /* ignore */ }
+  }
   function setStatus(text, spinning) {
     $('pstatus').textContent = text || '';
     $('spin').classList.toggle('hide', !spinning);
@@ -1499,6 +1509,7 @@ a.sectionTitle:hover { color: var(--accent); }
       if (!P || P.seq !== my) return;
       if (!r.streams.length) return fail(r.error || 'No playable sources were found for this title.', { noSources: true });
       P.streams = r.streams;
+      log(r.streams.length + ' sources for', info.type, info.streamId);
       P.addonSubs = (r.subtitles || []).slice();
       subsPromise.then(function (list) {
         if (!P || P.seq !== my) return;
@@ -1535,12 +1546,22 @@ a.sectionTitle:hover { color: var(--accent); }
       P.probe = null;
       return setSource(s.url, 'direct', 0, at);
     }
+    log('source ' + i + ':', s.filename || s.name);
+    var probeStarted = Date.now();
+    // Resuming: look up the start keyframe while the file is probed (each costs seconds on remote files).
+    P.kf = CONFIG.probe && CONFIG.remux && at >= 1 ? { ticket: s.ticket, at: at, promise: keyframeAt(s.ticket, at) } : null;
+    if (CONFIG.probe && !s.__probe) setTimeout(function () { if (P && P.seq === my && P.stream === s && !('__probe' in s)) setStatus('Reading file info…', true); }, 2500);
     var probeP = CONFIG.probe
-      ? (s.__probe ? Promise.resolve(s.__probe) : fetch(BASE + '/AioStream/Probe/' + encodeURIComponent(s.ticket), { cache: 'no-store' })
-        .then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; }))
+      ? (s.__probe ? Promise.resolve(s.__probe) : fetchWithin(BASE + '/AioStream/Probe/' + encodeURIComponent(s.ticket), 50000)
+        .then(function (r) { if (!r.ok) log('probe failed: HTTP ' + r.status); return r.ok ? r.json() : null; })
+        .catch(function (e) { log('probe failed:', e && e.name === 'AbortError' ? 'timed out' : (e && e.message)); return null; }))
       : Promise.resolve(null);
     probeP.then(function (probe) {
       if (!P || P.seq !== my || P.stream !== s) return;
+      if (probe && probe.container) {
+        log('probe (' + ((Date.now() - probeStarted) / 1000).toFixed(1) + ' s):', probe.container, probe.video && (probe.video.codec + ' ' + probe.video.profile + ' ' + probe.video.bitDepth + '-bit ' + probe.video.height + 'p'),
+          (probe.audio || []).length + ' audio,', (probe.subs || []).length + ' subtitles');
+      }
       s.__probe = probe;
       P.probe = probe && probe.container ? probe : null;
       if (P.audioIndex == null) P.audioIndex = chooseAudio(P.probe);
@@ -1559,23 +1580,37 @@ a.sectionTitle:hover { color: var(--accent); }
     var vt = plan.mode === 'transcode' ? 1 : 0;
     var my = P.seq;
     var start = Math.max(0, at || 0);
-    var kf = vt || start < 1 ? Promise.resolve(start)
-      : fetch(BASE + '/AioStream/Keyframe/' + ticket + '?t=' + start.toFixed(3), { cache: 'no-store' })
-        .then(function (r) { return r.ok ? r.json() : { t: start }; }).then(function (j) { return typeof j.t === 'number' ? j.t : start; }, function () { return start; });
-    setStatus(vt ? 'Converting for your browser…' : 'Preparing…', true);
+    var early = P.kf && P.kf.ticket === P.stream.ticket && Math.abs(P.kf.at - start) < 0.01 ? P.kf.promise : null;
+    P.kf = null;
+    var kf = vt || start < 1 ? Promise.resolve(start) : early || keyframeAt(P.stream.ticket, start);
+    setStatus(vt ? 'Converting for your browser…' : 'Starting stream…', true);
     kf.then(function (k) {
       if (!P || P.seq !== my) return;
       setSource(BASE + '/AioStream/Remux/' + ticket + '?' + qs({ t: k.toFixed(3), a: P.audioIndex || 0, vt: vt }), vt ? 'transcode' : 'remux', k, 0);
     });
   }
+  /** The keyframe at or before a time, where a repackaged stream can start exactly. */
+  function keyframeAt(ticket, at) {
+    return fetchWithin(BASE + '/AioStream/Keyframe/' + encodeURIComponent(ticket) + '?t=' + at.toFixed(3), 40000)
+      .then(function (r) { return r.ok ? r.json() : { t: at }; })
+      .then(function (j) { return typeof j.t === 'number' ? j.t : at; }, function () { return at; });
+  }
+  function fetchWithin(url, ms) {
+    var ctl = window.AbortController ? new AbortController() : null;
+    var timer = ctl && setTimeout(function () { ctl.abort(); }, ms);
+    return fetch(url, { cache: 'no-store', signal: ctl ? ctl.signal : undefined })
+      .then(function (r) { clearTimeout(timer); return r; }, function (e) { clearTimeout(timer); throw e; });
+  }
   function setSource(url, mode, offset, seekTo) {
+    log('play as ' + mode + (seekTo > 0 ? ' from ' + seekTo.toFixed(1) + ' s' : offset ? ' from ' + offset.toFixed(1) + ' s' : '') + ':', url.replace(BASE, ''));
+    P.stallRetries = P.stallRetries || 0;
     P.mode = mode;
     P.offset = offset || 0;
     P.pendingSeek = mode === 'direct' && seekTo > 0 ? seekTo : null;
     P.loadStarted = Date.now();
     P.gotData = false;
-    video.src = url;
-    video.load();
+    P.logged = false;
+    video.src = url; // setting src starts loading; an extra load() would abort it and start ffmpeg twice
     var pr = video.play();
     if (pr && pr.catch) pr.catch(function (e) { if (e && e.name === 'NotAllowedError') showBigPlay(true); });
     if (P.subSel && P.subSel.kind === 'embedded') ensureExtraction(absTimeAfter(seekTo));
@@ -1583,6 +1618,7 @@ a.sectionTitle:hover { color: var(--accent); }
   }
   function absTimeAfter(seekTo) { return seekTo > 0 ? seekTo : P.offset; }
   function stopMedia() {
+    clearStall();
     stopExtraction();
     clearTimeout(watchdog);
     video.removeAttribute('src');
@@ -1602,6 +1638,7 @@ a.sectionTitle:hover { color: var(--accent); }
   /** Falls back step by step: direct -> repackage -> convert -> give up. */
   function onMediaError(reason) {
     if (!P || !P.stream) return;
+    log('media problem (' + (P.plan ? P.plan.mode : P.mode) + '):', reason, video.error ? 'code ' + video.error.code + ' ' + (video.error.message || '') : '');
     var at = P.pendingSeek || absTime() || P.startAt || 0;
     var plan = P.plan || { mode: 'direct' };
     P.tries[plan.mode] = true;
@@ -1612,6 +1649,12 @@ a.sectionTitle:hover { color: var(--accent); }
   video.addEventListener('error', function () {
     if (!P || !video.getAttribute('src')) return;
     var code = video.error ? video.error.code : 0;
+    // The sound device failed (headphones unplugged, output switched): the file is fine, so reload it where it was.
+    if (/AUDIO_RENDERER/.test((video.error && video.error.message) || '') && P.gotData && (P.audioResets = (P.audioResets || 0) + 1) <= 3) {
+      var at = absTime();
+      log('audio output failed at ' + at.toFixed(1) + ' s; reloading');
+      return P.mode === 'direct' ? setSource(video.getAttribute('src'), 'direct', 0, at) : begin(at, P.plan);
+    }
     onMediaError(code === 4 ? 'Your browser can\'t play this file.' : code === 2 ? 'The connection to the source dropped.' : 'Playback failed.');
   });
   video.addEventListener('loadedmetadata', function () {
@@ -1624,6 +1667,8 @@ a.sectionTitle:hover { color: var(--accent); }
   });
   video.addEventListener('playing', function () {
     if (!P) return;
+    clearStall();
+    if (!P.logged) { P.logged = true; log('playing (' + P.mode + ') after ' + ((Date.now() - P.loadStarted) / 1000).toFixed(1) + ' s'); }
     P.gotData = true;
     P.pendingSeek = null;
     setStatus('', false);
@@ -1631,7 +1676,24 @@ a.sectionTitle:hover { color: var(--accent); }
     updatePlayButton();
     scheduleHide();
   });
-  video.addEventListener('waiting', function () { if (P) setStatus('', true); });
+  // Stuck buffering (the source or the server stopped sending): restart at the same spot, then fall back.
+  var stallTimer;
+  function clearStall() { clearTimeout(stallTimer); stallTimer = null; }
+  video.addEventListener('waiting', function () {
+    if (!P) return;
+    setStatus(P.gotData ? '' : $('pstatus').textContent, true);
+    if (!P.gotData || stallTimer) return;
+    var my = P.seq, started = P.loadStarted, at = absTime();
+    stallTimer = setTimeout(function () {
+      stallTimer = null;
+      if (!P || P.seq !== my || P.loadStarted !== started || !video.paused && video.readyState >= 3) return;
+      log('stalled for 25 s at ' + at.toFixed(1) + ' s (' + P.mode + ')');
+      if (P.mode === 'direct') return onMediaError('The source stopped sending data.');
+      if ((P.stallRetries = (P.stallRetries || 0) + 1) <= 2) { setStatus('Reconnecting…', true); return begin(absTime() || at); }
+      onMediaError('The source stopped sending data.');
+    }, 25000);
+  });
+  video.addEventListener('timeupdate', function () { if (stallTimer && video.readyState >= 3) clearStall(); });
   video.addEventListener('canplay', function () { if (P) { P.gotData = true; if (!video.paused) setStatus('', false); } });
   video.addEventListener('pause', function () { updatePlayButton(); showOsd(); saveProgress(); });
   video.addEventListener('play', updatePlayButton);
@@ -2148,6 +2210,8 @@ a.sectionTitle:hover { color: var(--accent); }
         P.cues = parseVtt(text, []);
       }, function () { toast('Couldn\'t load those subtitles.'); });
     } else if (sel.kind === 'embedded') {
+      // Before anything is loaded the start time isn't known yet; setSource starts the extraction.
+      if (P.mode == null && !video.getAttribute('src')) return;
       ensureExtraction(P.pendingSeek != null ? P.pendingSeek : absTime(), true);
     }
   }
@@ -2282,5 +2346,4 @@ a.sectionTitle:hover { color: var(--accent); }
   start();
 })();
 </script>
-</body>
-</html>
+<plaintext hidden>

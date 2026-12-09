@@ -1,5 +1,11 @@
-/* AIO Stream: the "Stream (ALPHA)" button in Jellyfin's header. Served at /AioStream/Button.js,
-   loaded by File Transformation (index.html patch) or a JavaScript Injector snippet. */
+/* AIO Stream: the "Stream (ALPHA)" button. Served at /AioStream/Button.js, loaded by File Transformation
+   (index.html patch) or a JavaScript Injector snippet.
+   Where it goes, first match wins:
+   1. a row of home-screen pill buttons (#customHomeActionButtons, e.g. "Discover Anime" / "Calendar"),
+      joining it with the same look and slide-in;
+   2. the header, next to search;
+   3. its own pill row above the first home section;
+   4. a floating button in the corner. */
 (function () {
   'use strict';
   if (window.__aioStreamButton) return;
@@ -12,16 +18,27 @@
 
   var css = document.createElement('style');
   css.textContent =
-    '.aioStreamButton{display:inline-flex;align-items:center;gap:.4em;height:2.3em;padding:0 .95em 0 .7em;margin:0 .35em;border-radius:1.15em;' +
+    // In another script's pill row: that row's own .homeActionBtn styles apply; only the label needs ours.
+    '.aioStreamButton small{font-size:.78em;opacity:.8;font-weight:600;letter-spacing:.03em;}' +
+    '.aioStreamButton svg{width:1.15em;height:1.15em;fill:currentColor;flex:none;}' +
+    // Our own pill row, styled like those pills.
+    '#aioStreamActionRow{order:-1;width:100%;display:flex;gap:.6em;flex-wrap:wrap;padding:0 3.3% .4em;box-sizing:border-box;overflow:hidden;}' +
+    '.aioStreamButton.aioPill{display:inline-flex;align-items:center;gap:.5em;padding:.55em 1.4em;border:0;border-radius:999px;cursor:pointer;' +
+    'font-family:inherit;font-size:1em;font-weight:600;color:#fff;background:rgba(255,255,255,.14);backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px);' +
+    'box-shadow:0 2px 10px rgba(0,0,0,.35);transform:translateX(80px);opacity:0;' +
+    'transition:transform 500ms cubic-bezier(.22,.8,.3,1),opacity 500ms ease,background-color .15s ease;}' +
+    '.aioStreamButton.aioPill.in{transform:none;opacity:1;}' +
+    '.aioStreamButton.aioPill:hover,.aioStreamButton.aioPill:focus-visible{background:rgba(255,255,255,.26);outline:none;}' +
+    '@media (prefers-reduced-motion:reduce){.aioStreamButton.aioPill,.homeActionBtn.aioStreamButton{transition:none;transform:none;opacity:1;}}' +
+    '.aioStreamButton.aioHeader{display:inline-flex;align-items:center;gap:.4em;height:2.3em;padding:0 .95em 0 .7em;margin:0 .35em;border-radius:1.15em;' +
     'background:rgba(0,164,220,.16);border:1px solid rgba(0,164,220,.55);color:#fff;font:inherit;font-size:.92em;cursor:pointer;white-space:nowrap;' +
     'transition:background .15s,border-color .15s,transform .15s;}' +
-    '.aioStreamButton:hover,.aioStreamButton:focus-visible{background:#00a4dc;border-color:#00a4dc;outline:none;}' +
-    '.aioStreamButton:active{transform:scale(.96);}' +
-    '.aioStreamButton svg{width:1.35em;height:1.35em;fill:currentColor;flex:none;}' +
-    '.aioStreamButton small{font-size:.78em;opacity:.8;font-weight:600;letter-spacing:.03em;}' +
-    '.aioStreamButton.floating{position:fixed;right:1.2em;bottom:1.2em;z-index:1000;height:2.8em;box-shadow:0 .3em 1em rgba(0,0,0,.5);background:#00a4dc;}' +
-    '@media (max-width:600px){.aioStreamButton{padding:0 .7em 0 .55em;margin:0 .15em;font-size:.82em;}}' +
-    '@media (max-width:380px){.aioStreamButton small{display:none;}}';
+    '.aioStreamButton.aioHeader:hover,.aioStreamButton.aioHeader:focus-visible{background:#00a4dc;border-color:#00a4dc;outline:none;}' +
+    '.aioStreamButton.aioHeader:active{transform:scale(.96);}' +
+    '.aioStreamButton.aioHeader svg{width:1.35em;height:1.35em;}' +
+    '.aioStreamButton.aioHeader.floating{position:fixed;right:1.2em;bottom:1.2em;z-index:1000;height:2.8em;box-shadow:0 .3em 1em rgba(0,0,0,.5);background:#00a4dc;}' +
+    '@media (max-width:600px){.aioStreamButton.aioHeader{padding:0 .7em 0 .55em;margin:0 .15em;font-size:.82em;}}' +
+    '@media (max-width:380px){.aioStreamButton.aioHeader small{display:none;}}';
   document.head.appendChild(css);
 
   function apiClient() { return window.ApiClient || null; }
@@ -72,14 +89,33 @@
     location.href = BASE + '/AioStream/Web';
   }
 
-  function makeButton(floating) {
+  /** kind: 'row' (someone else's pill row), 'pill' (our own row), 'header' or 'floating'. */
+  function makeButton(kind) {
     var b = document.createElement('button');
     b.type = 'button';
-    b.className = 'aioStreamButton' + (floating ? ' floating' : '');
+    b.className = 'aioStreamButton ' + (kind === 'row' ? 'homeActionBtn' : kind === 'pill' ? 'aioPill' : kind === 'floating' ? 'aioHeader floating' : 'aioHeader');
+    b.setAttribute('data-kind', kind);
     b.title = 'Stream (ALPHA)';
     b.setAttribute('aria-label', 'Stream (ALPHA)');
     b.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="' + ICON + '"/></svg><span>Stream</span><small>(ALPHA)</small>';
     b.addEventListener('click', function (e) { e.preventDefault(); e.stopPropagation(); open(); });
+    if (kind === 'row' || kind === 'pill') {
+      // Slide in after the row's own buttons, as they do.
+      setTimeout(function () { requestAnimationFrame(function () { b.classList.add('in'); }); }, 250 + 90 * (b.parentNode ? b.parentNode.children.length : 2));
+    }
+    return b;
+  }
+  function visible(el) { return !!el && el.offsetParent !== null; }
+  function place(container, kind, before) {
+    var mine = container.querySelector(':scope > .aioStreamButton');
+    if (mine && mine.getAttribute('data-kind') === kind) {
+      // Keep it last in someone else's row, even if they add buttons later.
+      if (kind === 'row' && mine.nextElementSibling) container.appendChild(mine);
+      return mine;
+    }
+    document.querySelectorAll('.aioStreamButton').forEach(function (n) { n.remove(); });
+    var b = makeButton(kind);
+    container.insertBefore(b, before || null);
     return b;
   }
 
@@ -90,20 +126,39 @@
     var existing = document.querySelectorAll('.aioStreamButton');
     if (!show) {
       existing.forEach(function (n) { n.remove(); });
+      var r = document.getElementById('aioStreamActionRow');
+      if (r) r.remove();
+      return;
+    }
+    var row = document.getElementById('customHomeActionButtons');
+    var ownRow = document.getElementById('aioStreamActionRow');
+    if (row && isHome() && row.parentNode) {
+      place(row, 'row');
+      if (ownRow) ownRow.remove();
       return;
     }
     var headerRight = null;
     document.querySelectorAll('.skinHeader .headerRight').forEach(function (h) {
-      if (!headerRight && h.offsetParent !== null) headerRight = h;
+      if (!headerRight && visible(h)) headerRight = h;
     });
     if (headerRight) {
-      if (headerRight.querySelector('.aioStreamButton')) return;
-      existing.forEach(function (n) { n.remove(); });
-      var before = headerRight.querySelector('.headerSearchButton') || headerRight.firstChild;
-      headerRight.insertBefore(makeButton(false), before);
-    } else if (!existing.length) {
-      document.body.appendChild(makeButton(true));
+      place(headerRight, 'header', headerRight.querySelector('.headerSearchButton') || headerRight.firstChild);
+      if (ownRow) ownRow.remove();
+      return;
     }
+    var sections = isHome() && (document.querySelector('.homeSectionsContainer') || document.querySelector('.sections'));
+    if (visible(sections) && sections.children.length) {
+      if (!ownRow || ownRow.parentNode !== sections) {
+        if (ownRow) ownRow.remove();
+        ownRow = document.createElement('div');
+        ownRow.id = 'aioStreamActionRow';
+        sections.insertBefore(ownRow, sections.firstChild);
+      }
+      place(ownRow, 'pill');
+      return;
+    }
+    if (ownRow) ownRow.remove();
+    if (!document.querySelector('.aioStreamButton.floating')) place(document.body, 'floating');
   }
   function later() {
     if (pending) return;
