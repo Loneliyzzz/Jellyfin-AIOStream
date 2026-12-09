@@ -650,7 +650,7 @@ public sealed class MediaTools
 
                 wrote = true;
                 sent += read;
-                if (!rateLogged && clock.Elapsed.TotalSeconds >= 10)
+                if (!rateLogged && !cues && clock.Elapsed.TotalSeconds >= 10)
                 {
                     // How fast the browser takes it: well under the file's bitrate points at the network.
                     rateLogged = true;

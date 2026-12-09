@@ -105,10 +105,10 @@ public class StreamController : ControllerBase
         {
             ["configured"] = AioClient.BaseUrl(c.ManifestUrl) != null,
             ["proxy"] = c.ProxyStreams,
-            ["remux"] = c.ProxyStreams && c.AllowRemux && _media.HasFfmpeg,
-            ["transcode"] = c.ProxyStreams && c.AllowRemux && c.AllowVideoTranscode && _media.HasFfmpeg,
-            ["probe"] = c.ProxyStreams && _media.HasFfprobe,
-            ["embeddedSubs"] = c.ProxyStreams && _media.HasFfmpeg,
+            ["remux"] = c.AllowRemux && _media.HasFfmpeg,
+            ["transcode"] = c.AllowRemux && c.AllowVideoTranscode && _media.HasFfmpeg,
+            ["probe"] = _media.HasFfprobe,
+            ["embeddedSubs"] = _media.HasFfmpeg,
             ["homeRows"] = Math.Clamp(c.HomeRows, 1, 50),
             ["isAdmin"] = User.IsInRole("Administrator"),
             ["remote"] = !_server.IsLocal(HttpContext),
@@ -389,7 +389,7 @@ public class StreamController : ControllerBase
     {
         PluginConfiguration c = Plugin.Settings;
         StreamTicket? st = _tickets.Get(ticket);
-        if (st == null || st.IsSubtitle || !c.ProxyStreams || !c.AllowRemux || !_media.HasFfmpeg)
+        if (st == null || st.IsSubtitle || !c.AllowRemux || !_media.HasFfmpeg)
         {
             Response.StatusCode = StatusCodes.Status404NotFound;
             return;
@@ -429,7 +429,7 @@ public class StreamController : ControllerBase
     public async Task EmbeddedSubtitle([FromRoute] string ticket, [FromQuery] int s, [FromQuery] double t, [FromQuery] string? p, [FromQuery] double? r, CancellationToken ct)
     {
         StreamTicket? st = _tickets.Get(ticket);
-        if (st == null || st.IsSubtitle || !Plugin.Settings.ProxyStreams || !_media.HasFfmpeg)
+        if (st == null || st.IsSubtitle || !_media.HasFfmpeg)
         {
             Response.StatusCode = StatusCodes.Status404NotFound;
             return;

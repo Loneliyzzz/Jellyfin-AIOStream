@@ -57,7 +57,7 @@ The page itself is at `https://<your-jellyfin>/AioStream/Watch` if you'd rather 
 | Add the button | on | Inject the button through File Transformation. |
 | Show on every page | off | Show the button in the header everywhere, not only on Home. |
 | Admins only | off | Hide the button and refuse the page's API for non-admins. |
-| Proxy streams through Jellyfin | on | Play through the server (hides debrid links, needed for remux/transcode, subtitles and headers). Off = browsers fetch the debrid link directly; less server bandwidth, but remux/transcode and embedded subtitles are unavailable. |
+| Play through the server | on | Files browsers can play pass through Jellyfin (hides debrid links; the debrid service sees one IP; uses your upload). Off: browsers load them straight from the debrid service, which starts much faster when the server's own connection to it is slow; viewers see the links and the debrid service sees their IPs. Either way the server reads files for subtitles and audio tracks, and repackages/converts what browsers can't play (that part always goes through the server). |
 | Allow remux | on | Allow the audio-convert/repackage step. |
 | Allow video transcoding | on | Allow re-encoding video. |
 | Use hardware encoding | on | Encode on the GPU with the type set in Dashboard → Playback → Transcoding (NVENC, QSV, VAAPI, AMF or VideoToolbox, including its VA-API/QSV device). If Jellyfin's hardware acceleration is off, or the encoder fails, the CPU (libx264) is used; after a failure the GPU isn't tried again for 30 minutes. |

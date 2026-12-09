@@ -1422,7 +1422,8 @@ a.sectionTitle:hover { color: var(--accent); }
   /** How to play: direct (as is), remux (repackage, video copied) or transcode (video converted). */
   /** The bitrate limit for this viewer in bits per second (0 = none): the server's, or the user's own when lower. */
   function bitrateLimit() {
-    var limit = (CONFIG && CONFIG.maxBitrate) || 0;
+    // The server's limits are about its upload, which files loaded straight from the debrid service don't use.
+    var limit = (CONFIG && CONFIG.proxy && CONFIG.maxBitrate) || 0;
     var own = CONFIG && CONFIG.remote && USER && USER.Policy ? USER.Policy.RemoteClientBitrateLimit || 0 : 0;
     return own > 0 && (!limit || own < limit) ? own : limit;
   }
@@ -1565,21 +1566,25 @@ a.sectionTitle:hover { color: var(--accent); }
     if (!keepTracks) { P.audioIndex = null; P.subSel = null; P.cues = []; renderSubs(true); stopExtraction(); }
     removeOverlays();
     setStatus('Opening ' + (s.resolution && s.resolution !== 'Unknown' ? s.resolution + ' ' : '') + 'source…', true);
-    if (!CONFIG.proxy) {
-      if (!s.url) return fail('This source can\'t be played directly.');
-      P.probe = null;
-      return setSource(s.url, 'direct', 0, at);
-    }
+    if (!CONFIG.proxy && !s.url && !CONFIG.remux) return fail('This source can\'t be played directly.');
+    // Not playing through the server: the browser starts loading the file from the debrid service right away
+    // while the server reads its details; most files just keep playing, others switch once the details are in.
+    var early = !CONFIG.proxy && !!s.url && !s.__probe;
     log('source ' + i + ':', s.filename || s.name);
     var probeStarted = Date.now();
     // Resuming: look up the start keyframe while the file is probed (each costs seconds on remote files).
     P.kf = CONFIG.probe && CONFIG.remux && at >= 1 ? { ticket: s.ticket, at: at, promise: keyframeAt(s.ticket, at) } : null;
-    if (CONFIG.probe && !s.__probe) setTimeout(function () { if (P && P.seq === my && P.stream === s && !('__probe' in s)) setStatus('Reading file info…', true); }, 2500);
+    if (CONFIG.probe && !s.__probe && !early) setTimeout(function () { if (P && P.seq === my && P.stream === s && !('__probe' in s)) setStatus('Reading file info…', true); }, 2500);
     var probeP = CONFIG.probe
       ? (s.__probe ? Promise.resolve(s.__probe) : fetchWithin(BASE + '/AioStream/Probe/' + encodeURIComponent(s.ticket), 50000)
         .then(function (r) { if (!r.ok) log('probe failed: HTTP ' + r.status); return r.ok ? r.json() : null; })
         .catch(function (e) { log('probe failed:', e && e.name === 'AbortError' ? 'timed out' : (e && e.message)); return null; }))
       : Promise.resolve(null);
+    if (early) {
+      setStatus('Starting stream…', true);
+      P.plan = { mode: 'direct', early: true };
+      setSource(s.url, 'direct', 0, at);
+    }
     probeP.then(function (probe) {
       if (!P || P.seq !== my || P.stream !== s) return;
       if (probe && probe.container) {
@@ -1590,6 +1595,13 @@ a.sectionTitle:hover { color: var(--accent); }
       P.probe = probe && probe.container ? probe : null;
       if (P.audioIndex == null) P.audioIndex = chooseAudio(P.probe);
       if (!keepTracks) autoSubtitles();
+      if (early) {
+        if (P.mode !== 'direct' || P.tries.direct) return; // already fell back on its own
+        var plan = planFor(P.probe, s.filename, P.audioIndex);
+        if (plan.mode === 'direct') { P.plan = plan; return; }
+        log('switching to ' + plan.mode + ' now that the file info is in');
+        return begin(P.gotData ? absTime() : at, plan);
+      }
       begin(at);
     });
   }
@@ -1598,11 +1610,12 @@ a.sectionTitle:hover { color: var(--accent); }
     var plan = forced || planFor(P.probe, P.stream.filename, P.audioIndex);
     if (plan.mode !== 'direct' && !CONFIG.remux) plan = { mode: 'direct', unsupported: true };
     if (plan.mode === 'transcode' && !CONFIG.transcode) plan = { mode: 'remux', risky: true };
+    if (plan.mode === 'direct' && !CONFIG.proxy && !P.stream.url) plan = { mode: 'remux' };
     P.plan = plan;
     var ticket = encodeURIComponent(P.stream.ticket);
     if (plan.mode === 'direct') {
       setStatus('Starting stream…', true);
-      return setSource(BASE + '/AioStream/Play/' + ticket, 'direct', 0, at);
+      return setSource(CONFIG.proxy ? BASE + '/AioStream/Play/' + ticket : P.stream.url, 'direct', 0, at);
     }
     var vt = plan.mode === 'transcode' ? 1 : 0;
     var my = P.seq;

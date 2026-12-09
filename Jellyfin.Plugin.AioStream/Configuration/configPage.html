@@ -70,7 +70,7 @@ s.src=b+'/AioStream/Button.js';document.head.appendChild(s);})();</pre>
                         <input id="asProxy" type="checkbox" is="emby-checkbox" />
                         <span>Play through the server</span>
                     </label>
-                    <div class="fieldDescription checkboxFieldDescription">Recommended. Streams pass through Jellyfin, so your debrid service sees one IP and browsers never get the debrid links. Uses your server's upload bandwidth. Off: browsers play links directly, which only works for browser-friendly files and turns off everything below.</div>
+                    <div class="fieldDescription checkboxFieldDescription">On: files browsers can play pass through Jellyfin, so your debrid service sees one IP and browsers never get the debrid links; uses your server's upload bandwidth. Off: browsers load those files straight from the debrid service, which starts much faster when your server's connection to it is slow. Viewers then see the links, and the debrid service sees their IPs too (some services restrict links used from several IPs at once). Either way the server still reads files for subtitles and audio tracks, and repackages or converts what browsers can't play.</div>
                 </div>
                 <div class="checkboxContainer checkboxContainer-withDescription">
                     <label class="emby-checkbox-label">
@@ -143,9 +143,7 @@ s.src=b+'/AioStream/Button.js';document.head.appendChild(s);})();</pre>
                 return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; });
             }
             function syncPlayback() {
-                var proxy = $('#asProxy').checked;
-                $('#asRemux').disabled = !proxy;
-                $('#asTranscode').disabled = !proxy || !$('#asRemux').checked;
+                $('#asTranscode').disabled = !$('#asRemux').checked;
                 $('#asHardware').disabled = $('#asTranscode').disabled || !$('#asTranscode').checked;
             }
 
