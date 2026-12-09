@@ -133,7 +133,7 @@ s.src=b+'/AioStream/Button.js';document.head.appendChild(s);})();</pre>
 
             page.addEventListener('pageshow', function () {
                 Dashboard.showLoadingMsg();
-                $('#asOpen').href = ApiClient.getUrl('AioStream/Web');
+                $('#asOpen').href = ApiClient.getUrl('AioStream/Watch');
                 ApiClient.getPluginConfiguration(pluginId).then(function (c) {
                     $('#asManifest').value = c.ManifestUrl || '';
                     $('#asInject').checked = c.InjectButton !== false;

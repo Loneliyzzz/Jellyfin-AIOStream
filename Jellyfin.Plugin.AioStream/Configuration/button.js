@@ -86,7 +86,7 @@
         client: call('appName', 'Jellyfin Web'), version: call('appVersion', '10.11.0')
       }));
     } catch (e) { /* private mode: the page falls back to Jellyfin's saved sign-in */ }
-    location.href = BASE + '/AioStream/Web';
+    location.href = BASE + '/AioStream/Watch';
   }
 
   /** kind: 'row' (someone else's pill row), 'pill' (our own row), 'header' or 'floating'. */

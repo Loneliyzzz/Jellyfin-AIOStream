@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Globalization;
 using System.Text;
@@ -75,10 +76,29 @@ public sealed class MediaTools
     private readonly IFfmpegPaths _paths;
     private readonly ILogger<MediaTools> _log;
 
+    /// <summary>Text subtitles written by running remuxes, read back by <see cref="TailSubtitleAsync"/>.</summary>
+    private static readonly string SubtitleDir = Path.Combine(Path.GetTempPath(), "jellyfin-aiostream");
+
+    /// <summary>The running remux of each player page; a page plays one thing at a time.</summary>
+    private readonly ConcurrentDictionary<string, PlaybackSession> _sessions = new();
+
+    /// <summary>The running stand-alone subtitle extraction of each player page.</summary>
+    private readonly ConcurrentDictionary<string, CancellationTokenSource> _extractions = new();
+
     public MediaTools(IFfmpegPaths paths, ILogger<MediaTools> log)
     {
         _paths = paths;
         _log = log;
+        try
+        {
+            if (Directory.Exists(SubtitleDir))
+            {
+                Directory.Delete(SubtitleDir, recursive: true);
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+        }
     }
 
     public bool HasFfmpeg => _paths.Ffmpeg != null;
@@ -164,7 +184,12 @@ public sealed class MediaTools
     /// is source time <paramref name="start"/>, which for copied video must be a keyframe
     /// (<see cref="KeyframeAsync"/>): the page adds <paramref name="start"/> back to show the real time.
     /// </summary>
-    public async Task RemuxAsync(StreamTicket ticket, HttpResponse response, double start, int audio, bool transcodeVideo, CancellationToken ct)
+    /// <summary>
+    /// Video copied (or converted) and audio as AAC, as fragmented MP4 from <paramref name="start"/>. With a
+    /// player id, a remux replaces that page's previous one, and the same ffmpeg writes the file's text
+    /// subtitles to temporary files, so the file is downloaded once and only as fast as it's watched.
+    /// </summary>
+    public async Task RemuxAsync(StreamTicket ticket, HttpResponse response, double start, int audio, bool transcodeVideo, string? player, CancellationToken ct)
     {
         string ffmpeg = _paths.Ffmpeg ?? throw new InvalidOperationException("Jellyfin's ffmpeg wasn't found.");
         string url = await TicketStore.ResolveAsync(ticket, false, ct).ConfigureAwait(false);
@@ -223,7 +248,78 @@ public sealed class MediaTools
         response.ContentType = "video/mp4";
         response.Headers.CacheControl = "no-store";
         response.Headers["Accept-Ranges"] = "none";
-        await PipeAsync(ffmpeg, args, response, ct).ConfigureAwait(false);
+        string kind = transcodeVideo ? "transcode" : "remux";
+        if (string.IsNullOrEmpty(player))
+        {
+            await PipeAsync(ffmpeg, args, response, kind, ticket, start, ct).ConfigureAwait(false);
+            return;
+        }
+
+        var session = new PlaybackSession(ticket.Id, start, CancellationTokenSource.CreateLinkedTokenSource(ct));
+        var subtitleArgs = new List<string>();
+        foreach (JsonNode? sub in (probe?["subs"] as JsonArray ?? []).Take(16))
+        {
+            if (sub?["text"]?.GetValue<bool>() == true && sub["index"] is JsonNode idx)
+            {
+                int track = idx.GetValue<int>();
+                string path = Path.Combine(SubtitleDir, $"{session.Id}-{track}.vtt");
+                session.SubtitleFiles[track] = path;
+                subtitleArgs.AddRange(["-map", "0:s:" + track.ToString(CultureInfo.InvariantCulture), "-c:s", "webvtt", "-flush_packets", "1", "-f", "webvtt", path]);
+            }
+        }
+
+        CancelPrevious(_sessions, player, session);
+        try
+        {
+            bool wrote = false;
+            if (subtitleArgs.Count > 0)
+            {
+                Directory.CreateDirectory(SubtitleDir);
+                wrote = await PipeAsync(ffmpeg, [.. args, .. subtitleArgs], response, kind, ticket, start, session.Token).ConfigureAwait(false);
+                if (!wrote && !session.Token.IsCancellationRequested)
+                {
+                    // A subtitle track ffmpeg can't convert fails the whole run: play without them.
+                    _log.LogInformation("AIO Stream: retrying the {Kind} without subtitle tracks", kind);
+                    session.SubtitleFiles.Clear();
+                    response.StatusCode = StatusCodes.Status200OK;
+                }
+            }
+
+            if (!wrote && !session.Token.IsCancellationRequested)
+            {
+                await PipeAsync(ffmpeg, args, response, kind, ticket, start, session.Token).ConfigureAwait(false);
+            }
+        }
+        finally
+        {
+            session.Done = true;
+            _sessions.TryRemove(new KeyValuePair<string, PlaybackSession>(player, session));
+            session.Dispose();
+            _ = DeleteLaterAsync(session.SubtitleFiles.Values.ToList());
+        }
+    }
+
+    /// <summary>Removes a finished remux's subtitle files once pages reading them have caught up.</summary>
+    private static async Task DeleteLaterAsync(List<string> files)
+    {
+        try
+        {
+            await Task.Delay(TimeSpan.FromMinutes(2)).ConfigureAwait(false);
+            foreach (string f in files)
+            {
+                try
+                {
+                    File.Delete(f);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                }
+            }
+        }
+        catch (Exception)
+        {
+            // Never let clean-up surface as an unobserved task exception.
+        }
     }
 
     /// <summary>
@@ -231,18 +327,170 @@ public sealed class MediaTools
     /// sent cue by cue as ffmpeg reaches them. Times stay absolute (-copyts), so the page can merge
     /// the cues of several requests.
     /// </summary>
-    public async Task ExtractSubtitleAsync(StreamTicket ticket, HttpResponse response, int track, double start, CancellationToken ct)
+    /// <summary>
+    /// One text subtitle track as WebVTT from <paramref name="start"/>, for files played directly (a remux
+    /// writes its own, see <see cref="TailSubtitleAsync"/>). Reading subtitles means reading the whole
+    /// file, so the input is held to 1.5x real time after the first minute: unthrottled, ffmpeg would
+    /// download a multi-GB file as fast as the connection allows and starve the video.
+    /// </summary>
+    public async Task ExtractSubtitleAsync(StreamTicket ticket, HttpResponse response, int track, double start, string? player, CancellationToken ct)
     {
         string ffmpeg = _paths.Ffmpeg ?? throw new InvalidOperationException("Jellyfin's ffmpeg wasn't found.");
         string url = await TicketStore.ResolveAsync(ticket, false, ct).ConfigureAwait(false);
 
-        var args = new List<string> { "-hide_banner", "-loglevel", "error", "-nostdin", "-copyts" };
-        AddInput(args, ticket, url, start);
-        args.AddRange(["-map", "0:s:" + Math.Max(0, track).ToString(CultureInfo.InvariantCulture), "-c:s", "webvtt", "-flush_packets", "1", "-f", "webvtt", "pipe:1"]);
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        if (!string.IsNullOrEmpty(player))
+        {
+            CancelPrevious(_extractions, player, cts);
+        }
 
+        try
+        {
+            var args = new List<string> { "-hide_banner", "-loglevel", "error", "-nostdin", "-copyts", "-readrate", "1.5", "-readrate_initial_burst", "60" };
+            AddInput(args, ticket, url, start);
+            args.AddRange(["-map", "0:s:" + Math.Max(0, track).ToString(CultureInfo.InvariantCulture), "-c:s", "webvtt", "-flush_packets", "1", "-f", "webvtt", "pipe:1"]);
+
+            response.ContentType = "text/vtt; charset=utf-8";
+            response.Headers.CacheControl = "no-store";
+            await PipeAsync(ffmpeg, args, response, "subtitle extraction", ticket, start, cts.Token).ConfigureAwait(false);
+        }
+        finally
+        {
+            if (!string.IsNullOrEmpty(player))
+            {
+                _extractions.TryRemove(new KeyValuePair<string, CancellationTokenSource>(player, cts));
+            }
+        }
+    }
+
+    /// <summary>The page's running remux of this ticket, started at <paramref name="start"/>, once it exists.</summary>
+    public async Task<PlaybackSession?> WaitForSessionAsync(string player, string ticketId, double start, CancellationToken ct)
+    {
+        for (int i = 0; i < 40; i++)
+        {
+            if (_sessions.TryGetValue(player, out PlaybackSession? s) && s.TicketId == ticketId && Math.Abs(s.Start - start) < 0.05)
+            {
+                return s;
+            }
+
+            await Task.Delay(250, ct).ConfigureAwait(false);
+        }
+
+        return null;
+    }
+
+    /// <summary>Streams a subtitle track the remux is writing, following the file as it grows.</summary>
+    public async Task TailSubtitleAsync(PlaybackSession session, int track, HttpResponse response, CancellationToken ct)
+    {
         response.ContentType = "text/vtt; charset=utf-8";
         response.Headers.CacheControl = "no-store";
-        await PipeAsync(ffmpeg, args, response, ct).ConfigureAwait(false);
+        response.HttpContext.Features.Get<Microsoft.AspNetCore.Http.Features.IHttpResponseBodyFeature>()?.DisableBuffering();
+        if (!session.SubtitleFiles.TryGetValue(track, out string? path))
+        {
+            await response.WriteAsync("WEBVTT\n\n", ct).ConfigureAwait(false);
+            return;
+        }
+
+        FileStream? file = null;
+        bool wrote = false, finished = false;
+        var pending = new MemoryStream();
+        try
+        {
+            byte[] buffer = new byte[16 * 1024];
+            while (!ct.IsCancellationRequested)
+            {
+                if (file == null)
+                {
+                    if (File.Exists(path))
+                    {
+                        file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                    }
+                    else if (session.Done)
+                    {
+                        break;
+                    }
+                    else
+                    {
+                        await Task.Delay(300, ct).ConfigureAwait(false);
+                        continue;
+                    }
+                }
+
+                int read = await file.ReadAsync(buffer, ct).ConfigureAwait(false);
+                if (read > 0)
+                {
+                    pending.Write(buffer, 0, read);
+                    continue;
+                }
+
+                // Caught up with ffmpeg: send what it wrote. Its WebVTT writer puts the blank line that ends a
+                // cue in front of the next cue, so add it here or the page would hold each cue until the next.
+                if (pending.Length > 0 && pending.GetBuffer()[pending.Length - 1] == (byte)'\n')
+                {
+                    pending.WriteByte((byte)'\n');
+                    await response.Body.WriteAsync(pending.GetBuffer().AsMemory(0, (int)pending.Length), ct).ConfigureAwait(false);
+                    await response.Body.FlushAsync(ct).ConfigureAwait(false);
+                    pending.SetLength(0);
+                    wrote = true;
+                }
+
+                if (finished)
+                {
+                    break;
+                }
+                else if (session.Done)
+                {
+                    finished = true; // one more read for whatever was written last
+                }
+                else
+                {
+                    await Task.Delay(300, ct).ConfigureAwait(false);
+                }
+            }
+
+            if (!wrote && !ct.IsCancellationRequested)
+            {
+                await response.WriteAsync("WEBVTT\n\n", ct).ConfigureAwait(false);
+            }
+        }
+        catch (Exception ex) when (ex is OperationCanceledException or IOException)
+        {
+            // The page seeked, switched track or closed.
+        }
+        finally
+        {
+            await pending.DisposeAsync().ConfigureAwait(false);
+            if (file != null)
+            {
+                await file.DisposeAsync().ConfigureAwait(false);
+            }
+        }
+    }
+
+    private static void CancelPrevious<T>(ConcurrentDictionary<string, T> map, string key, T replacement)
+        where T : class
+    {
+        T? old = null;
+        map.AddOrUpdate(key, replacement, (_, existing) =>
+        {
+            old = existing;
+            return replacement;
+        });
+        try
+        {
+            switch (old)
+            {
+                case CancellationTokenSource c:
+                    c.Cancel();
+                    break;
+                case PlaybackSession p:
+                    p.Cancel();
+                    break;
+            }
+        }
+        catch (ObjectDisposedException)
+        {
+        }
     }
 
     /// <summary>An addon subtitle file (SRT, VTT, ASS…) as WebVTT.</summary>
@@ -322,28 +570,46 @@ public sealed class MediaTools
         args.AddRange(["-i", url]);
     }
 
-    private async Task PipeAsync(string exe, List<string> args, HttpResponse response, CancellationToken ct)
+    private async Task<bool> PipeAsync(string exe, List<string> args, HttpResponse response, string kind, StreamTicket ticket, double start, CancellationToken ct)
     {
         response.HttpContext.Features.Get<Microsoft.AspNetCore.Http.Features.IHttpResponseBodyFeature>()?.DisableBuffering();
+        var clock = Stopwatch.StartNew();
+        string name = ticket.Filename ?? "stream";
+        _log.LogInformation("AIO Stream: {Kind} started for {File} at {Start:0.#} s", kind, name, start);
         using Process process = Start(exe, args, redirectInput: false);
         var stderr = new StringBuilder();
         Task drain = DrainAsync(process.StandardError, stderr);
         bool wrote = false;
+        long sent = 0;
+        string ending = "finished";
         try
         {
             byte[] buffer = new byte[64 * 1024];
             Stream output = process.StandardOutput.BaseStream;
             int read;
+            bool cues = response.ContentType?.StartsWith("text/vtt", StringComparison.Ordinal) == true;
             while ((read = await output.ReadAsync(buffer, ct).ConfigureAwait(false)) > 0)
             {
+                if (cues && buffer[read - 1] == (byte)'\n' && read < buffer.Length)
+                {
+                    // See TailSubtitleAsync: end the cue now rather than when the next one is written.
+                    buffer[read++] = (byte)'\n';
+                }
+
                 await response.Body.WriteAsync(buffer.AsMemory(0, read), ct).ConfigureAwait(false);
                 await response.Body.FlushAsync(ct).ConfigureAwait(false);
+                if (!wrote)
+                {
+                    _log.LogInformation("AIO Stream: {Kind} of {File} sent its first data after {Seconds:0.0} s", kind, name, clock.Elapsed.TotalSeconds);
+                }
+
                 wrote = true;
+                sent += read;
             }
         }
         catch (Exception ex) when (ex is OperationCanceledException or IOException)
         {
-            // The browser seeked or closed the player.
+            ending = "stopped by the page";
         }
         finally
         {
@@ -351,14 +617,25 @@ public sealed class MediaTools
             await drain.ConfigureAwait(false);
         }
 
+        string error = Tail(stderr.ToString());
+        _log.LogInformation(
+            "AIO Stream: {Kind} of {File} {Ending} after {Seconds:0} s, {MB:0.0} MB sent{Error}",
+            kind,
+            name,
+            ending,
+            clock.Elapsed.TotalSeconds,
+            sent / 1048576.0,
+            error.Length > 0 ? ": " + error : string.Empty);
         if (!wrote && !ct.IsCancellationRequested)
         {
-            _log.LogWarning("AIO Stream: ffmpeg produced no output: {Error}", Tail(stderr.ToString()));
+            _log.LogWarning("AIO Stream: ffmpeg produced no output for {File}: {Error}", name, error);
             if (!response.HasStarted)
             {
                 response.StatusCode = StatusCodes.Status502BadGateway;
             }
         }
+
+        return wrote;
     }
 
     private static async Task<(int Code, string Stdout, string Stderr)> RunAsync(string exe, List<string> args, TimeSpan timeout, CancellationToken ct, byte[]? stdin = null)
@@ -531,4 +808,49 @@ public sealed class MediaTools
         result["subs"] = subs;
         return result;
     }
+}
+
+/// <summary>A running remux for one player page, and the subtitle files it writes.</summary>
+public sealed class PlaybackSession : IDisposable
+{
+    private readonly CancellationTokenSource _cts;
+
+    public PlaybackSession(string ticketId, double start, CancellationTokenSource cts)
+    {
+        TicketId = ticketId;
+        Start = start;
+        _cts = cts;
+        Token = cts.Token;
+    }
+
+    public string Id { get; } = Guid.NewGuid().ToString("N");
+
+    public string TicketId { get; }
+
+    public double Start { get; }
+
+    public CancellationToken Token { get; }
+
+    public ConcurrentDictionary<int, string> SubtitleFiles { get; } = new();
+
+    private volatile bool _done;
+
+    public bool Done
+    {
+        get => _done;
+        set => _done = value;
+    }
+
+    public void Cancel()
+    {
+        try
+        {
+            _cts.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+    }
+
+    public void Dispose() => _cts.Dispose();
 }

@@ -408,7 +408,9 @@ a.sectionTitle:hover { color: var(--accent); }
   'use strict';
 
   // ------------------------------------------------------------------ basics
-  var BASE = location.pathname.replace(/\/AioStream\/Web\/?$/i, '');
+  var BASE = location.pathname.replace(/\/AioStream\/(Watch|Web)\/?$/i, '');
+  // Identifies this page to the server: a new remux from it replaces its previous one.
+  var PLAYER_ID = Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
   var view = document.getElementById('view');
   var header = document.getElementById('header');
   var ICONS = {
@@ -1586,7 +1588,7 @@ a.sectionTitle:hover { color: var(--accent); }
     setStatus(vt ? 'Converting for your browser…' : 'Starting stream…', true);
     kf.then(function (k) {
       if (!P || P.seq !== my) return;
-      setSource(BASE + '/AioStream/Remux/' + ticket + '?' + qs({ t: k.toFixed(3), a: P.audioIndex || 0, vt: vt }), vt ? 'transcode' : 'remux', k, 0);
+      setSource(BASE + '/AioStream/Remux/' + ticket + '?' + qs({ t: k.toFixed(3), a: P.audioIndex || 0, vt: vt, p: PLAYER_ID }), vt ? 'transcode' : 'remux', k, 0);
     });
   }
   /** The keyframe at or before a time, where a repackaged stream can start exactly. */
@@ -1613,7 +1615,8 @@ a.sectionTitle:hover { color: var(--accent); }
     video.src = url; // setting src starts loading; an extra load() would abort it and start ffmpeg twice
     var pr = video.play();
     if (pr && pr.catch) pr.catch(function (e) { if (e && e.name === 'NotAllowedError') showBigPlay(true); });
-    if (P.subSel && P.subSel.kind === 'embedded') ensureExtraction(absTimeAfter(seekTo));
+    // A remux writes the subtitles itself, so each new one needs a new subtitle request.
+    if (P.subSel && P.subSel.kind === 'embedded') ensureExtraction(absTimeAfter(seekTo), mode !== 'direct');
     armWatchdog();
   }
   function absTimeAfter(seekTo) { return seekTo > 0 ? seekTo : P.offset; }
@@ -2229,7 +2232,9 @@ a.sectionTitle:hover { color: var(--accent); }
     var ctrl = new AbortController();
     extraction = { ctrl: ctrl, index: sel.index, from: from, reached: from };
     var ex = extraction;
-    fetch(BASE + '/AioStream/EmbeddedSub/' + encodeURIComponent(P.stream.ticket) + '?' + qs({ s: sel.index, t: from.toFixed(3) }), { signal: ctrl.signal, cache: 'no-store' })
+    fetch(BASE + '/AioStream/EmbeddedSub/' + encodeURIComponent(P.stream.ticket) + '?' + qs(P.mode !== 'direct'
+      ? { s: sel.index, t: from.toFixed(3), p: PLAYER_ID, r: P.offset.toFixed(3) } // read from the running remux
+      : { s: sel.index, t: from.toFixed(3), p: PLAYER_ID }), { signal: ctrl.signal, cache: 'no-store' })
       .then(function (r) {
         if (!r.ok || !r.body) throw new Error('no subtitles');
         var reader = r.body.getReader(), dec = new TextDecoder(), buf = '';

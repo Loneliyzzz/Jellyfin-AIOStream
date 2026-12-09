@@ -51,7 +51,13 @@ public class StreamController : ControllerBase
 
     // ---------------------------------------------------------------- page + button
 
+    /// <summary>Old address of the page. Paths ending in "/web" are treated as Jellyfin's own page by
+    /// several plugins (Jellyfin Enhanced, JavaScript Injector, File Transformation…), which inject into it.</summary>
     [HttpGet("Web")]
+    [AllowAnonymous]
+    public ActionResult OldPage() => Redirect("Watch" + Request.QueryString);
+
+    [HttpGet("Watch")]
     [AllowAnonymous]
     [Produces(MediaTypeNames.Text.Html)]
     public ActionResult GetPage()
@@ -415,7 +421,7 @@ public class StreamController : ControllerBase
     /// <summary>Repackaged (or converted) for the browser with Jellyfin's ffmpeg, from <paramref name="t"/> seconds.</summary>
     [HttpGet("Remux/{ticket}")]
     [AllowAnonymous]
-    public async Task Remux([FromRoute] string ticket, [FromQuery] double t, [FromQuery] int a, [FromQuery] int vt, CancellationToken ct)
+    public async Task Remux([FromRoute] string ticket, [FromQuery] double t, [FromQuery] int a, [FromQuery] int vt, [FromQuery] string? p, CancellationToken ct)
     {
         PluginConfiguration c = Plugin.Settings;
         StreamTicket? st = _tickets.Get(ticket);
@@ -434,7 +440,7 @@ public class StreamController : ControllerBase
                 await _media.ProbeAsync(st, ct).ConfigureAwait(false);
             }
 
-            await _media.RemuxAsync(st, Response, Math.Max(0, t), a, transcode, ct).ConfigureAwait(false);
+            await _media.RemuxAsync(st, Response, Math.Max(0, t), a, transcode, PlayerId(p), ct).ConfigureAwait(false);
         }
         catch (HttpRequestException ex)
         {
@@ -449,7 +455,7 @@ public class StreamController : ControllerBase
     /// <summary>One of the file's own text subtitle tracks, as WebVTT streamed from <paramref name="t"/>.</summary>
     [HttpGet("EmbeddedSub/{ticket}")]
     [AllowAnonymous]
-    public async Task EmbeddedSubtitle([FromRoute] string ticket, [FromQuery] int s, [FromQuery] double t, CancellationToken ct)
+    public async Task EmbeddedSubtitle([FromRoute] string ticket, [FromQuery] int s, [FromQuery] double t, [FromQuery] string? p, [FromQuery] double? r, CancellationToken ct)
     {
         StreamTicket? st = _tickets.Get(ticket);
         if (st == null || st.IsSubtitle || !Plugin.Settings.ProxyStreams || !_media.HasFfmpeg)
@@ -458,9 +464,21 @@ public class StreamController : ControllerBase
             return;
         }
 
+        string? player = PlayerId(p);
         try
         {
-            await _media.ExtractSubtitleAsync(st, Response, s, double.IsFinite(t) ? Math.Max(0, t) : 0, ct).ConfigureAwait(false);
+            // Repackaged playback: the page's remux writes the subtitles; read them from there.
+            if (player != null && r is double remuxStart && double.IsFinite(remuxStart))
+            {
+                PlaybackSession? session = await _media.WaitForSessionAsync(player, st.Id, remuxStart, ct).ConfigureAwait(false);
+                if (session != null && session.SubtitleFiles.ContainsKey(s))
+                {
+                    await _media.TailSubtitleAsync(session, s, Response, ct).ConfigureAwait(false);
+                    return;
+                }
+            }
+
+            await _media.ExtractSubtitleAsync(st, Response, s, double.IsFinite(t) ? Math.Max(0, t) : 0, player, ct).ConfigureAwait(false);
         }
         catch (HttpRequestException)
         {
@@ -469,7 +487,15 @@ public class StreamController : ControllerBase
                 Response.StatusCode = StatusCodes.Status502BadGateway;
             }
         }
+        catch (OperationCanceledException)
+        {
+            // The page closed or moved on.
+        }
     }
+
+    /// <summary>The page's random player id (letters, digits, dashes), or null.</summary>
+    private static string? PlayerId(string? p)
+        => !string.IsNullOrEmpty(p) && p.Length <= 64 && p.All(ch => char.IsAsciiLetterOrDigit(ch) || ch == '-') ? p : null;
 
     /// <summary>An addon subtitle file, converted to WebVTT.</summary>
     [HttpGet("Sub/{ticket}")]

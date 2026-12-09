@@ -47,7 +47,7 @@ Where the button goes: into a row of home-screen pill buttons with the id `custo
 if one exists (it takes their look and slide-in), otherwise into the header next to search, otherwise
 into its own pill row above the first home section.
 
-The page itself is at `https://<your-jellyfin>/AioStream/Web` if you'd rather link it elsewhere.
+The page itself is at `https://<your-jellyfin>/AioStream/Watch` if you'd rather link it elsewhere.
 
 ## Settings
 | Setting | Default | What it does |
@@ -82,7 +82,13 @@ sources, the file probe (codecs, how long it took), the play method and its URL 
 playback starts, stalls, and errors. A remote file usually takes 10 to 20 seconds to start: reading its
 details, finding the start point and starting ffmpeg each wait on the debrid server.
 
-The page deliberately has no closing `</head>`/`</body>` tags. Other plugins (Media Bar, Jellyfin Enhanced,
+The Jellyfin server log has a line for each ffmpeg run: `AIO Stream: remux started for <file> at <n> s`,
+`… sent its first data after <n> s`, and `… finished / stopped by the page after <n> s, <n> MB sent`, with
+ffmpeg's error if it failed. Each player page runs one remux at a time; it also writes the file's text
+subtitles, so a file is downloaded once, at the pace it's watched.
+
+The page lives at `/AioStream/Watch` (the old `/AioStream/Web` redirects there): several plugins treat any
+path ending in `/web` as Jellyfin's own page and inject into it. It also deliberately has no closing `</head>`/`</body>` tags. Other plugins (Media Bar, Jellyfin Enhanced,
 Custom Tabs, Home Screen Sections…) insert their scripts before those tags in any HTML page Jellyfin
 serves, and those scripts interfere with this page.
 
