@@ -81,9 +81,11 @@ public sealed class WebInjectionService : IHostedService
         string json = JsonSerializer.Serialize(new Dictionary<string, string>
         {
             ["id"] = TransformationId.ToString(),
-            // A regex matched anywhere in the path: plain "index.html" also hits chunks such as
-            // "user-playback-index-html.<hash>.chunk.js" and broke those settings pages.
-            ["fileNamePattern"] = "^index\\.html$",
+            // Exactly "index.html", the key other plugins use: File Transformation looks a path up by that
+            // key first and tries patterns as regexes only when nothing has it, so an anchored pattern
+            // would never run next to them. As a regex it also catches chunks such as
+            // "user-playback-index-html.<hash>.chunk.js"; Inject leaves anything without </body> alone.
+            ["fileNamePattern"] = "index.html",
             ["callbackAssembly"] = typeof(WebInjectionService).Assembly.FullName!,
             ["callbackClass"] = typeof(IndexTransform).FullName!,
             ["callbackMethod"] = nameof(IndexTransform.Inject),
