@@ -423,10 +423,15 @@ public class StreamController : ControllerBase
         }
     }
 
-    /// <summary>One of the file's own text subtitle tracks, as WebVTT streamed from <paramref name="t"/>.</summary>
+    /// <summary>
+    /// One of the file's own text subtitle tracks, as WebVTT streamed from <paramref name="t"/>. With
+    /// <paramref name="d"/> the response ends instead of following playback: only <paramref name="d"/>
+    /// seconds of the file, or for a remux what it has written so far. The page asks for that when
+    /// something between it and the server holds streamed responses back.
+    /// </summary>
     [HttpGet("EmbeddedSub/{ticket}")]
     [AllowAnonymous]
-    public async Task EmbeddedSubtitle([FromRoute] string ticket, [FromQuery] int s, [FromQuery] double t, [FromQuery] string? p, [FromQuery] double? r, CancellationToken ct)
+    public async Task EmbeddedSubtitle([FromRoute] string ticket, [FromQuery] int s, [FromQuery] double t, [FromQuery] string? p, [FromQuery] double? r, [FromQuery] double? d, CancellationToken ct)
     {
         StreamTicket? st = _tickets.Get(ticket);
         if (st == null || st.IsSubtitle || !_media.HasFfmpeg)
@@ -438,18 +443,28 @@ public class StreamController : ControllerBase
         string? player = PlayerId(p);
         try
         {
+            if (d is not > 0)
+            {
+                // The header right away, before ffmpeg or the remux has anything: a page that receives
+                // nothing at all can then tell that a proxy on the way is holding the stream back.
+                MediaTools.NoBuffering(Response, "text/vtt; charset=utf-8");
+                await Response.WriteAsync("WEBVTT\n\n", ct).ConfigureAwait(false);
+                await Response.Body.FlushAsync(ct).ConfigureAwait(false);
+            }
+
             // Repackaged playback: the page's remux writes the subtitles; read them from there.
             if (player != null && r is double remuxStart && double.IsFinite(remuxStart))
             {
                 PlaybackSession? session = await _media.WaitForSessionAsync(player, st.Id, remuxStart, ct).ConfigureAwait(false);
                 if (session != null && session.SubtitleFiles.ContainsKey(s))
                 {
-                    await _media.TailSubtitleAsync(session, s, Response, ct).ConfigureAwait(false);
+                    await _media.TailSubtitleAsync(session, s, Response, d is > 0, ct).ConfigureAwait(false);
                     return;
                 }
             }
 
-            await _media.ExtractSubtitleAsync(st, Response, s, double.IsFinite(t) ? Math.Max(0, t) : 0, player, ct).ConfigureAwait(false);
+            double? length = d is double w && double.IsFinite(w) && w > 0 ? Math.Min(w, 600) : null;
+            await _media.ExtractSubtitleAsync(st, Response, s, double.IsFinite(t) ? Math.Max(0, t) : 0, length, player, ct).ConfigureAwait(false);
         }
         catch (HttpRequestException)
         {

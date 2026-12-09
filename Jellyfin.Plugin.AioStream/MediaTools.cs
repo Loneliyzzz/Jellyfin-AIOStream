@@ -271,8 +271,7 @@ public sealed class MediaTools
             return args;
         }
 
-        response.ContentType = "video/mp4";
-        response.Headers.CacheControl = "no-store";
+        NoBuffering(response, "video/mp4");
         response.Headers["Accept-Ranges"] = "none";
 
         HardwareChoice? hardware = transcodeVideo && Plugin.Settings.UseHardwareEncoding && DateTime.UtcNow >= _hardwareOffUntil ? _server.Hardware : null;
@@ -386,19 +385,16 @@ public sealed class MediaTools
     }
 
     /// <summary>
-    /// One of the file's own subtitle tracks as WebVTT, read from <paramref name="start"/> onwards and
-    /// sent cue by cue as ffmpeg reaches them. Times stay absolute (-copyts), so the page can merge
-    /// the cues of several requests.
-    /// </summary>
-    /// <summary>
     /// One text subtitle track as WebVTT from <paramref name="start"/>, for files played directly (a remux
-    /// writes its own, see <see cref="TailSubtitleAsync"/>). Reading subtitles means reading the whole
+    /// writes its own, see <see cref="TailSubtitleAsync"/>), sent cue by cue as ffmpeg reaches them. Times
+    /// stay absolute (-copyts), so the page can merge the cues of several requests. Reading subtitles means reading the whole
     /// file, so the input is held to 1.5x real time after the first minute: unthrottled, ffmpeg would
     /// download a multi-GB file as fast as the connection allows and starve the video. Between cues go
     /// "NOTE read 123.4" blocks saying how far the file has been read, so the page can tell when the
     /// server reads it slower than it plays.
     /// </summary>
-    public async Task ExtractSubtitleAsync(StreamTicket ticket, HttpResponse response, int track, double start, string? player, CancellationToken ct)
+    /// <param name="length">Only this many seconds, then the response ends (for proxies that hold back streamed responses).</param>
+    public async Task ExtractSubtitleAsync(StreamTicket ticket, HttpResponse response, int track, double start, double? length, string? player, CancellationToken ct)
     {
         string ffmpeg = _paths.Ffmpeg ?? throw new InvalidOperationException("Jellyfin's ffmpeg wasn't found.");
         string url = _cache.LocalUrl(ticket);
@@ -416,16 +412,17 @@ public sealed class MediaTools
             args.AddRange(["-map", "0:s:" + Math.Max(0, track).ToString(CultureInfo.InvariantCulture), "-c:s", "webvtt", "-flush_packets", "1", "-f", "webvtt", "pipe:1"]);
 
             // The audio's packets, one line each on stderr, show how far ffmpeg has read (subtitles are sparse).
+            // A piece (length) ends once that passes its end; ffmpeg's own -t/-to don't stop a subtitle
+            // stream, so it would read the rest of the file.
             bool hasAudio = ticket.Probe != null && JsonNode.Parse(ticket.Probe)?["audio"] is JsonArray { Count: > 0 };
-            var progress = hasAudio ? new ReadProgress() : null;
+            var progress = hasAudio || length is > 0 ? new ReadProgress { StopAt = start + (length ?? double.PositiveInfinity) + 2 } : null;
             if (progress != null)
             {
-                args.AddRange(["-map", "0:a:0", "-c", "copy", "-f", "framecrc", "pipe:2"]);
+                args.AddRange(["-map", hasAudio ? "0:a:0" : "0:v:0", "-c", "copy", "-f", "framecrc", "pipe:2"]);
             }
 
-            response.ContentType = "text/vtt; charset=utf-8";
-            response.Headers.CacheControl = "no-store";
-            await PipeAsync(ffmpeg, args, response, "subtitle extraction", ticket, start, cts.Token, progress).ConfigureAwait(false);
+            NoBuffering(response, "text/vtt; charset=utf-8");
+            await PipeAsync(ffmpeg, args, response, length is > 0 ? "subtitle window" : "subtitle extraction", ticket, start, cts.Token, progress).ConfigureAwait(false);
         }
         finally
         {
@@ -452,12 +449,13 @@ public sealed class MediaTools
         return null;
     }
 
-    /// <summary>Streams a subtitle track the remux is writing, following the file as it grows.</summary>
-    public async Task TailSubtitleAsync(PlaybackSession session, int track, HttpResponse response, CancellationToken ct)
+    /// <summary>
+    /// Streams a subtitle track the remux is writing, following the file as it grows; with
+    /// <paramref name="once"/>, sends what it holds so far and ends (the page asks again later).
+    /// </summary>
+    public async Task TailSubtitleAsync(PlaybackSession session, int track, HttpResponse response, bool once, CancellationToken ct)
     {
-        response.ContentType = "text/vtt; charset=utf-8";
-        response.Headers.CacheControl = "no-store";
-        response.HttpContext.Features.Get<Microsoft.AspNetCore.Http.Features.IHttpResponseBodyFeature>()?.DisableBuffering();
+        NoBuffering(response, "text/vtt; charset=utf-8");
         if (!session.SubtitleFiles.TryGetValue(track, out string? path))
         {
             await response.WriteAsync("WEBVTT\n\n", ct).ConfigureAwait(false);
@@ -507,7 +505,7 @@ public sealed class MediaTools
                     wrote = true;
                 }
 
-                if (finished)
+                if (finished || once)
                 {
                     break;
                 }
@@ -627,6 +625,24 @@ public sealed class MediaTools
         args.AddRange(["-i", url]);
     }
 
+    /// <summary>
+    /// For responses written bit by bit: no buffering here, and asks reverse proxies not to hold them back
+    /// either (nginx reads X-Accel-Buffering; no-transform stops compressing proxies such as Cloudflare
+    /// from collecting the text first). Otherwise subtitle cues sit in a proxy buffer for minutes.
+    /// </summary>
+    internal static void NoBuffering(HttpResponse response, string contentType)
+    {
+        if (!response.HasStarted)
+        {
+            // The subtitle endpoint may already have sent these with the WebVTT header.
+            response.ContentType = contentType;
+            response.Headers.CacheControl = "no-store, no-transform";
+            response.Headers["X-Accel-Buffering"] = "no";
+        }
+
+        response.HttpContext.Features.Get<Microsoft.AspNetCore.Http.Features.IHttpResponseBodyFeature>()?.DisableBuffering();
+    }
+
     private async Task<bool> PipeAsync(string exe, List<string> args, HttpResponse response, string kind, StreamTicket ticket, double start, CancellationToken ct, ReadProgress? progress = null)
     {
         response.HttpContext.Features.Get<Microsoft.AspNetCore.Http.Features.IHttpResponseBodyFeature>()?.DisableBuffering();
@@ -635,7 +651,17 @@ public sealed class MediaTools
         _log.LogInformation("AIO Stream: {Kind} started for {File} at {Start:0.#} s", kind, name, start);
         using Process process = Start(exe, args, redirectInput: false);
         var stderr = new StringBuilder();
-        Task drain = DrainAsync(process.StandardError, stderr, progress == null ? null : line => progress.OnLineAsync(line, response, ct));
+        Task drain = DrainAsync(process.StandardError, stderr, progress == null ? null : async line =>
+        {
+            bool handled = await progress.OnLineAsync(line, response, ct).ConfigureAwait(false);
+            if (progress.Past)
+            {
+                // Read past the end of the piece asked for: stop ffmpeg. What it wrote still drains below.
+                Kill(process);
+            }
+
+            return handled;
+        });
         bool wrote = false, rateLogged = false;
         long sent = 0;
         string ending = "finished";
@@ -920,6 +946,12 @@ internal sealed class ReadProgress
     /// <summary>Whether what was written last ended a cue (or the header).</summary>
     public bool AtCueBoundary { get; set; }
 
+    /// <summary>Where reading should end (file time, seconds); <see cref="Past"/> once it has.</summary>
+    public double StopAt { get; init; } = double.PositiveInfinity;
+
+    /// <summary>Whether ffmpeg has read past <see cref="StopAt"/>.</summary>
+    public bool Past { get; private set; }
+
     /// <summary>Handles a stderr line; true when it was one of the progress lines.</summary>
     public async Task<bool> OnLineAsync(string line, HttpResponse response, CancellationToken ct)
     {
@@ -952,6 +984,12 @@ internal sealed class ReadProgress
         }
 
         double seconds = dts * _timeBase;
+        if (seconds >= StopAt)
+        {
+            Past = true;
+            return true;
+        }
+
         if (seconds - _sent < 2 || !AtCueBoundary)
         {
             return true;

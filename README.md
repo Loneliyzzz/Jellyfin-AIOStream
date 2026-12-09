@@ -102,6 +102,12 @@ to download faster than the file's bitrate. When it can't, the page says so: sub
 ahead of the picture (some lines are missed), and another audio track falls back to the original one
 instead of pausing again and again.
 
+Subtitles from the file are streamed to the page line by line. Some reverse proxies hold a streamed
+response back until a buffer fills, which for subtitles can take many minutes (nginx's default
+buffering, Cloudflare). The plugin asks proxies not to (`X-Accel-Buffering: no`,
+`Cache-Control: no-transform`). If nothing arrives anyway, the page loads subtitles in one-minute pieces
+instead and remembers that for a day; the browser console then says "no subtitle data arrived".
+
 The Jellyfin server log has a line for each ffmpeg run: `AIO Stream: remux started for <file> at <n> s`,
 `… sent its first data after <n> s`, `… sent <n> MB in its first 10 s`, and `… finished / stopped by the
 page after <n> s, <n> MB sent`, with ffmpeg's error if it failed. If the browser starts playing long after

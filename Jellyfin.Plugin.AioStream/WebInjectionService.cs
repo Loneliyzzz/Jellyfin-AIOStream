@@ -81,7 +81,9 @@ public sealed class WebInjectionService : IHostedService
         string json = JsonSerializer.Serialize(new Dictionary<string, string>
         {
             ["id"] = TransformationId.ToString(),
-            ["fileNamePattern"] = "index.html",
+            // A regex matched anywhere in the path: plain "index.html" also hits chunks such as
+            // "user-playback-index-html.<hash>.chunk.js" and broke those settings pages.
+            ["fileNamePattern"] = "^index\\.html$",
             ["callbackAssembly"] = typeof(WebInjectionService).Assembly.FullName!,
             ["callbackClass"] = typeof(IndexTransform).FullName!,
             ["callbackMethod"] = nameof(IndexTransform.Inject),
@@ -114,14 +116,16 @@ public static class IndexTransform
     public static string Inject(TransformPayload payload)
     {
         string html = payload.Contents ?? string.Empty;
-        if (!Plugin.Settings.InjectButton || html.Contains(Marker, StringComparison.Ordinal))
+        int at = html.LastIndexOf("</body>", StringComparison.OrdinalIgnoreCase);
+
+        // Only ever the page itself: anything without a </body> (a script the pattern caught) stays as it is.
+        if (!Plugin.Settings.InjectButton || at < 0 || html.Contains(Marker, StringComparison.Ordinal))
         {
             return html;
         }
 
         // Relative to /web/, so it works behind a base URL too.
         const string Tag = "<script src=\"../" + Marker + "\" defer></script>";
-        int at = html.LastIndexOf("</body>", StringComparison.OrdinalIgnoreCase);
-        return at < 0 ? html + Tag : html.Insert(at, Tag);
+        return html.Insert(at, Tag);
     }
 }

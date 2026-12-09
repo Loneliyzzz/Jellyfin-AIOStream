@@ -1785,7 +1785,7 @@ a.sectionTitle:hover { color: var(--accent); }
     if (!P) return;
     if (!P.pendingSeek) updateSlider();
     if (Date.now() - lastSave > 10000) { lastSave = Date.now(); saveProgress(); }
-    checkSubtitlePace();
+    checkSubtitles();
     if (P.nextEp && totalDuration() && totalDuration() - absTime() < 1 && !P.upNextShown) showUpNext();
   });
   video.addEventListener('progress', updateSlider);
@@ -2321,27 +2321,50 @@ a.sectionTitle:hover { color: var(--accent); }
   function stopExtraction() {
     if (extraction) { extraction.ctrl.abort(); extraction = null; }
   }
+  /**
+   * Some reverse proxies (nginx's default buffering, compressing CDNs) hold a streamed response back until
+   * a buffer fills, which for a few lines of subtitles can take many minutes. When a stream brings nothing
+   * at all, ask for the subtitles in pieces that each end instead: a finished response always gets through.
+   * Remembered for a day so later playbacks don't wait for the check.
+   */
+  var subPieces = (function () {
+    try { return Date.now() - (+localStorage.getItem('aioStream.subPieces') || 0) < 864e5; } catch (e) { return false; }
+  })();
   /** Embedded subtitles are read by ffmpeg from the seek point on; restart when the viewer jumps outside what's loaded. */
   function ensureExtraction(t, force) {
     if (!P || !P.subSel || P.subSel.kind !== 'embedded') return;
-    if (!force && extraction && extraction.index === P.subSel.index && t >= extraction.from - 1 && t <= extraction.reached + 45) return;
+    var ex0 = extraction;
+    if (!force && ex0 && ex0.index === P.subSel.index) {
+      if (ex0.pieces ? (ex0.remux || (t >= ex0.from - 1 && t < ex0.end - 5)) : (t >= ex0.from - 1 && t <= ex0.reached + 45)) return;
+    }
+    fetchSubtitles(Math.max(0, t - 8), 30);
+  }
+  /**
+   * Starts a request for the selected track's cues from `from`: a streamed one, or when proxies buffer one
+   * piece of `len` seconds (short at first so lines show soon, longer once playing).
+   */
+  function fetchSubtitles(from, len) {
     stopExtraction();
-    var sel = P.subSel, my = P.seq;
-    var from = Math.max(0, t - 8);
+    var sel = P.subSel, my = P.seq, remux = P.mode !== 'direct';
     var ctrl = new AbortController();
     // read: how far the server has read the file ("NOTE read" blocks), which says whether it keeps up.
-    extraction = { ctrl: ctrl, index: sel.index, from: from, reached: from, read: null, started: Date.now() };
-    var ex = extraction;
-    fetch(BASE + '/AioStream/EmbeddedSub/' + encodeURIComponent(P.stream.ticket) + '?' + qs(P.mode !== 'direct'
+    // got: whether any bytes arrived at all (see subPieces).
+    var ex = extraction = {
+      ctrl: ctrl, index: sel.index, from: from, reached: from, read: null, started: Date.now(), got: false,
+      pieces: subPieces, remux: remux, end: from + len, done: false
+    };
+    var q = remux
       ? { s: sel.index, t: from.toFixed(3), p: PLAYER_ID, r: P.offset.toFixed(3) } // read from the running remux
-      : { s: sel.index, t: from.toFixed(3), p: PLAYER_ID }), { signal: ctrl.signal, cache: 'no-store' })
+      : { s: sel.index, t: from.toFixed(3), p: PLAYER_ID };
+    if (subPieces) q.d = len; // a remux sends what it has written so far; otherwise len seconds of the file
+    fetch(BASE + '/AioStream/EmbeddedSub/' + encodeURIComponent(P.stream.ticket) + '?' + qs(q), { signal: ctrl.signal, cache: 'no-store' })
       .then(function (r) {
         if (!r.ok || !r.body) throw new Error('no subtitles');
         var reader = r.body.getReader(), dec = new TextDecoder(), buf = '';
         function pump() {
           return reader.read().then(function (res) {
             if (!P || P.seq !== my || P.subSel !== sel) { ctrl.abort(); return; }
-            if (res.done) { buf += '\n\n'; } else { buf += dec.decode(res.value, { stream: true }); }
+            if (res.done) { buf += '\n\n'; } else { ex.got = true; buf += dec.decode(res.value, { stream: true }); }
             var cut = buf.lastIndexOf('\n\n');
             if (cut >= 0) {
               var chunk = buf.slice(0, cut);
@@ -2352,13 +2375,45 @@ a.sectionTitle:hover { color: var(--accent); }
               P.cues = parseVtt(chunk, P.cues);
               if (P.cues.length > before) ex.reached = Math.max(ex.reached, P.cues[P.cues.length - 1].start);
             }
-            if (res.done) { ex.reached = Infinity; return; }
+            if (res.done) {
+              ex.done = true;
+              ex.finished = Date.now();
+              ex.reached = ex.pieces ? ex.end : Infinity;
+              return;
+            }
             return pump();
           });
         }
         return pump();
       })
-      .catch(function () { /* aborted or failed */ });
+      .catch(function () { if (ex.pieces) { ex.done = true; ex.finished = Date.now(); } /* aborted or failed */ });
+  }
+  /**
+   * Called as the video plays. A stream that brought nothing for a while (not even the WebVTT header) is
+   * being held back on the way (the server sends the header at once): switch to pieces. Pieces are fetched
+   * one after the other until about 100 s ahead of the picture, since each shows only once it's complete
+   * (a remux's subtitles are fetched again every few seconds, as it writes them).
+   */
+  function checkSubtitles() {
+    var ex = extraction;
+    if (!ex || !P || !P.subSel || P.subSel.kind !== 'embedded' || P.subSel.index !== ex.index) return;
+    if (!ex.pieces) {
+      if (!ex.got && !video.paused && Date.now() - ex.started > 8000) {
+        log('no subtitle data arrived in ' + ((Date.now() - ex.started) / 1000).toFixed(0) + ' s: something between this page and the server holds streamed responses back; loading them in pieces');
+        subPieces = true;
+        try { localStorage.setItem('aioStream.subPieces', String(Date.now())); } catch (e) { /* ignore */ }
+        fetchSubtitles(Math.max(0, absTime() - 8), 30);
+        return;
+      }
+      checkSubtitlePace();
+      return;
+    }
+    if (!ex.done) return;
+    if (ex.remux) {
+      if (Date.now() - ex.finished > 6000) fetchSubtitles(ex.from, 30);
+    } else if (ex.end < absTime() + 100) {
+      fetchSubtitles(Math.max(0, ex.end - 1), 60);
+    }
   }
   /**
    * Playing the file as is while the server reads it slower than it plays: its subtitles only fall further
@@ -2366,7 +2421,7 @@ a.sectionTitle:hover { color: var(--accent); }
    */
   function checkSubtitlePace() {
     var ex = extraction;
-    if (!ex || ex.read == null || !P || P.mode !== 'direct' || video.paused || Date.now() - ex.started < 20000) return;
+    if (!ex || ex.pieces || ex.read == null || !P || P.mode !== 'direct' || video.paused || Date.now() - ex.started < 20000) return;
     var t = absTime();
     if (t < ex.read + 5) return;
     var lead = 25;
