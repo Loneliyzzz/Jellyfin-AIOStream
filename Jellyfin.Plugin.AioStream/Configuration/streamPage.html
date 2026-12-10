@@ -659,6 +659,10 @@ a.sectionTitle:hover { color: var(--accent); }
 }
 #player:fullscreen { max-height: none; height: 100%; aspect-ratio: auto; }
 #player:-webkit-full-screen { max-height: none; height: 100%; aspect-ratio: auto; }
+/* Full screen without the Fullscreen API (iPhone, the Jellyfin iOS app): the player fills the window. */
+#player.pseudoFs { position: fixed; inset: 0; z-index: 1000; width: auto; height: auto; max-height: none; aspect-ratio: auto; }
+body.pseudoFs #watch { overflow: hidden; }
+body.pseudoFs .playerFrame { z-index: 1000; }
 #player:not(.fs) .osdTop { display: none; }
 .watchTools { display: flex; flex-wrap: wrap; align-items: center; gap: .5em; padding: .85em 0 .1em; }
 .watchTools .grow { flex: 1; }
@@ -3108,7 +3112,22 @@ a.sectionTitle:hover { color: var(--accent); }
   var P = null;          // current playback
   var playerEl = document.getElementById('player');
   var watchEl = document.getElementById('watch');
-  function isFullscreen() { return (document.fullscreenElement || document.webkitFullscreenElement) === playerEl; }
+  function isFullscreen() { return playerEl.classList.contains('pseudoFs') || (document.fullscreenElement || document.webkitFullscreenElement) === playerEl; }
+  // iPhones have full screen only for the video itself, which hands it to iOS's own player (without these
+  // controls, subtitles or tracks). There, and in the Jellyfin iOS app, the player fills the window instead, and
+  // the app hides the status bar and turns to landscape when told through its NativeShell, as jellyfin-web does.
+  function nativeShell() {
+    try { return window.NativeShell || (window.parent !== window && window.parent.NativeShell) || null; } catch (e) { return null; }
+  }
+  var PSEUDO_FS = !!nativeShell() || !(playerEl.requestFullscreen || playerEl.webkitRequestFullscreen);
+  function setPseudoFullscreen(on) {
+    if (playerEl.classList.contains('pseudoFs') === on) return;
+    playerEl.classList.toggle('pseudoFs', on);
+    document.body.classList.toggle('pseudoFs', on);
+    var shell = nativeShell();
+    try { if (shell && shell.enableFullscreen) (on ? shell.enableFullscreen : shell.disableFullscreen).call(shell); } catch (e) { /* ignore */ }
+    onFullscreenChange();
+  }
   playerEl.innerHTML =
     '<video id="video" playsinline preload="auto"></video>' +
     '<div class="subtitles" id="subs"></div>' +
@@ -3726,6 +3745,7 @@ a.sectionTitle:hover { color: var(--accent); }
   });
   if (!document.pictureInPictureEnabled) $('oPip').classList.add('hide');
   function toggleFullscreen() {
+    if (PSEUDO_FS) return setPseudoFullscreen(!playerEl.classList.contains('pseudoFs'));
     var fs = document.fullscreenElement || document.webkitFullscreenElement;
     if (fs) (document.exitFullscreen || document.webkitExitFullscreen).call(document);
     else if (playerEl.requestFullscreen) playerEl.requestFullscreen().catch(function () { /* ignore */ });
@@ -4173,6 +4193,7 @@ a.sectionTitle:hover { color: var(--accent); }
     else if (k === 'f') toggleFullscreen();
     else if (k === 'm') video.muted = !video.muted;
     else if (k === 'n' && P && P.nextEp) playEpisode(P.nextEp);
+    else if (k === 'Escape' && playerEl.classList.contains('pseudoFs')) setPseudoFullscreen(false);
     else if (k === 'Escape' && !document.fullscreenElement) closePlayer();
   });
 
@@ -4192,6 +4213,7 @@ a.sectionTitle:hover { color: var(--accent); }
     watchEl.classList.add('hide');
     document.body.classList.remove('playerOpen');
     if (document.fullscreenElement) document.exitFullscreen().catch(function () { /* ignore */ });
+    setPseudoFullscreen(false);
     if (!fromHistory) history.back();
     // Refresh watched marks and progress on the page underneath.
     var y = window.scrollY;
