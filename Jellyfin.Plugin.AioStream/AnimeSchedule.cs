@@ -68,6 +68,7 @@ public sealed class AnimeSchedule
     private static readonly TimeSpan LatestFailedFor = TimeSpan.FromMinutes(1);
     private static readonly TimeSpan AiredFor = TimeSpan.FromMinutes(10);
     private static readonly TimeSpan AiredFailedFor = TimeSpan.FromMinutes(1);
+    private static readonly TimeSpan ImdbPlaceWait = TimeSpan.FromSeconds(1.5);
 
     private static readonly HttpClient Http = new(new SocketsHttpHandler
     {
@@ -315,6 +316,7 @@ public sealed class AnimeSchedule
         IReadOnlyList<Link> links = await LinksAsync(key).WaitAsync(ct).ConfigureAwait(false);
         Dictionary<int, Media> media = await MediaAsync(links.Select(l => l.AniList), ct).ConfigureAwait(false);
         Season? season;
+        Link? self = null;
         if (key.StartsWith("imdb:", StringComparison.Ordinal))
         {
             List<Season> seasons = Seasons(links, media);
@@ -322,7 +324,8 @@ public sealed class AnimeSchedule
         }
         else
         {
-            season = links.Where(l => media.ContainsKey(l.AniList)).Take(1).Select(l => Season.Of(null, [(media[l.AniList], 0)])).FirstOrDefault();
+            self = links.FirstOrDefault(l => media.ContainsKey(l.AniList));
+            season = self is null ? null : Season.Of(null, [(media[self.AniList], 0)]);
         }
 
         if (season == null)
@@ -330,6 +333,8 @@ public sealed class AnimeSchedule
             return result;
         }
 
+        // Where the title sits in its IMDb show, alongside: the page borrows episode details from there.
+        Task<JsonObject?> place = self?.Imdb is { } imdb ? ImdbPlaceAsync(imdb, self.AniList) : Task.FromResult<JsonObject?>(null);
         IReadOnlyList<(int Media, int Episode, long At)> aired = await AiredScheduleAsync(season.Offsets.Keys).WaitAsync(ct).ConfigureAwait(false);
         foreach (var (m, ep, at) in aired)
         {
@@ -341,7 +346,31 @@ public sealed class AnimeSchedule
 
         result["season"] = season.Number;
         result["next"] = season.Next is { } n ? new JsonObject { ["episode"] = n.Episode, ["at"] = n.At } : null;
+
+        // Not worth holding the aired episodes up for: the page waits only so long for this answer.
+        try
+        {
+            result["imdb"] = await place.WaitAsync(ImdbPlaceWait, ct).ConfigureAwait(false);
+        }
+        catch (TimeoutException)
+        {
+        }
+
         return result;
+    }
+
+    /// <summary>
+    /// An AniList entry's season of its IMDb show, and the episodes before it in that season (a second part of a
+    /// season goes on from the first): { id, season, offset }, or null when the show's seasons don't include it.
+    /// </summary>
+    private async Task<JsonObject?> ImdbPlaceAsync(string imdb, int aniList)
+    {
+        IReadOnlyList<Link> show = await LinksAsync("imdb:" + imdb).ConfigureAwait(false);
+        Dictionary<int, Media> media = await MediaAsync(show.Select(l => l.AniList), CancellationToken.None).ConfigureAwait(false);
+        Season? season = Seasons(show, media).FirstOrDefault(s => s.Offsets.ContainsKey(aniList));
+        return season?.Number is int number
+            ? new JsonObject { ["id"] = imdb, ["season"] = number, ["offset"] = season.Offsets[aniList] }
+            : null;
     }
 
     private Task<IReadOnlyList<(int Media, int Episode, long At)>> AiredScheduleAsync(IEnumerable<int> ids)

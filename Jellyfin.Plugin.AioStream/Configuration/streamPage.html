@@ -2486,6 +2486,8 @@ body.pseudoFs .playerFrame { z-index: 1000; }
       if (!m.id) m.id = id;
       return airing.then(function (a) {
         if (a) addAired(m, a, id);
+        return a && a.imdb ? borrowDetails(m, a.imdb) : null;
+      }).then(function () {
         m.__full = true;
         metaCache[key] = m;
         return m;
@@ -2528,7 +2530,7 @@ body.pseudoFs .playerFrame { z-index: 1000; }
       if (v) { if (!aired(v)) v.released = when; return; }
       if (!tpl || x.episode < 1) return;
       meta.videos.push({
-        id: tpl.id.replace(/\d+$/, String(x.episode)), season: tpl.season, episode: x.episode, title: 'Episode ' + x.episode, released: when,
+        id: tpl.id.replace(/\d+$/, String(x.episode)), season: tpl.season, episode: x.episode, title: 'Episode ' + x.episode, released: when, fromAniList: true,
         thumbnail: safeUrl(meta.background) || undefined, overview: 'Aired by AniList\'s schedule; the metadata doesn\'t have its details yet.'
       });
     });
@@ -2555,10 +2557,36 @@ body.pseudoFs .playerFrame { z-index: 1000; }
       var upcoming = x.at * 1000 > Date.now();
       meta.videos.push({
         id: base + x.episode, season: season, episode: x.episode, title: 'Episode ' + x.episode,
-        released: new Date(x.at * 1000).toISOString(), thumbnail: thumb,
+        released: new Date(x.at * 1000).toISOString(), thumbnail: thumb, fromAniList: true,
         overview: upcoming ? 'Airs by AniList\'s schedule.' : 'Aired by AniList\'s schedule; the metadata has no episode details for this title.'
       });
     });
+  }
+  /**
+   * Titles, pictures and synopses for the episodes only AniList's schedule gave (see addAired), from the IMDb
+   * show the title is a season of: place is { id, season, offset } from /AioStream/Aired, offset being the
+   * episodes of earlier parts of that season. An episode takes them only when both date it within three days,
+   * so a show numbered another way there is left as it is. Gives up after a few seconds.
+   */
+  function borrowDetails(meta, place) {
+    var mine = (meta.videos || []).filter(function (v) { return v && v.fromAniList && typeof v.episode === 'number'; });
+    if (!mine.length || !/^tt\d+$/.test(place.id || '') || !(place.season > 0)) return null;
+    var cached = metaCache[metaKey('series', place.id)];
+    var get = cached && cached.__full ? Promise.resolve({ meta: cached }) : api('/AioStream/Meta?' + qs({ type: 'series', id: place.id }));
+    return Promise.race([get, new Promise(function (r) { setTimeout(function () { r(null); }, 4000); })]).then(function (r) {
+      var vids = ((r && r.meta && r.meta.videos) || []).filter(function (v) { return v && v.season === place.season && typeof v.episode === 'number'; });
+      var byEp = {};
+      vids.forEach(function (v) { byEp[v.episode] = v; });
+      mine.forEach(function (v) {
+        var src = byEp[v.episode + (place.offset || 0)];
+        var a = src && src.released ? new Date(src.released).getTime() : NaN, b = new Date(v.released).getTime();
+        if (!(Math.abs(a - b) < 3 * 86400 * 1000)) return;
+        var title = src.title || src.name;
+        if (title && !/^episode\s*\d+$/i.test(title)) v.title = title;
+        if (safeUrl(src.thumbnail)) v.thumbnail = src.thumbnail;
+        if (src.overview || src.description) v.overview = src.overview || src.description;
+      });
+    }, function () { return null; });
   }
   function episodesOf(meta) {
     var vids = (meta.videos || []).filter(function (v) { return v && v.id; }).slice();
@@ -4647,6 +4675,26 @@ body.pseudoFs .playerFrame { z-index: 1000; }
     }
     return defaultAudio(probe);
   }
+  /**
+   * Partial subtitle tracks: signs and songs only, or forced (foreign lines only). Anime releases often carry one
+   * beside the full track, and the flags can't be trusted: some mark the full track forced. A title naming the
+   * full dialogue wins over the flag.
+   */
+  var FULL_SUB = /\b(full|dialogue|complete)\b/i;
+  var PARTIAL_SUB = /\b(signs?|songs?|forced|karaoke|s\s*&\s*s)\b|\bs\/s\b/i;
+  function partialSub(s) { var t = s.title || ''; return !FULL_SUB.test(t) && (PARTIAL_SUB.test(t) || !!s.isForced); }
+  /** The tracks best for following the dialogue first: full, then plain, then for the hard of hearing, then partial. */
+  function byFullness(list) {
+    var rank = function (s) {
+      var t = s.title || '';
+      if (partialSub(s)) return 3;
+      if (FULL_SUB.test(t)) return 0;
+      return /\b(sdh|cc|closed captions?|hearing impaired)\b/i.test(t) ? 2 : 1;
+    };
+    return list.map(function (s, i) { return { s: s, r: rank(s), i: i }; })
+      .sort(function (a, b) { return a.r - b.r || (b.s.isDefault ? 1 : 0) - (a.s.isDefault ? 1 : 0) || a.i - b.i; })
+      .map(function (x) { return x.s; });
+  }
   function autoSubtitles() {
     if (!P || P.subSel) return;
     var prefs = userPrefs();
@@ -4659,20 +4707,17 @@ body.pseudoFs .playerFrame { z-index: 1000; }
     var pick = null;
     var byLang = function (list, lang) { return list.filter(function (s) { return lang3(s.lang) === lang; }); };
     if (prefs.mode === 'OnlyForced' && !mine) {
-      pick = embedded.filter(function (s) { return s.isForced; })[0];
+      pick = byFullness(embedded.filter(partialSub))[0];
     } else {
       var foreign = !want || !audioLang || audioLang !== want;
       var wantAny = mine || prefs.mode === 'Always' || foreign;
-      if (want && wantAny) {
-        var m = byLang(embedded, want);
-        pick = m.filter(function (s) { return !s.isForced; })[0] || m[0];
-      }
-      if (!pick && (prefs.mode === 'Default' || mine)) pick = embedded.filter(function (s) { return s.isDefault || s.isForced; })[0];
+      if (want && wantAny) pick = byFullness(byLang(embedded, want))[0];
+      if (!pick && (prefs.mode === 'Default' || mine)) pick = byFullness(embedded.filter(function (s) { return s.isDefault || s.isForced; }))[0];
       if (!pick && want && wantAny) {
         var online = byLang(P.addonSubs || [], want)[0];
         if (online) return selectSubtitle({ kind: 'addon', ticket: online.ticket, lang: online.lang });
       }
-      if (!pick && mine === 'on' && embedded.length) pick = embedded[0];
+      if (!pick && mine === 'on' && embedded.length) pick = byFullness(embedded)[0];
     }
     if (pick) selectSubtitle({ kind: 'embedded', index: pick.index, lang: pick.lang });
   }
