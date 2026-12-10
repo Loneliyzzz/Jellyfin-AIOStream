@@ -4644,7 +4644,7 @@ body.pseudoFs .playerFrame { z-index: 1000; }
     var my = P.seq;
     var x = ix = {
       sel: sel, ticket: P.stream.ticket, state: 'opening', st: {}, tries: {}, retry: {}, loading: 0, inflight: {}, seen: {}, all: [], waiting: [],
-      layer: null, layerReady: false, started: Date.now(), ctrl: new AbortController()
+      layer: null, layerReady: false, drawing: false, sized: false, driven: 0, started: Date.now(), ctrl: new AbortController()
     };
     fetch(BASE + '/AioStream/SubTrack/' + encodeURIComponent(x.ticket) + '?s=' + sel.index, { cache: 'no-store', signal: x.ctrl.signal })
       .then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
@@ -4734,10 +4734,32 @@ body.pseudoFs .playerFrame { z-index: 1000; }
     });
     if (!fresh.length) return;
     x.all = x.all.concat(fresh);
-    if (x.layerReady) return feedLayer(x, fresh);
-    if (x.layer) x.waiting = x.waiting.concat(fresh);
-    // Plain lines until libass is ready (or instead of it).
-    addPlainCues(x, fresh);
+    if (x.layerReady) feedLayer(x, fresh);
+    else if (x.layer) x.waiting = x.waiting.concat(fresh);
+    // Plain lines until libass draws (or instead of it).
+    if (!x.drawing) addPlainCues(x, fresh);
+  }
+  /** libass has drawn on screen: the plain lines go. */
+  function assDrawing(x) {
+    if (x.drawing || ix !== x || !P) return;
+    x.drawing = true;
+    P.cues = [];
+    renderSubs(true);
+    log('subtitles: libass drew its first frame ' + ((Date.now() - x.started) / 1000).toFixed(1) + ' s after asking' +
+      (P.loadStarted ? ', ' + ((Date.now() - P.loadStarted) / 1000).toFixed(1) + ' s after the source was set' : ''));
+  }
+  /**
+   * libass draws when the video reports a frame (requestVideoFrameCallback), which Apple's players do late or
+   * unevenly for HLS: while playing without those reports, it is asked to draw on a timer instead.
+   */
+  function driveAss() {
+    var x = ix;
+    if (!x || !x.layerReady || !x.layer || x.layer.busy || video.paused || !video.videoWidth || !video.videoHeight) return;
+    var now = performance.now();
+    if (now - (x.frameAt || 0) < 250 || now - (x.drivenAt || 0) < 100) return;
+    x.drivenAt = now;
+    if (++x.driven === 20) log('subtitles: the video isn\'t reporting its frames; libass draws on a timer');
+    x.layer.manualRender({ mediaTime: video.currentTime, width: video.videoWidth, height: video.videoHeight, expectedDisplayTime: now }).catch(function () { /* ignore */ });
   }
   function addPlainCues(x, lines) {
     var ass = x.info.kind === 'ass';
@@ -4808,9 +4830,28 @@ body.pseudoFs .playerFrame { z-index: 1000; }
         availableFonts: available, fonts: initial
       });
       // While a new source loads the video has no size yet, and a resize then (JASSUB watches the element)
-      // would size the canvas from 0 / 0 and draw nothing from then on: wait for the picture.
+      // would size the canvas from 0 / 0 and draw nothing from then on: wait for the picture. JASSUB sizes the
+      // canvas when a frame's size differs from the one it has, so forgetting that size makes the next frame try
+      // again (Apple's players report frames of HLS before the video element has its size).
       var resize = layer.resize;
-      layer.resize = function () { return video.videoWidth && video.videoHeight ? resize.apply(layer, arguments) : Promise.resolve(); };
+      layer.resize = function () {
+        if (!video.videoWidth || !video.videoHeight) {
+          layer._videoWidth = layer._videoHeight = 0;
+          return Promise.resolve();
+        }
+        x.sized = true;
+        return resize.apply(layer, arguments);
+      };
+      // The first frame drawn into a sized canvas ends the plain lines.
+      var demand = layer._demandRender;
+      layer._demandRender = function () {
+        return demand.apply(layer, arguments).then(function (r) {
+          if (x.sized && x.layerReady && layer._canvas.offsetWidth) assDrawing(x);
+          return r;
+        });
+      };
+      var onFrame = layer._handleRVFC;
+      layer._handleRVFC = function () { x.frameAt = performance.now(); return onFrame.apply(layer, arguments); };
       x.layer.ready.then(function () {
         if (ix !== x) return;
         x.layerReady = true;
@@ -4818,10 +4859,8 @@ body.pseudoFs .playerFrame { z-index: 1000; }
         fitAss();
         feedLayer(x, x.waiting);
         x.waiting = [];
-        // libass draws from here: the plain lines go.
-        P.cues = [];
-        renderSubs(true);
-        log('subtitles: libass drawing (' + faces.length + ' attached fonts, ' + initial.length + ' loaded up front), ' + ((Date.now() - x.started) / 1000).toFixed(1) + ' s after asking');
+        // The plain lines stay until libass has drawn (see assDrawing).
+        log('subtitles: libass ready (' + faces.length + ' attached fonts, ' + initial.length + ' loaded up front), ' + ((Date.now() - x.started) / 1000).toFixed(1) + ' s after asking');
       }, fail);
     }).catch(fail);
   }
@@ -4875,7 +4914,7 @@ body.pseudoFs .playerFrame { z-index: 1000; }
     if (html !== lastSubHtml) { el.innerHTML = html; lastSubHtml = html; }
   }
   (function loop() {
-    if (playerOpen && P && P.subSel) renderSubs(false);
+    if (playerOpen && P && P.subSel) { renderSubs(false); driveAss(); }
     requestAnimationFrame(loop);
   })();
 
