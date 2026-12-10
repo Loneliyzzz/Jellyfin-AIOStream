@@ -6,6 +6,7 @@ using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using MediaBrowser.Controller.MediaEncoding;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Http.Features;
 using Microsoft.Extensions.Logging;
 
 namespace Jellyfin.Plugin.AioStream;
@@ -662,37 +663,60 @@ public sealed class MediaTools
     /// Sends this response straight to the connection. A server middleware (usually another plugin's, to
     /// edit pages) may swap the response body for an in-memory buffer that it copies out only when the
     /// request ends: a stream then reaches the browser only when it stops, or when the buffer hits its
-    /// 2 GB limit, which shows as remuxes taking half a minute or more to start. ASP.NET keeps the body
-    /// it replaced (<see cref="StreamResponseBodyFeature.PriorFeature"/>),
-    /// so this restores the innermost one for this response; the middleware's buffer then stays empty.
+    /// 2 GB limit, which shows as remuxes taking half a minute or more to start. Plugins' middleware
+    /// runs outside Jellyfin's own, so such a buffer usually sits under Jellyfin's response compression
+    /// and can't be unwrapped layer by layer. Kestrel's connection is itself the bottom body feature (and
+    /// the feature collection), so this takes it from there; the layers above then stay empty.
     /// </summary>
     internal static void Unbuffer(HttpResponse response)
     {
         var features = response.HttpContext.Features;
-        var body = features.Get<Microsoft.AspNetCore.Http.Features.IHttpResponseBodyFeature>();
-        var skipped = new List<string>();
-        while (body is StreamResponseBodyFeature wrapped && wrapped.PriorFeature != null)
+        var current = features.Get<IHttpResponseBodyFeature>();
+        IHttpResponseBodyFeature? bottom = features as IHttpResponseBodyFeature;
+        if (bottom == null)
         {
-            skipped.Add(wrapped.Stream.GetType().FullName ?? "?");
-            body = wrapped.PriorFeature;
-        }
-
-        if (skipped.Count > 0 && body != null && !response.HasStarted)
-        {
-            features.Set(body);
-            if (Interlocked.Exchange(ref s_unwrapLogged, 1) == 0)
+            // Not Kestrel: undo what replaced the body through HttpResponse.Body, as far as that goes.
+            bottom = current;
+            while (bottom is StreamResponseBodyFeature wrapped && wrapped.PriorFeature != null)
             {
-                s_log?.LogWarning(
-                    "AIO Stream: another part of the server was holding back responses ({Streams}); AIO Stream's video and subtitle streams now go around it",
-                    string.Join(", ", skipped));
+                bottom = wrapped.PriorFeature;
             }
         }
-        else if (body?.Stream is MemoryStream && Interlocked.Exchange(ref s_unwrapLogged, 1) == 0)
+
+        if (bottom != null && current != null && !ReferenceEquals(bottom, current) && !response.HasStarted)
         {
-            s_log?.LogWarning("AIO Stream: another part of the server holds responses in memory until they end, so remuxed playback can only start after a long wait");
+            features.Set(bottom);
+            if (Interlocked.Exchange(ref s_unwrapLogged, 1) == 0)
+            {
+                s_log?.LogInformation(
+                    "AIO Stream: video and subtitle streams go straight to the connection, past {Layers}",
+                    Describe(current, bottom));
+            }
         }
 
-        body?.DisableBuffering();
+        bottom?.DisableBuffering();
+    }
+
+    /// <summary>The response layers above Kestrel's, for the log: e.g. "ResponseCompressionBody".</summary>
+    private static string Describe(IHttpResponseBodyFeature top, IHttpResponseBodyFeature bottom)
+    {
+        var names = new List<string>();
+        IHttpResponseBodyFeature? layer = top;
+        while (layer != null && !ReferenceEquals(layer, bottom) && names.Count < 8)
+        {
+            if (layer is StreamResponseBodyFeature wrapped)
+            {
+                names.Add(wrapped.Stream.GetType().Name);
+                layer = wrapped.PriorFeature;
+            }
+            else
+            {
+                names.Add(layer.GetType().Name);
+                break;
+            }
+        }
+
+        return string.Join(" > ", names);
     }
 
     private async Task<bool> PipeAsync(string exe, List<string> args, HttpResponse response, string kind, StreamTicket ticket, double start, CancellationToken ct, ReadProgress? progress = null)
