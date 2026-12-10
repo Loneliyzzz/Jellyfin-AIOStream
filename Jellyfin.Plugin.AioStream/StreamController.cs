@@ -540,7 +540,7 @@ public class StreamController : ControllerBase
             string? id = await _media.StartHlsAsync(st, t, a, transcode, player, RemuxBitrate(b), ct).ConfigureAwait(false);
             return id == null
                 ? Problem("The server's ffmpeg couldn't " + (transcode ? "convert" : "repackage") + " this source.", statusCode: StatusCodes.Status502BadGateway)
-                : Content(new JsonObject { ["id"] = id }.ToJsonString(), MediaTypeNames.Application.Json);
+                : Content(new JsonObject { ["id"] = id, ["playlist"] = _media.Hls(id)?.MasterPlaylist() != null ? "master.m3u8" : "index.m3u8" }.ToJsonString(), MediaTypeNames.Application.Json);
         }
         catch (HttpRequestException ex)
         {
@@ -579,6 +579,14 @@ public class StreamController : ControllerBase
             }
 
             return Content(playlist, "application/vnd.apple.mpegurl");
+        }
+
+        if (file == "master.m3u8")
+        {
+            Response.Headers.CacheControl = "no-cache, no-store";
+            string? master = hls.MasterPlaylist();
+            LogHlsRequest(id, "the master playlist" + (master == null ? " (not there)" : " (" + hls.Codecs + ")"));
+            return master != null ? Content(master, "application/vnd.apple.mpegurl") : NotFound();
         }
 
         if (file == "init.mp4")

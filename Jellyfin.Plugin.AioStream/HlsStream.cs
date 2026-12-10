@@ -48,6 +48,8 @@ public sealed class HlsStream : IDisposable
     private readonly List<Segment> _segments = new();
     private readonly TaskCompletionSource<bool> _ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private byte[]? _init;
+    private string? _codecs;
+    private string? _resolution;
     private bool _ended;
     private int _requested = -1;
     private int _playlistRequests;
@@ -149,6 +151,55 @@ public sealed class HlsStream : IDisposable
             {
                 return _repeats;
             }
+        }
+    }
+
+    /// <summary>The RFC 6381 codecs of an MP4 stream (as in "hvc1.2.4.L120.90,mp4a.40.2"), once its init segment is in.</summary>
+    public string? Codecs
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return _codecs;
+            }
+        }
+    }
+
+    /// <summary>
+    /// A multivariant playlist with the one stream, declaring its codecs, bitrate and size, as Jellyfin's own HLS
+    /// starts: without one, Apple's players guess, and may not take HEVC in MP4. Null when the codecs aren't known.
+    /// </summary>
+    public string? MasterPlaylist()
+    {
+        Touch();
+        lock (_lock)
+        {
+            if (_codecs == null || _segments.Count == 0)
+            {
+                return null;
+            }
+
+            double peak = 0, bits = 0, seconds = 0;
+            foreach (Segment seg in _segments.Where(x => x.Duration > 0.5))
+            {
+                peak = Math.Max(peak, seg.Bytes * 8 / seg.Duration);
+                bits += seg.Bytes * 8;
+                seconds += seg.Duration;
+            }
+
+            long average = seconds > 0 ? (long)(bits / seconds) : 0;
+            long bandwidth = Math.Max((long)(peak * 1.2), average + 1);
+            var sb = new StringBuilder("#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-INDEPENDENT-SEGMENTS\n#EXT-X-STREAM-INF:BANDWIDTH=");
+            sb.Append(bandwidth.ToString(CultureInfo.InvariantCulture))
+                .Append(",AVERAGE-BANDWIDTH=").Append(average.ToString(CultureInfo.InvariantCulture))
+                .Append(",CODECS=\"").Append(_codecs).Append('"');
+            if (_resolution != null)
+            {
+                sb.Append(",RESOLUTION=").Append(_resolution);
+            }
+
+            return sb.Append("\nindex.m3u8\n").ToString();
         }
     }
 
@@ -483,6 +534,7 @@ public sealed class HlsStream : IDisposable
                         lock (_lock)
                         {
                             _init = initParts.SelectMany(b => b).ToArray();
+                            (_codecs, _resolution) = Mp4.Codecs(box);
                         }
 
                         break;
@@ -563,6 +615,8 @@ public sealed class HlsStream : IDisposable
         {
             _segments.Clear();
             _init = null;
+            _codecs = null;
+            _resolution = null;
             _requested = -1;
         }
 
@@ -606,7 +660,16 @@ public sealed class HlsStream : IDisposable
         int count;
         lock (_lock)
         {
-            _segments.Add(new Segment(index, start, length));
+            long bytes = 0;
+            try
+            {
+                bytes = new FileInfo(PathOf(index)).Length;
+            }
+            catch (IOException)
+            {
+            }
+
+            _segments.Add(new Segment(index, start, length) { Bytes = bytes });
             count = _segments.Count;
             Trim();
         }
@@ -724,6 +787,8 @@ public sealed class HlsStream : IDisposable
         public double Duration { get; }
 
         public bool Deleted { get; set; }
+
+        public long Bytes { get; init; }
     }
 }
 
@@ -887,6 +952,169 @@ internal static class Mp4
         }
 
         return (double)total / video.Timescale;
+    }
+
+    /// <summary>
+    /// The codecs of a moov box's tracks as RFC 6381 strings, joined with commas (as HLS's CODECS attribute takes
+    /// them), and the video's size as "1920x1080". Null when a track's codec can't be named.
+    /// </summary>
+    public static (string? Codecs, string? Resolution) Codecs(byte[] moov)
+    {
+        try
+        {
+            var codecs = new List<string>();
+            string? resolution = null;
+            foreach ((int Start, int End) trak in Children(moov, 8, moov.Length, "trak"))
+            {
+                foreach ((int Start, int End) stsd in Descend(moov, trak, "mdia", "minf", "stbl", "stsd"))
+                {
+                    foreach ((string type, int start, int end) in Boxes(moov, stsd.Start + 8, stsd.End))
+                    {
+                        if (type is "hvc1" or "hev1" or "avc1" or "avc3")
+                        {
+                            resolution = string.Create(CultureInfo.InvariantCulture, $"{moov[start + 24] << 8 | moov[start + 25]}x{moov[start + 26] << 8 | moov[start + 27]}");
+                            string? name = null;
+                            foreach ((string inner, int cs, int ce) in Boxes(moov, start + 78, end))
+                            {
+                                name ??= inner == "hvcC" ? Hevc(type, moov, cs) : inner == "avcC" ? string.Create(CultureInfo.InvariantCulture, $"{type}.{moov[cs + 1]:X2}{moov[cs + 2]:X2}{moov[cs + 3]:X2}") : null;
+                            }
+
+                            codecs.Add(name ?? throw new InvalidDataException("No codec configuration."));
+                        }
+                        else if (type == "mp4a")
+                        {
+                            int aot = 2;
+                            foreach ((string inner, int cs, int ce) in Boxes(moov, start + 28, end))
+                            {
+                                if (inner == "esds")
+                                {
+                                    aot = AudioObjectType(moov, cs + 4, ce) ?? aot;
+                                }
+                            }
+
+                            codecs.Add("mp4a.40." + aot.ToString(CultureInfo.InvariantCulture));
+                        }
+                        else
+                        {
+                            return (null, null);
+                        }
+
+                        break;
+                    }
+                }
+            }
+
+            return codecs.Count == 0 ? (null, null) : (string.Join(',', codecs), resolution);
+        }
+        catch (Exception ex) when (ex is InvalidDataException or IndexOutOfRangeException)
+        {
+            return (null, null);
+        }
+    }
+
+    /// <summary>"hvc1.2.4.L120.90" from an hvcC box's contents (ISO/IEC 14496-15 annex E).</summary>
+    private static string Hevc(string type, byte[] b, int c)
+    {
+        int space = b[c + 1] >> 6, tier = b[c + 1] >> 5 & 1, profile = b[c + 1] & 0x1F;
+        uint compatibility = U32(b, c + 2), reversed = 0;
+        for (int i = 0; i < 32; i++)
+        {
+            reversed |= (compatibility >> i & 1) << (31 - i);
+        }
+
+        var sb = new StringBuilder(type).Append('.');
+        if (space > 0)
+        {
+            sb.Append((char)('A' + space - 1));
+        }
+
+        sb.Append(profile.ToString(CultureInfo.InvariantCulture)).Append('.').Append(reversed.ToString("X", CultureInfo.InvariantCulture))
+            .Append('.').Append(tier == 1 ? 'H' : 'L').Append(b[c + 12].ToString(CultureInfo.InvariantCulture));
+        int last = 5;
+        while (last >= 0 && b[c + 6 + last] == 0)
+        {
+            last--;
+        }
+
+        for (int i = 0; i <= last; i++)
+        {
+            sb.Append('.').Append(b[c + 6 + i].ToString("X2", CultureInfo.InvariantCulture));
+        }
+
+        return sb.ToString();
+    }
+
+    /// <summary>The AAC audio object type in an esds box's descriptors (2 = AAC-LC, 5 = HE-AAC...), if found.</summary>
+    private static int? AudioObjectType(byte[] b, int p, int end)
+    {
+        while (p < end - 2)
+        {
+            int tag = b[p++], size = 0;
+            for (int i = 0; i < 4; i++)
+            {
+                int x = b[p++];
+                size = size << 7 | (x & 0x7F);
+                if ((x & 0x80) == 0)
+                {
+                    break;
+                }
+            }
+
+            switch (tag)
+            {
+                case 0x03: // ES descriptor: id, flags and what they announce, then the decoder config
+                    int flags = b[p + 2];
+                    p += 3 + ((flags & 0x80) != 0 ? 2 : 0);
+                    p += (flags & 0x40) != 0 ? 1 + b[p] : 0;
+                    p += (flags & 0x20) != 0 ? 2 : 0;
+                    break;
+                case 0x04: // decoder config: object type, stream type, buffer, bitrates, then the specific info
+                    if (b[p] != 0x40)
+                    {
+                        return null;
+                    }
+
+                    p += 13;
+                    break;
+                case 0x05:
+                    int aot = b[p] >> 3;
+                    return aot == 31 ? 32 + ((b[p] & 7) << 3 | b[p + 1] >> 5) : aot;
+                default:
+                    p += size;
+                    break;
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>The boxes nested along a path of types under a box's contents.</summary>
+    private static IEnumerable<(int Start, int End)> Descend(byte[] b, (int Start, int End) from, params string[] types)
+    {
+        IEnumerable<(int Start, int End)> level = [from];
+        foreach (string type in types)
+        {
+            level = level.SelectMany(x => Children(b, x.Start, x.End, type)).ToList();
+        }
+
+        return level;
+    }
+
+    /// <summary>Every box directly inside bytes <paramref name="start"/> to <paramref name="end"/>, with its type and contents' bounds.</summary>
+    private static IEnumerable<(string Type, int Start, int End)> Boxes(byte[] b, int start, int end)
+    {
+        int p = start;
+        while (p <= end - 8)
+        {
+            long size = U32(b, p);
+            if (size < 8 || size > end - p)
+            {
+                yield break;
+            }
+
+            yield return (Encoding.ASCII.GetString(b, p + 4, 4), p + 8, p + (int)size);
+            p += (int)size;
+        }
     }
 
     public static uint U32(byte[] b, int offset)

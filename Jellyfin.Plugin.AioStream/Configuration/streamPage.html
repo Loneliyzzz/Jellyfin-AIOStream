@@ -3343,7 +3343,7 @@ body.pseudoFs .playerFrame { z-index: 1000; }
       }).then(function (j) {
         go.pending = false;
         if (!P || P.seq !== my || P.hlsGo !== go) return stopHls(j.id);
-        setSource(BASE + '/AioStream/Hls/' + j.id + '/index.m3u8', mode, k, 0, j.id);
+        setSource(BASE + '/AioStream/Hls/' + j.id + '/' + (j.playlist === 'master.m3u8' ? 'master.m3u8' : 'index.m3u8'), mode, k, 0, j.id);
       }, function (e) {
         go.pending = false;
         if (!P || P.seq !== my || P.hlsGo !== go) return;
@@ -3391,7 +3391,7 @@ body.pseudoFs .playerFrame { z-index: 1000; }
   }
   // HEVC repackaged as HLS that this device's player couldn't play: later ones are converted straight away. The key
   // names the MP4 layout the server writes, so a new layout gets a new try.
-  var HEVC_HLS_KEY = 'aioStream.hevcHlsFails.2';
+  var HEVC_HLS_KEY = 'aioStream.hevcHlsFails.3';
   function remuxable(probe) {
     if (!HLS || !probe || !probe.video || probe.video.codec !== 'hevc') return true;
     try { return localStorage.getItem(HEVC_HLS_KEY) !== '1'; } catch (e) { return true; }
