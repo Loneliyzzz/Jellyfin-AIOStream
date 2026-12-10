@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Globalization;
 using System.Collections.Concurrent;
 using System.IO.Compression;
 using System.Text;
@@ -20,6 +21,9 @@ public sealed class MkvSubtitles
     private const uint EbmlId = 0x1A45DFA3, SegmentId = 0x18538067, SeekHeadId = 0x114D9B74, InfoId = 0x1549A966, TracksId = 0x1654AE6B;
     private const uint CuesId = 0x1C53BB6B, AttachmentsId = 0x1941A469, ClusterId = 0x1F43B675;
     private const int HeadBytes = 512 * 1024;
+
+    /// <summary>A cached start this long is used as it is rather than read up to <see cref="HeadBytes"/>.</summary>
+    private const int MinCachedHead = 16 * 1024;
     private const int MaxElement = 64 * 1024 * 1024;
     private const int MaxAttachments = 160 * 1024 * 1024;
 
@@ -162,6 +166,33 @@ public sealed class MkvSubtitles
         return await task.WaitAsync(ct).ConfigureAwait(false);
     }
 
+    /// <summary>
+    /// Starts reading the file's index, and with <paramref name="fonts"/> its attached fonts when it has
+    /// ASS subtitles, without waiting: called while the file is probed, so that by the time the page has
+    /// picked a subtitle track (after the probe) the slow part is already done.
+    /// </summary>
+    public void Warm(StreamTicket ticket, bool fonts)
+    {
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                // The probe reads the start of the file first: use its copy instead of a second request.
+                await _cache.WaitForHeadAsync(ticket, HeadBytes, TimeSpan.FromSeconds(10), CancellationToken.None).ConfigureAwait(false);
+                MkvFile? file = await FileAsync(ticket, CancellationToken.None).ConfigureAwait(false);
+                if (fonts && file != null && file.HasAttachments && file.Subtitles.Any(t => t.Kind == "ass"))
+                {
+                    await FontsAsync(ticket, CancellationToken.None).ConfigureAwait(false);
+                }
+            }
+            catch (Exception ex)
+            {
+                // Only a head start: the page's own requests try again and report what went wrong.
+                _log.LogDebug(ex, "AIO Stream: reading the subtitle index ahead failed");
+            }
+        });
+    }
+
     // ---------------------------------------------------------------- opening
 
     private async Task<MkvFile?> FileAsync(StreamTicket ticket, CancellationToken ct)
@@ -202,9 +233,11 @@ public sealed class MkvSubtitles
             if (file != null)
             {
                 _log.LogInformation(
-                    "AIO Stream: read the subtitle index of {File} in {Seconds:0.0} s: {Tracks}",
+                    "AIO Stream: read the subtitle index of {File} in {Seconds:0.0} s (start {Head:0.0} s, then {Reads}): {Tracks}",
                     ticket.Filename ?? "the stream",
                     clock.Elapsed.TotalSeconds,
+                    file.HeadSeconds,
+                    file.OpenReads.Length > 0 ? file.OpenReads : "nothing more",
                     string.Join(", ", file.Subtitles.Select(t => $"{t.Codec} {t.Cues.Count} lines")));
             }
 
@@ -221,7 +254,12 @@ public sealed class MkvSubtitles
 
     private async Task<MkvFile?> OpenAsync(StreamTicket ticket, CancellationToken ct)
     {
-        byte[] head = await _cache.ReadAsync(ticket, 0, HeadBytes, ct).ConfigureAwait(false);
+        // What of the start is cached already (by the probe) is enough when it's a fair amount: elements past
+        // it are read when needed. With fonts at the start that's everything up to them, where the probe stops.
+        var headClock = System.Diagnostics.Stopwatch.StartNew();
+        int cached = _cache.CachedHeadLength(ticket);
+        byte[] head = await _cache.ReadAsync(ticket, 0, cached >= MinCachedHead ? Math.Min(HeadBytes, cached) : HeadBytes, ct).ConfigureAwait(false);
+        double headSeconds = headClock.Elapsed.TotalSeconds;
         var reader = new Reader(this, ticket, head);
         if (!Ebml.Header(head, 0, head.Length, out uint id, out long size, out int hl) || id != EbmlId || size < 0)
         {
@@ -251,94 +289,121 @@ public sealed class MkvSubtitles
 
         long segStart = segment.Value.Data;
         long segEnd = segment.Value.Size < 0 ? long.MaxValue : segStart + segment.Value.Size;
-        var file = new MkvFile { SegmentStart = segStart };
+        var file = new MkvFile { SegmentStart = segStart, HeadSeconds = headSeconds };
         var seeks = new Dictionary<uint, long>();
         long? tracksAt = null, infoAt = null, cuesAt = null;
         var seekHeads = new Queue<long>();
         var visited = new HashSet<long>();
 
-        // The top level up to the first cluster: what's at the start is in the head already.
+        // The top level up to the first cluster. First only as far as the head reaches: every element past
+        // it costs a request (after attachments near the start, one round trip each), and the SeekHead found
+        // here says where the rest is. Files without one are walked further below.
         pos = segStart;
-        for (int n = 0; n < 256 && pos < segEnd; n++)
+        bool walkEnded = false;
+        async Task WalkAsync(bool pastHead)
         {
-            var el = await reader.HeaderAsync(pos, ct).ConfigureAwait(false);
-            if (el == null || el.Value.Id == ClusterId)
+            for (int n = 0; n < 256 && pos < segEnd; n++)
             {
-                break;
-            }
-
-            (uint eid, long data, long esize) = el.Value;
-            switch (eid)
-            {
-                case SeekHeadId: seekHeads.Enqueue(pos - segStart); break;
-                case InfoId: infoAt ??= pos - segStart; break;
-                case TracksId: tracksAt ??= pos - segStart; break;
-                case CuesId: cuesAt ??= pos - segStart; break;
-                case AttachmentsId: file.AttachmentsAt = data; file.AttachmentsSize = esize; break;
-            }
-
-            if (esize < 0)
-            {
-                break;
-            }
-
-            pos = data + esize;
-        }
-
-        while (seekHeads.Count > 0)
-        {
-            long at = seekHeads.Dequeue();
-            if (!visited.Add(at))
-            {
-                continue;
-            }
-
-            byte[]? body = await reader.ElementAsync(segStart + at, SeekHeadId, 1024 * 1024, ct).ConfigureAwait(false);
-            if (body == null)
-            {
-                continue;
-            }
-
-            foreach (var seek in Ebml.Children(body, 0, body.Length).Where(c => c.Id == 0x4DBB))
-            {
-                uint sid = 0;
-                long spos = -1;
-                foreach (var f in Ebml.Children(body, seek.Data, seek.End))
+                if (!pastHead && pos + 12 > head.Length)
                 {
-                    if (f.Id == 0x53AB)
-                    {
-                        sid = (uint)Ebml.UInt(body, f.Data, f.End);
-                    }
-                    else if (f.Id == 0x53AC)
-                    {
-                        spos = (long)Ebml.UInt(body, f.Data, f.End);
-                    }
+                    return;
                 }
 
-                if (spos < 0)
+                var el = await reader.HeaderAsync(pos, ct).ConfigureAwait(false);
+                if (el == null || el.Value.Id == ClusterId)
+                {
+                    walkEnded = true;
+                    return;
+                }
+
+                (uint eid, long data, long esize) = el.Value;
+                switch (eid)
+                {
+                    case SeekHeadId: seekHeads.Enqueue(pos - segStart); break;
+                    case InfoId: infoAt ??= pos - segStart; break;
+                    case TracksId: tracksAt ??= pos - segStart; break;
+                    case CuesId: cuesAt ??= pos - segStart; break;
+                    case AttachmentsId: file.AttachmentsAt = data; file.AttachmentsSize = esize; break;
+                }
+
+                if (esize < 0)
+                {
+                    walkEnded = true;
+                    return;
+                }
+
+                pos = data + esize;
+            }
+
+            walkEnded = true;
+        }
+
+        async Task ReadSeekHeadsAsync()
+        {
+            while (seekHeads.Count > 0)
+            {
+                long at = seekHeads.Dequeue();
+                if (!visited.Add(at))
                 {
                     continue;
                 }
 
-                if (sid == SeekHeadId)
+                byte[]? body = await reader.ElementAsync(segStart + at, SeekHeadId, 1024 * 1024, ct).ConfigureAwait(false);
+                if (body == null)
                 {
-                    seekHeads.Enqueue(spos);
+                    continue;
                 }
-                else
+
+                foreach (var seek in Ebml.Children(body, 0, body.Length).Where(c => c.Id == 0x4DBB))
                 {
-                    seeks.TryAdd(sid, spos);
+                    uint sid = 0;
+                    long spos = -1;
+                    foreach (var f in Ebml.Children(body, seek.Data, seek.End))
+                    {
+                        if (f.Id == 0x53AB)
+                        {
+                            sid = (uint)Ebml.UInt(body, f.Data, f.End);
+                        }
+                        else if (f.Id == 0x53AC)
+                        {
+                            spos = (long)Ebml.UInt(body, f.Data, f.End);
+                        }
+                    }
+
+                    if (spos < 0)
+                    {
+                        continue;
+                    }
+
+                    if (sid == SeekHeadId)
+                    {
+                        seekHeads.Enqueue(spos);
+                    }
+                    else
+                    {
+                        seeks.TryAdd(sid, spos);
+                    }
                 }
             }
+
+            infoAt ??= seeks.TryGetValue(InfoId, out long i1) ? i1 : null;
+            tracksAt ??= seeks.TryGetValue(TracksId, out long t1) ? t1 : null;
+            cuesAt ??= seeks.TryGetValue(CuesId, out long c1) ? c1 : null;
         }
 
-        infoAt ??= seeks.TryGetValue(InfoId, out long i1) ? i1 : null;
-        tracksAt ??= seeks.TryGetValue(TracksId, out long t1) ? t1 : null;
-        cuesAt ??= seeks.TryGetValue(CuesId, out long c1) ? c1 : null;
-        if (file.AttachmentsAt < 0 && seeks.TryGetValue(AttachmentsId, out long a1)
-            && await reader.HeaderAsync(segStart + a1, ct).ConfigureAwait(false) is { Id: AttachmentsId } att && att.Size >= 0)
+        await WalkAsync(false).ConfigureAwait(false);
+        await ReadSeekHeadsAsync().ConfigureAwait(false);
+        if (!walkEnded && (tracksAt == null || cuesAt == null))
         {
-            file.AttachmentsAt = att.Data;
-            file.AttachmentsSize = att.Size;
+            // No SeekHead (or it doesn't list them): walk on past the head after all.
+            await WalkAsync(true).ConfigureAwait(false);
+            await ReadSeekHeadsAsync().ConfigureAwait(false);
+        }
+
+        // Where the attachments are is looked up when the fonts are read (ReadFontsAsync), not here.
+        if (file.AttachmentsAt < 0 && seeks.TryGetValue(AttachmentsId, out long a1))
+        {
+            file.AttachmentsSeek = segStart + a1;
         }
 
         if (tracksAt == null || cuesAt == null)
@@ -433,6 +498,7 @@ public sealed class MkvSubtitles
             track.MsPerTick = msPerTick;
         }
 
+        file.OpenReads = string.Join(", ", reader.Reads);
         return file;
     }
 
@@ -777,6 +843,30 @@ public sealed class MkvSubtitles
     private async Task<FontSet?> ReadFontsAsync(StreamTicket ticket, MkvFile file)
     {
         var set = new FontSet();
+        if (file.AttachmentsAt < 0 && file.AttachmentsSeek > 0)
+        {
+            try
+            {
+                using var hcts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+                byte[] h = await _cache.ReadAsync(ticket, file.AttachmentsSeek, 16, hcts.Token).ConfigureAwait(false);
+                if (Ebml.Header(h, 0, h.Length, out uint aid, out long asize, out int ahl) && aid == AttachmentsId && asize >= 0)
+                {
+                    file.AttachmentsAt = file.AttachmentsSeek + ahl;
+                    file.AttachmentsSize = asize;
+                }
+            }
+            catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException or IOException)
+            {
+                _log.LogInformation("AIO Stream: couldn't find the file's fonts: {Message}", ex.Message);
+                lock (file)
+                {
+                    file.Fonts = null; // try again next time
+                }
+
+                return null;
+            }
+        }
+
         if (file.AttachmentsAt < 0 || file.AttachmentsSize <= 0)
         {
             return set;
@@ -868,6 +958,17 @@ public sealed class MkvSubtitles
             _head = head;
         }
 
+        /// <summary>Reads outside the head (each may cost a request to the source) and the time they took, for the log.</summary>
+        public List<string> Reads { get; } = [];
+
+        private async Task<byte[]> ReadAsync(long at, int length, CancellationToken ct)
+        {
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            byte[] b = await _owner._cache.ReadAsync(_ticket, at, length, ct).ConfigureAwait(false);
+            Reads.Add(string.Create(CultureInfo.InvariantCulture, $"{at / 1048576.0:0.#} MB {clock.Elapsed.TotalSeconds:0.0} s"));
+            return b;
+        }
+
         public async Task<(uint Id, long Data, long Size)?> HeaderAsync(long at, CancellationToken ct)
         {
             byte[] b;
@@ -879,7 +980,7 @@ public sealed class MkvSubtitles
             }
             else
             {
-                b = await _owner._cache.ReadAsync(_ticket, at, 16, ct).ConfigureAwait(false);
+                b = await ReadAsync(at, 16, ct).ConfigureAwait(false);
                 offset = 0;
             }
 
@@ -901,7 +1002,7 @@ public sealed class MkvSubtitles
                 return _head[(int)data..(int)(data + size)];
             }
 
-            byte[] body = await _owner._cache.ReadAsync(_ticket, data, (int)size, ct).ConfigureAwait(false);
+            byte[] body = await ReadAsync(data, (int)size, ct).ConfigureAwait(false);
             return body.Length == size ? body : null;
         }
     }
@@ -962,6 +1063,16 @@ internal sealed class MkvFile
     public long AttachmentsAt { get; set; } = -1;
 
     public long AttachmentsSize { get; set; }
+
+    /// <summary>Where the SeekHead says the attachments element starts (its header), when it wasn't walked past.</summary>
+    public long AttachmentsSeek { get; set; } = -1;
+
+    public bool HasAttachments => AttachmentsAt > 0 || AttachmentsSeek > 0;
+
+    /// <summary>For the log: how long the start of the file took, and the reads after it.</summary>
+    public double HeadSeconds { get; init; }
+
+    public string OpenReads { get; set; } = string.Empty;
 
     /// <summary>Reads at once beside the video, so the source doesn't slow the picture down.</summary>
     public SemaphoreSlim Reads { get; } = new(6, 6);

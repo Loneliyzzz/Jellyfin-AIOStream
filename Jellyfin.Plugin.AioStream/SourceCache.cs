@@ -363,6 +363,50 @@ public sealed class SourceCache : IDisposable
         await body.FlushAsync(ct).ConfigureAwait(false);
     }
 
+    /// <summary>
+    /// Waits, up to <paramref name="max"/>, until another reader (the probe) has brought the first
+    /// <paramref name="bytes"/> of the file into the cache, so reading them costs no request of its own.
+    /// Gives up early once that reader has stopped reading the start, or the source failed.
+    /// </summary>
+    public async Task WaitForHeadAsync(StreamTicket ticket, int bytes, TimeSpan max, CancellationToken ct)
+    {
+        Entry e = EntryFor(ticket);
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        long seen = -1;
+        TimeSpan grew = TimeSpan.Zero;
+        while (clock.Elapsed < max && e.Error == null)
+        {
+            long have = e.Head.End, size = Volatile.Read(ref e.Size);
+            if (have >= bytes || (size >= 0 && have >= size))
+            {
+                return;
+            }
+
+            // ffmpeg skips attachments at the start (AttachmentHider), so the probe brings the start only up to
+            // them: everything before them (and their header) is all a reader of the index needs from there.
+            if (e.Layout is { Patch: not null } layout && have >= layout.At + 16)
+            {
+                return;
+            }
+
+            if (have != seen)
+            {
+                seen = have;
+                grew = clock.Elapsed;
+            }
+            else if (have > 0 && clock.Elapsed - grew > TimeSpan.FromSeconds(1))
+            {
+                return; // the reader moved on: the rest is read on its own
+            }
+
+            await Task.Delay(50, ct).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>How much of the start of the file is in memory already (0 if none).</summary>
+    public int CachedHeadLength(StreamTicket ticket)
+        => _entries.TryGetValue(ticket.Id, out Entry? e) ? (int)Math.Min(int.MaxValue, e.Head.End) : 0;
+
     /// <summary>Why the source couldn't be read last time, if it couldn't.</summary>
     public string? ErrorFor(StreamTicket ticket) => _entries.TryGetValue(ticket.Id, out Entry? e) ? e.Error : null;
 
@@ -378,6 +422,29 @@ public sealed class SourceCache : IDisposable
         if (length <= 0)
         {
             return [];
+        }
+
+        // The end of the file is being fetched already (WarmTail, during the probe): a read of the MKV index
+        // there waits for it and then comes from the cache, rather than paying for a request of its own.
+        if (_entries.TryGetValue(ticket.Id, out Entry? e))
+        {
+            Task? loading;
+            lock (e.Gate)
+            {
+                loading = e.TailLoading;
+            }
+
+            long size = Volatile.Read(ref e.Size);
+            if (loading != null && size >= 0 && start >= size - TailMax)
+            {
+                try
+                {
+                    await loading.WaitAsync(TimeSpan.FromSeconds(20), ct).ConfigureAwait(false);
+                }
+                catch (TimeoutException)
+                {
+                }
+            }
         }
 
         using var buffer = new MemoryStream(Math.Min(length, 4 * 1024 * 1024));

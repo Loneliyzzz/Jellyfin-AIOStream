@@ -280,12 +280,19 @@ public class StreamController : ControllerBase
     [HttpGet("Probe/{ticket}")]
     [AllowAnonymous]
     [Produces(MediaTypeNames.Application.Json)]
-    public async Task<ActionResult> Probe([FromRoute] string ticket, CancellationToken ct)
+    public async Task<ActionResult> Probe([FromRoute] string ticket, [FromQuery] int sub, CancellationToken ct)
     {
         StreamTicket? t = _tickets.Get(ticket);
         if (t == null || t.IsSubtitle)
         {
             return NotFound();
+        }
+
+        // sub=1: the page will likely show embedded subtitles, sub=2: drawn with libass (fonts too). Reading
+        // the file's subtitle index takes a few round trips to the source: do it alongside the probe.
+        if (sub > 0)
+        {
+            _mkv.Warm(t, sub > 1);
         }
 
         try

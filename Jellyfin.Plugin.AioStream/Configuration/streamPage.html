@@ -2502,7 +2502,7 @@ a.sectionTitle:hover { color: var(--accent); }
     P.kf = CONFIG.probe && CONFIG.remux && at >= 1 ? { ticket: s.ticket, at: at, promise: keyframeAt(s.ticket, at) } : null;
     if (CONFIG.probe && !s.__probe && !early) setTimeout(function () { if (P && P.seq === my && P.stream === s && !('__probe' in s)) setStatus('Reading file info…', true); }, 2500);
     var probeP = CONFIG.probe
-      ? (s.__probe ? Promise.resolve(s.__probe) : fetchWithin(BASE + '/AioStream/Probe/' + encodeURIComponent(s.ticket), 50000)
+      ? (s.__probe ? Promise.resolve(s.__probe) : fetchWithin(BASE + '/AioStream/Probe/' + encodeURIComponent(s.ticket) + subWarmQuery(), 50000)
         .then(function (r) { if (!r.ok) log('probe failed: HTTP ' + r.status); return r.ok ? r.json() : null; })
         .catch(function (e) { log('probe failed:', e && e.name === 'AbortError' ? 'timed out' : (e && e.message)); return null; }))
       : Promise.resolve(null);
@@ -3728,6 +3728,16 @@ a.sectionTitle:hover { color: var(--accent); }
   function canDrawAss() {
     return !!(CONFIG && CONFIG.jassub) && typeof Worker === 'function' && typeof WebAssembly === 'object' && typeof OffscreenCanvas === 'function' &&
       typeof HTMLCanvasElement.prototype.transferControlToOffscreen === 'function';
+  }
+  /**
+   * Tells the probe whether subtitles will likely be shown (the viewer's settings for this show), so the
+   * server reads the file's subtitle index, and the fonts when they'll be drawn with libass, alongside it.
+   */
+  function subWarmQuery() {
+    if (!CONFIG.subIndex || !CONFIG.embeddedSubs || !P) return '';
+    var prefs = userPrefs(), mine = trackPrefs(P.info.metaId).sub;
+    if (mine === 'off' || (!mine && prefs.mode === 'None')) return '';
+    return '?sub=' + (assStyled() && canDrawAss() ? 2 : 1);
   }
   function probedSub(index) { return ((P && P.probe && P.probe.subs) || []).filter(function (s) { return s.index === index; })[0]; }
   function isAssSub(sel) { var s = sel && sel.kind === 'embedded' && probedSub(sel.index); return !!s && /^(ass|ssa)$/.test(s.codec); }
