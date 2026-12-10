@@ -290,7 +290,7 @@ public sealed class MediaTools
     {
         string ffmpeg = _paths.Ffmpeg ?? throw new InvalidOperationException("Jellyfin's ffmpeg wasn't found.");
         var session = new PlaybackSession(ticket.Id, start, new CancellationTokenSource());
-        var hls = new HlsStream(Path.Combine(SubtitleDir, "hls-" + session.Id));
+        var hls = new HlsStream(Path.Combine(SubtitleDir, "hls-" + session.Id), HlsAsTs(ticket, transcodeVideo));
         session.Hls = hls;
         List<string> subtitleArgs = SubtitleArgs(ticket, session);
         CancelPrevious(_sessions, player, session);
@@ -420,8 +420,24 @@ public sealed class MediaTools
     /// <summary>
     /// ffmpeg's arguments for a remux: video copied (or converted), the chosen audio track (as AAC unless it's
     /// stereo AAC already), as fragmented MP4 on stdout whose time 0 is source time <paramref name="start"/>.
-    /// For HLS, fragments start only at keyframes, so that segments can be cut between any two of them.
+    /// For HLS, MPEG-TS (see <see cref="HlsAsTs"/>), or MP4 fragments that start only at keyframes, so that
+    /// segments can be cut between any two of them.
     /// </summary>
+    /// <summary>
+    /// HLS as MPEG-TS, the format Apple's players handle best, for H.264 (converted video always is); HEVC as
+    /// fragmented MP4, the only way they take it.
+    /// </summary>
+    private static bool HlsAsTs(StreamTicket ticket, bool transcodeVideo)
+    {
+        if (transcodeVideo || ticket.Probe == null)
+        {
+            return true;
+        }
+
+        string codec = (JsonNode.Parse(ticket.Probe) as JsonObject)?["video"]?["codec"]?.GetValue<string>() ?? string.Empty;
+        return codec is not ("hevc" or "h265");
+    }
+
     private List<string> RemuxArgs(StreamTicket ticket, double start, int audio, bool transcodeVideo, long maxBitrate, HardwareChoice? hw, bool hls, out string kind)
     {
         JsonObject? probe = ticket.Probe == null ? null : JsonNode.Parse(ticket.Probe) as JsonObject;
@@ -479,12 +495,19 @@ public sealed class MediaTools
         args.AddRange([
             "-sn", "-dn", "-map_metadata", "-1", "-map_chapters", "-1", "-max_muxing_queue_size", "2048",
             "-output_ts_offset", (-start).ToString("0.###", CultureInfo.InvariantCulture),
-            "-f", "mp4", "-movflags", "frag_keyframe+empty_moov+default_base_moof",
         ]);
-        if (!hls)
+        if (hls && HlsAsTs(ticket, transcodeVideo))
         {
-            // Browsers playing the stream as it comes get data sooner with short fragments.
-            args.AddRange(["-frag_duration", "2000000"]);
+            args.AddRange(["-f", "mpegts"]);
+        }
+        else
+        {
+            args.AddRange(["-f", "mp4", "-movflags", "frag_keyframe+empty_moov+default_base_moof"]);
+            if (!hls)
+            {
+                // Browsers playing the stream as it comes get data sooner with short fragments.
+                args.AddRange(["-frag_duration", "2000000"]);
+            }
         }
 
         args.Add("pipe:1");

@@ -7,9 +7,9 @@ namespace Jellyfin.Plugin.AioStream;
 /// <summary>
 /// A repackaged (or converted) stream as HLS, for Apple's players: Safari, every browser on iOS and the Jellyfin
 /// iOS app play MP4 only when they can ask for byte ranges, which a stream ffmpeg is still writing can't offer.
-/// ffmpeg writes fragmented MP4 to a pipe as it does for other browsers, a new fragment at each video keyframe
-/// (frag_keyframe), and this cuts that into segments between fragments, listed in a playlist that grows as they
-/// are made. The pipe is read only while the stream is less than <see cref="Lookahead"/> seconds ahead of the
+/// ffmpeg writes MPEG-TS to a pipe (H.264: the format Apple's players handle best), or fragmented MP4 with a new
+/// fragment at each video keyframe (HEVC, which they take only in MP4), and this cuts it into segments at video
+/// keyframes, listed in a playlist that grows as they are made. The pipe is read only while the stream is less than <see cref="Lookahead"/> seconds ahead of the
 /// segment the player asked for last: like a browser that stops reading, that makes ffmpeg wait for the viewer
 /// instead of downloading the whole file to disk.
 /// </summary>
@@ -53,12 +53,21 @@ public sealed class HlsStream : IDisposable
     private int _playlistRequests;
     private int _initRequests;
     private int _segmentRequests;
+    private int _lastSegment = -1;
+    private int _repeats;
     private long _lastAccess = Environment.TickCount64;
 
-    public HlsStream(string folder)
+    public HlsStream(string folder, bool ts)
     {
         Folder = folder;
+        Ts = ts;
     }
+
+    /// <summary>MPEG-TS segments; otherwise fragmented MP4 ones, with an init segment.</summary>
+    public bool Ts { get; }
+
+    /// <summary>The segments' file extension.</summary>
+    public string Extension => Ts ? ".ts" : ".m4s";
 
     /// <summary>Where the segments are written.</summary>
     public string Folder { get; }
@@ -131,6 +140,18 @@ public sealed class HlsStream : IDisposable
         }
     }
 
+    /// <summary>How many times in a row the player has asked for the same segment (it can't use it when that keeps growing).</summary>
+    public int Repeats
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return _repeats;
+            }
+        }
+    }
+
     /// <summary>What the player has asked for so far, for the log.</summary>
     public string Requests
     {
@@ -166,11 +187,11 @@ public sealed class HlsStream : IDisposable
             sb.Append("#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:")
                 .Append(Math.Max(MinTargetDuration, (int)Math.Round(longest, MidpointRounding.AwayFromZero)).ToString(CultureInfo.InvariantCulture))
                 .Append("\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-PLAYLIST-TYPE:EVENT\n#EXT-X-START:TIME-OFFSET=0,PRECISE=YES\n")
-                .Append("#EXT-X-INDEPENDENT-SEGMENTS\n#EXT-X-MAP:URI=\"init.mp4\"\n");
+                .Append(Ts ? "#EXT-X-INDEPENDENT-SEGMENTS\n" : "#EXT-X-INDEPENDENT-SEGMENTS\n#EXT-X-MAP:URI=\"init.mp4\"\n");
             foreach (Segment s in _segments)
             {
                 sb.Append("#EXTINF:").Append(s.Duration.ToString("0.000", CultureInfo.InvariantCulture)).Append(",\n")
-                    .Append(s.Index.ToString(CultureInfo.InvariantCulture)).Append(".m4s\n");
+                    .Append(s.Index.ToString(CultureInfo.InvariantCulture)).Append(Extension).Append('\n');
             }
 
             if (_ended)
@@ -189,6 +210,8 @@ public sealed class HlsStream : IDisposable
         lock (_lock)
         {
             _segmentRequests++;
+            _repeats = index == _lastSegment ? _repeats + 1 : 1;
+            _lastSegment = index;
             if (index < 0 || index >= _segments.Count || _segments[index].Deleted)
             {
                 return null;
@@ -205,11 +228,165 @@ public sealed class HlsStream : IDisposable
     }
 
     /// <summary>
-    /// Reads ffmpeg's fragmented MP4 until it ends and returns how many segments it made (<paramref name="ready"/>
-    /// is called once there are enough to play). Throws <see cref="OperationCanceledException"/> once the player has
-    /// asked for nothing for <paramref name="idleLimit"/>.
+    /// Reads ffmpeg's output until it ends and returns how many segments it made (<paramref name="ready"/> is called
+    /// once there are enough to play). Throws <see cref="OperationCanceledException"/> once the player has asked for
+    /// nothing for <paramref name="idleLimit"/>.
     /// </summary>
-    public async Task<int> SegmentAsync(Stream input, TimeSpan idleLimit, Action? ready, CancellationToken ct)
+    public Task<int> SegmentAsync(Stream input, TimeSpan idleLimit, Action? ready, CancellationToken ct) =>
+        Ts ? SegmentTsAsync(input, idleLimit, ready, ct) : SegmentMp4Async(input, idleLimit, ready, ct);
+
+    /// <summary>
+    /// Cuts MPEG-TS at video keyframes (packets that start a PES with the random access flag, as ffmpeg marks
+    /// them). Each segment starts with the stream's PAT and PMT, so it can be played on its own.
+    /// </summary>
+    private async Task<int> SegmentTsAsync(Stream input, TimeSpan idleLimit, Action? ready, CancellationToken ct)
+    {
+        const int Packet = 188;
+        Directory.CreateDirectory(Folder);
+        byte[] buffer = new byte[Packet * 512];
+        byte[]? pat = null, pmt = null;
+        int filled = 0, pmtPid = -1, videoPid = -1, index = 0, made = 0;
+        long segmentPts = -1, highestPts = -1, previousPts = -1, wrap = 0;
+        double start = 0; // where the segment being written starts in the playlist
+        FileStream? file = null;
+        try
+        {
+            await WaitForPlayerAsync(0, idleLimit, ct).ConfigureAwait(false);
+            while (true)
+            {
+                int read = await input.ReadAsync(buffer.AsMemory(filled), ct).ConfigureAwait(false);
+                if (read == 0)
+                {
+                    break;
+                }
+
+                filled += read;
+                int run = 0, p = 0; // packets from run to p go to the segment being written
+                for (; p + Packet <= filled; p += Packet)
+                {
+                    if (buffer[p] != 0x47)
+                    {
+                        throw new InvalidDataException("ffmpeg's MPEG-TS lost packet sync.");
+                    }
+
+                    int pid = (buffer[p + 1] & 0x1F) << 8 | buffer[p + 2];
+                    bool unitStart = (buffer[p + 1] & 0x40) != 0;
+                    int control = buffer[p + 3] >> 4 & 3;
+                    bool randomAccess = false;
+                    int payload = p + 4;
+                    if ((control & 2) != 0)
+                    {
+                        int adaptation = buffer[p + 4];
+                        randomAccess = adaptation > 0 && (buffer[p + 5] & 0x40) != 0;
+                        payload = p + 5 + adaptation;
+                    }
+
+                    if ((control & 1) == 0 || payload >= p + Packet)
+                    {
+                        continue;
+                    }
+
+                    if (pid == 0 && unitStart)
+                    {
+                        pat = buffer[p..(p + Packet)];
+                        pmtPid = Ts188.PmtPid(buffer, payload, p + Packet);
+                    }
+                    else if (pid == pmtPid && unitStart)
+                    {
+                        pmt = buffer[p..(p + Packet)];
+                        videoPid = Ts188.VideoPid(buffer, payload, p + Packet);
+                    }
+                    else if (pid == videoPid && unitStart && Ts188.Pts(buffer, payload, p + Packet) is long raw)
+                    {
+                        // 33-bit timestamps wrap every 26.5 hours: count on from before.
+                        if (previousPts >= 0 && raw < previousPts - (1L << 32))
+                        {
+                            wrap += 1L << 33;
+                        }
+
+                        previousPts = raw;
+                        long pts = raw + wrap;
+                        highestPts = Math.Max(highestPts, pts);
+                        if (!randomAccess)
+                        {
+                            continue;
+                        }
+
+                        if (segmentPts < 0)
+                        {
+                            segmentPts = pts;
+                            continue;
+                        }
+
+                        double length = (pts - segmentPts) / 90000.0;
+                        if (length < (index == 0 ? FirstSegmentSeconds : SegmentSeconds))
+                        {
+                            continue;
+                        }
+
+                        // A keyframe far enough on: the segment ends before it, and the next starts with it.
+                        file ??= Create(index);
+                        await file.WriteAsync(buffer.AsMemory(run, p - run), ct).ConfigureAwait(false);
+                        run = p;
+                        await EndSegmentAsync(length).ConfigureAwait(false);
+                        segmentPts = pts;
+                        await WaitForPlayerAsync(start, idleLimit, ct).ConfigureAwait(false);
+                        file = Create(index);
+                        if (pat != null && pmt != null)
+                        {
+                            await file.WriteAsync(pat, ct).ConfigureAwait(false);
+                            await file.WriteAsync(pmt, ct).ConfigureAwait(false);
+                        }
+                    }
+                }
+
+                if (p > run)
+                {
+                    file ??= Create(index);
+                    await file.WriteAsync(buffer.AsMemory(run, p - run), ct).ConfigureAwait(false);
+                }
+
+                // A part packet waits for the rest.
+                Buffer.BlockCopy(buffer, p, buffer, 0, filled - p);
+                filled -= p;
+            }
+
+            // The last segment runs to its last frame (and about one frame's length after).
+            if (file != null && segmentPts >= 0 && highestPts > segmentPts)
+            {
+                await EndSegmentAsync((highestPts - segmentPts) / 90000.0 + 0.04).ConfigureAwait(false);
+            }
+        }
+        finally
+        {
+            if (file != null)
+            {
+                await file.DisposeAsync().ConfigureAwait(false);
+            }
+        }
+
+        return made;
+
+        async Task EndSegmentAsync(double length)
+        {
+            await file!.DisposeAsync().ConfigureAwait(false);
+            file = null;
+            Publish(index, start, length);
+            if (++made == ReadyAfter)
+            {
+                ready?.Invoke();
+            }
+
+            index++;
+            start += length;
+        }
+    }
+
+    private FileStream Create(int index) =>
+        new(PathOf(index), FileMode.Create, FileAccess.Write, FileShare.Read | FileShare.Delete, 1 << 16);
+
+    /// <summary>Cuts fragmented MP4 between fragments (moof + mdat), each of which starts at a video keyframe.</summary>
+    private async Task<int> SegmentMp4Async(Stream input, TimeSpan idleLimit, Action? ready, CancellationToken ct)
     {
         Directory.CreateDirectory(Folder);
         byte[] head = new byte[16];
@@ -396,7 +573,7 @@ public sealed class HlsStream : IDisposable
 
     private void Touch() => Interlocked.Exchange(ref _lastAccess, Environment.TickCount64);
 
-    private string PathOf(int index) => Path.Combine(Folder, index.ToString(CultureInfo.InvariantCulture) + ".m4s");
+    private string PathOf(int index) => Path.Combine(Folder, index.ToString(CultureInfo.InvariantCulture) + Extension);
 
     private void Publish(int index, double start, double length)
     {
@@ -521,6 +698,69 @@ public sealed class HlsStream : IDisposable
         public double Duration { get; }
 
         public bool Deleted { get; set; }
+    }
+}
+
+/// <summary>Just enough MPEG-TS reading to find the video's keyframes and their times.</summary>
+internal static class Ts188
+{
+    /// <summary>The PMT's PID, from a PAT packet's payload (bytes <paramref name="start"/> to <paramref name="end"/>).</summary>
+    public static int PmtPid(byte[] b, int start, int end)
+    {
+        int t = start + 1 + b[start]; // after the pointer field
+        if (t + 8 > end)
+        {
+            return -1;
+        }
+
+        int last = Math.Min(end, t + 3 + ((b[t + 1] & 0x0F) << 8 | b[t + 2]) - 4);
+        for (int p = t + 8; p + 4 <= last; p += 4)
+        {
+            if ((b[p] << 8 | b[p + 1]) != 0)
+            {
+                return (b[p + 2] & 0x1F) << 8 | b[p + 3];
+            }
+        }
+
+        return -1;
+    }
+
+    /// <summary>The first video stream's PID, from a PMT packet's payload.</summary>
+    public static int VideoPid(byte[] b, int start, int end)
+    {
+        int t = start + 1 + b[start];
+        if (t + 12 > end)
+        {
+            return -1;
+        }
+
+        int last = Math.Min(end, t + 3 + ((b[t + 1] & 0x0F) << 8 | b[t + 2]) - 4);
+        int p = t + 12 + ((b[t + 10] & 0x0F) << 8 | b[t + 11]);
+        while (p + 5 <= last)
+        {
+            // H.264, HEVC, MPEG-2 video.
+            if (b[p] is 0x1B or 0x24 or 0x02)
+            {
+                return (b[p + 1] & 0x1F) << 8 | b[p + 2];
+            }
+
+            p += 5 + ((b[p + 3] & 0x0F) << 8 | b[p + 4]);
+        }
+
+        return -1;
+    }
+
+    /// <summary>The presentation time (90 kHz) of a PES that starts in this payload, if it has one.</summary>
+    public static long? Pts(byte[] b, int start, int end)
+    {
+        int p = start;
+        if (p + 14 > end || b[p] != 0 || b[p + 1] != 0 || b[p + 2] != 1 || (b[p + 7] & 0x80) == 0)
+        {
+            return null;
+        }
+
+        p += 9;
+        return (long)(b[p] >> 1 & 7) << 30 | (long)b[p + 1] << 22 | (long)(b[p + 2] >> 1) << 15 | (long)b[p + 3] << 7 | (long)(b[p + 4] >> 1);
     }
 }
 

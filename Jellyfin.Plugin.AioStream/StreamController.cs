@@ -592,16 +592,18 @@ public class StreamController : ControllerBase
             return init != null ? File(init, "video/mp4", enableRangeProcessing: true) : NotFound();
         }
 
-        if (file.EndsWith(".m4s", StringComparison.Ordinal)
-            && int.TryParse(file.AsSpan(0, file.Length - 4), NumberStyles.None, CultureInfo.InvariantCulture, out int n))
+        string extension = hls.Extension;
+        if (file.EndsWith(extension, StringComparison.Ordinal)
+            && int.TryParse(file.AsSpan(0, file.Length - extension.Length), NumberStyles.None, CultureInfo.InvariantCulture, out int n))
         {
             string? path = hls.SegmentPath(n);
-            if (hls.SegmentRequests == 1 || path == null)
+            int repeats = hls.Repeats;
+            if (hls.SegmentRequests == 1 || path == null || repeats is 10 or 100)
             {
-                LogHlsRequest(id, "segment " + file + (path == null ? " (not there)" : string.Empty));
+                LogHlsRequest(id, "segment " + file + (path == null ? " (not there)" : repeats > 1 ? $" for the {repeats}th time in a row: it can't play it" : string.Empty));
             }
 
-            return path != null ? PhysicalFile(path, "video/mp4", enableRangeProcessing: true) : NotFound();
+            return path != null ? PhysicalFile(path, hls.Ts ? "video/mp2t" : "video/mp4", enableRangeProcessing: true) : NotFound();
         }
 
         LogHlsRequest(id, "an unknown file " + file);
