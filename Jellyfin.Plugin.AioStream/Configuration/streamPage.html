@@ -58,15 +58,16 @@ svg.icon { width: 1.5em; height: 1.5em; fill: currentColor; flex: none; display:
 .headerButton:hover, .headerButton:focus-visible { background: rgba(255, 255, 255, .12); outline: none; }
 .pageTitle { font-size: 1.25em; font-weight: 400; margin: 0 .5em; white-space: nowrap; display: flex; align-items: center; gap: .45em; }
 .alpha { font-size: .55em; font-weight: 700; letter-spacing: .08em; padding: .2em .55em; border-radius: 1em; background: var(--accent); color: #fff; }
-.headerTabs { display: flex; justify-content: center; gap: .2em; flex: 0 1 auto; }
-.headerTab {
-  position: relative; padding: .9em 1.1em; font-size: .95em; color: var(--dim); white-space: nowrap; transition: color .15s;
+/* "Return to Animbus": the pill the Animbus pages (calendar, discover) have */
+.hdrReturn {
+  display: inline-flex; align-items: center; gap: .45rem; height: 2.3rem; padding: 0 1.05rem; margin: 0 .2rem 0 .3rem; flex: none;
+  background: var(--card); border: 1px solid rgba(255, 255, 255, .08); border-radius: 999px; color: var(--dim);
+  font-size: .85rem; font-weight: 600; white-space: nowrap; transition: color .15s, border-color .15s;
 }
-.headerTab:hover { color: #fff; }
-.headerTab.active { color: #fff; }
-.headerTab.active::after {
-  content: ""; position: absolute; left: 1.1em; right: 1.1em; bottom: .35em; height: 2px; background: var(--accent); border-radius: 2px;
-}
+.hdrReturn:hover, .hdrReturn:focus-visible { color: var(--accent); border-color: rgba(61, 180, 242, .5); outline: none; }
+.hdrReturn svg { width: 8px; height: 12px; fill: currentColor; flex: none; }
+.hdrReturn .short { display: none; }
+@media (max-width: 600px) { .hdrReturn { padding: 0 .8rem; } .hdrReturn .long { display: none; } .hdrReturn .short { display: inline; } }
 .headerButton.busy svg.icon { animation: spin .7s linear infinite; }
 .hdrSearch, .hdrRandom { display: none !important; }
 @media (min-width: 861px) {
@@ -84,17 +85,12 @@ svg.icon { width: 1.5em; height: 1.5em; fill: currentColor; flex: none; display:
 .headerUser { width: 2.2em; height: 2.2em; border-radius: 50%; background: #2a3a52 center/cover no-repeat; display: inline-flex; align-items: center; justify-content: center; font-size: .95em; margin: 0 .45em; }
 @media (max-width: 860px) {
   .headerLeft, .headerRight { flex: 1 1 auto; }
-  .headerTabs { order: 3; flex: 0 0 100%; justify-content: flex-start; overflow-x: auto; scrollbar-width: none; }
-  .headerTabs::-webkit-scrollbar { display: none; }
-  .headerTab { padding: .55em 1em .8em; }
-  .headerTab.active::after { bottom: .25em; }
   :root { --headerH: 3.3em; }
 }
 .page {
   --pageTop: calc(var(--headerH) + env(safe-area-inset-top)); --pageBottom: 0px;
   padding: var(--pageTop) 0 var(--pageBottom) var(--railW); min-height: 100vh; transition: padding-left .22s ease;
 }
-@media (max-width: 860px) { .withTabs .page { --pageTop: calc(var(--headerH) + 2.6em + env(safe-area-inset-top)); } }
 
 /* ---------------- side rail (a bottom bar on phones) ---------------- */
 body.railWide { --railW: 13.5rem; }
@@ -386,6 +382,33 @@ body.railWide .railLabel { opacity: 1; }
 .sMore svg.icon { transition: transform .2s; }
 .sMore.open svg.icon { transform: rotate(180deg); }
 .sEmpty { padding: 1.2rem .6rem; color: var(--dim); font-size: .88rem; text-align: center; }
+/* the week's airings */
+.calDays { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: .25rem; margin: 0 .15rem .55rem; }
+.calDays button {
+  display: flex; flex-direction: column; align-items: center; gap: .12rem; min-width: 0; padding: .42rem 0; border-radius: .6rem;
+  color: var(--dim); font-size: .64rem; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; transition: background .15s, color .15s;
+}
+.calDays button span { max-width: 100%; overflow: hidden; text-overflow: clip; white-space: nowrap; }
+.calDays button b { font-size: .95rem; font-weight: 700; color: var(--text); letter-spacing: 0; }
+.calDays button:hover, .calDays button:focus-visible { background: rgba(255, 255, 255, .06); color: #fff; outline: none; }
+.calDays button.on { background: var(--accent); color: #fff; }
+.calDays button.on b { color: #fff; }
+.calList { display: flex; flex-direction: column; gap: .12rem; }
+.calRow { display: flex; align-items: center; gap: .6rem; width: 100%; min-width: 0; padding: .55rem .5rem; border-radius: .6rem; text-align: left; font-size: .86rem; transition: background .15s, opacity .15s; }
+.calRow:hover, .calRow:focus-visible { background: rgba(255, 255, 255, .06); outline: none; }
+.calRow:focus-visible { box-shadow: inset 0 0 0 2px var(--accent); }
+.calRow.busy { opacity: .55; pointer-events: none; }
+.calTime { flex: none; width: 3.9rem; color: var(--dim); font-size: .76rem; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.calDot { flex: none; width: .45rem; height: .45rem; border-radius: 50%; background: var(--accent); }
+.calTitle { flex: 1; min-width: 0; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.calEp { flex: none; display: inline-flex; align-items: center; gap: .25rem; padding: .12rem .45rem; border-radius: .35rem; background: rgba(255, 255, 255, .07); color: rgba(255, 255, 255, .65); font-size: .7rem; font-weight: 700; white-space: nowrap; }
+.calEp svg.icon { width: .85rem; height: .85rem; }
+.calRow.aired { opacity: .5; }
+.calRow.aired:hover, .calRow.aired:focus-visible { opacity: .9; }
+.calRow.next { background: rgba(61, 180, 242, .1); box-shadow: inset 3px 0 0 var(--accent); }
+.calRow.next .calTime { color: var(--accent); }
+.calRow.next .calEp { background: rgba(61, 180, 242, .2); color: #a3dbfa; }
+.calSkel { height: 1rem; margin: .62rem .5rem; border-radius: .3rem; background: #1f2b3d; animation: pulse 1.4s ease-in-out infinite; }
 
 /* ---------------- continue watching page / calendar ---------------- */
 .pageHead { display: flex; align-items: baseline; gap: .8rem; padding: 1.4rem clamp(1rem, 2.2vw, 2.2rem) .9rem; }
@@ -896,14 +919,13 @@ a.sectionTitle:hover { color: var(--accent); }
   <div class="headerTop">
     <div class="headerLeft">
       <button class="headerButton" id="btnBack" title="Back" aria-label="Back"></button>
-      <a class="headerButton" id="btnJellyfin" title="Back to Jellyfin" aria-label="Back to Jellyfin"></a>
       <div class="pageTitle">Stream <span class="alpha">ALPHA</span></div>
     </div>
-    <nav class="headerTabs" id="tabs"></nav>
     <div class="headerRight">
       <button class="hdrSearch" id="hdrSearch" title="Search (/)" aria-label="Search"></button>
       <button class="headerButton hdrRandom" id="hdrRandom" title="Random pick" aria-label="Random pick"></button>
-      <a class="headerUser" id="btnUser" title="Back to Jellyfin"></a>
+      <a class="hdrReturn" id="btnReturn" target="_top" title="Return to Animbus"><svg viewBox="0 0 9 13" aria-hidden="true"><path d="M8 0L9 1.4 3.3 6.5 9 11.6 8 13 .7 6.5z"/></svg><span class="long">Return to Animbus</span><span class="short">Animbus</span></a>
+      <a class="headerUser" id="btnUser" target="_top" title="Back to Jellyfin"></a>
     </div>
   </div>
 </header>
@@ -1160,8 +1182,7 @@ a.sectionTitle:hover { color: var(--accent); }
   // ------------------------------------------------------------------ header
   document.getElementById('btnBack').innerHTML = icon('back');
   var jfHome = BASE + '/web/#/home';
-  document.getElementById('btnJellyfin').innerHTML = icon('home');
-  document.getElementById('btnJellyfin').href = jfHome;
+  document.getElementById('btnReturn').href = jfHome;
   document.getElementById('btnUser').href = jfHome;
   document.getElementById('hdrSearch').innerHTML = icon('search') + '<span>Search anime, shows and movies</span><kbd>/</kbd>';
   document.getElementById('hdrSearch').addEventListener('click', function () { openSearch(); });
@@ -1174,20 +1195,6 @@ a.sectionTitle:hover { color: var(--accent); }
   window.addEventListener('scroll', function () {
     header.classList.toggle('solid', window.scrollY > 10 || !document.querySelector('.detailPage'));
   }, { passive: true });
-
-  function renderTabs(active) {
-    var tabs = [{ key: 'home', label: 'Home', href: '#/' }];
-    var types = [];
-    ((CONFIG && CONFIG.catalogs) || []).forEach(function (c) {
-      if (c.browsable && types.indexOf(c.type) < 0) types.push(c.type);
-    });
-    types.forEach(function (t) { tabs.push({ key: 'browse:' + t, label: typeLabel(t), href: '#/browse?' + qs({ type: t }) }); });
-    var el = document.getElementById('tabs');
-    el.innerHTML = tabs.map(function (t) {
-      return '<a class="headerTab' + (t.key === active ? ' active' : '') + '" href="' + t.href + '">' + esc(t.label) + '</a>';
-    }).join('');
-    document.body.classList.toggle('withTabs', tabs.length > 1);
-  }
 
   // ------------------------------------------------------------------ cards
   function posterShape(m) { return m.posterShape === 'landscape' ? 'landscape' : m.posterShape === 'square' ? 'square' : ''; }
@@ -1287,19 +1294,16 @@ a.sectionTitle:hover { color: var(--accent); }
     window.scrollTo(0, 0);
     header.classList.add('solid');
     if (!CONFIG) return;
-    if (!CONFIG.configured || CONFIG.error) {
-      renderTabs('home');
-      return renderNotConfigured();
-    }
+    if (!CONFIG.configured || CONFIG.error) return renderNotConfigured();
     var restore = function () {
       if (scrollMemo[hash]) requestAnimationFrame(function () { window.scrollTo(0, scrollMemo[hash]); });
     };
-    if (name === 'search') { renderTabs(''); renderSearch(q.q || '', seq); }
-    else if (name === 'browse') { renderTabs('browse:' + q.type); renderBrowse(q, seq).then(restore); }
-    else if (name === 'item') { renderTabs(''); itemSeason = /^\d+$/.test(q.season || '') ? +q.season : null; renderItem(q.type, q.id, seq); }
-    else if (name === 'continue') { renderTabs(''); renderContinue(); restore(); }
-    else if (name === 'calendar' && CONFIG.calendar) { renderTabs(''); renderCalendar(); }
-    else { renderTabs('home'); renderHome(seq, q); restore(); }
+    if (name === 'search') renderSearch(q.q || '', seq);
+    else if (name === 'browse') renderBrowse(q, seq).then(restore);
+    else if (name === 'item') { itemSeason = /^\d+$/.test(q.season || '') ? +q.season : null; renderItem(q.type, q.id, seq); }
+    else if (name === 'continue') { renderContinue(); restore(); }
+    else if (name === 'calendar' && CONFIG.calendar) renderCalendar();
+    else { renderHome(seq, q); restore(); }
     document.title = 'Stream';
   }
   window.addEventListener('hashchange', function () { navDepth++; route(); });
@@ -1313,7 +1317,6 @@ a.sectionTitle:hover { color: var(--accent); }
   function showSignIn() {
     view.innerHTML = '<div class="message"><h2>Sign in to Jellyfin</h2><div>Stream uses your Jellyfin sign-in. Sign in, then open Stream again from the home page.</div>' +
       '<a class="raisedButton primary" href="' + esc(BASE + '/web/') + '">Go to Jellyfin</a></div>';
-    document.getElementById('tabs').innerHTML = '';
   }
 
   // ------------------------------------------------------------------ catalogs (home grid, side lists, random pick)
@@ -1694,48 +1697,93 @@ a.sectionTitle:hover { color: var(--accent); }
       return items;
     });
   }
-  function latestHtml(it) {
-    var playable = !!(it.id && it.season != null && it.number != null);
-    var href = playable ? '#/item?' + qs({ type: 'series', id: it.id, season: it.season }) : '#/search?' + qs({ q: it.title || '' });
+  /**
+   * The kind of IDs the user's anime have, by the catalogs loaded so far: { prefix: "mal" (or "myanimelist",
+   * "kitsu", "anilist"), type }, or null for IMDb IDs. Metadata of those kinds has one title per season.
+   */
+  function idScheme() {
+    var count = {}, best = null;
+    Object.keys(catBuf).forEach(function (k) {
+      catBuf[k].items.forEach(function (m) {
+        var p = m.type !== 'movie' && /^(mal|myanimelist|kitsu|anilist):\d+$/i.exec(m.id || '');
+        if (!p) return;
+        var c = count[p[1]] = count[p[1]] || { n: 0, types: {} };
+        c.n++;
+        c.types[m.type] = (c.types[m.type] || 0) + 1;
+        if (!best || c.n > count[best].n) best = p[1];
+      });
+    });
+    if (!best) return null;
+    var types = count[best].types;
+    return { prefix: best, type: Object.keys(types).sort(function (a, b) { return types[b] - types[a]; })[0] };
+  }
+  /**
+   * Where an AniList entry opens: a title ID of the user's kind with the episode number on it, else the IMDb
+   * show with its season and the episode numbered across that season.
+   */
+  function animeTarget(it, scheme) {
+    var s = scheme ? scheme.prefix.toLowerCase() : '';
+    var n = s === 'kitsu' ? it.kitsu : s === 'anilist' ? it.anilist : s ? it.mal : null;
+    if (n) return { type: scheme.type, id: scheme.prefix + ':' + n, season: null, ep: it.episode };
+    if (it.imdb && it.season != null) return { type: 'series', id: it.imdb, season: it.season, ep: it.number };
+    return null;
+  }
+  function latestHtml(it, scheme) {
+    var t = animeTarget(it, scheme);
+    if (t && t.ep == null) t = null;
+    var href = t ? '#/item?' + qs({ type: t.type, id: t.id, season: t.season }) : '#/search?' + qs({ q: it.title || '' });
     var color = /^#[0-9a-f]{3,8}$/i.test(it.color || '') ? ' style="--c:' + it.color + '"' : '';
-    var img = safeUrl(it.poster), ep = playable ? it.number : it.episode;
+    var img = safeUrl(it.poster), ep = t ? t.ep : it.episode;
     var when = new Date(it.at * 1000).toLocaleString([], { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
     return '<a class="lCard" href="' + esc(href) + '" title="' + esc((it.title || '') + ' - episode ' + ep + ', aired ' + when) + '"' +
-      (playable ? ' data-latest data-type="series" data-id="' + esc(it.id) + '" data-season="' + esc(it.season) + '" data-ep="' + esc(it.number) + '"' : '') + '>' +
+      (t ? ' data-latest data-type="' + esc(t.type) + '" data-id="' + esc(t.id) + '" data-season="' + esc(t.season == null ? '' : t.season) + '" data-ep="' + esc(t.ep) + '"' : '') + '>' +
       '<div class="lPoster"' + color + '><div class="cardFallback">' + icon('tv') + '</div>' +
       (img ? '<img class="cardImg" loading="lazy" decoding="async" alt="" src="' + esc(img) + '">' : '') +
       '<span class="wBadge tl">EP ' + esc(ep) + '</span>' +
       '<span class="wBadge bl">' + icon('clock') + esc(agoText(it.at)) + '</span>' +
-      (playable ? '<div class="cardOverlay"><button class="cardPlay" data-lplay title="Play episode ' + esc(ep) + '" aria-label="Play episode ' + esc(ep) + '">' + icon('play') + '</button></div>' : '') +
+      (t ? '<div class="cardOverlay"><button class="cardPlay" data-lplay title="Play episode ' + esc(ep) + '" aria-label="Play episode ' + esc(ep) + '">' + icon('play') + '</button></div>' : '') +
       '</div><div class="pTitle"><span>' + esc(it.title || '') + '</span></div>' +
-      '<div class="lMeta">' + esc([formatLabel(it.format), it.season > 1 ? 'Season ' + it.season : '', it.episodes ? it.episodes + ' episodes' : ''].filter(Boolean).join(' · ')) + '</div></a>';
+      '<div class="lMeta">' + esc([formatLabel(it.format), t && t.season > 1 ? 'Season ' + t.season : '', it.episodes ? it.episodes + ' episodes' : ''].filter(Boolean).join(' · ')) + '</div></a>';
   }
   function skeletonLatest(n) {
     var s = '';
     for (var i = 0; i < n; i++) s += '<div class="lCard skeleton"><div class="lPoster"></div><div class="pTitle"><span></span></div></div>';
     return s;
   }
+  /** Resolves once a catalog of shows has loaded, so idScheme() can tell the kind of IDs (or right away if one has). */
+  function showsLoaded() {
+    var c = homeCatalogs().filter(function (x) { return x.type !== 'movie'; })[0];
+    if (!c || cachedItems(c, 1)) return Promise.resolve();
+    return catalogItems(c, 1).then(null, function () { /* the IDs stay IMDb ones */ });
+  }
   function fillLatest(seq) {
     var sec = $('hLatest');
     if (!sec) return;
-    loadLatest().then(function (items) {
+    Promise.all([loadLatest(), showsLoaded()]).then(function (r) {
+      var items = r[0], scheme = idScheme();
       if (seq !== routeSeq || !sec.isConnected) return;
       if (!items.length) { sec.remove(); return; }
-      sec.querySelector('.lRow').innerHTML = items.map(latestHtml).join('');
+      sec.querySelector('.lRow').innerHTML = items.map(function (it) { return latestHtml(it, scheme); }).join('');
       var wrap = sec.querySelector('.scrollWrap');
       if (wrap.__update) wrap.__update();
     }, function () { if (sec.isConnected) sec.remove(); });
   }
-  function playLatest(id, season, ep) {
+  /** Plays an episode by number: on a season (IMDb shows), else on the title's one season (one title per season). */
+  function playLatest(type, id, season, ep) {
     toast('Getting ready…');
-    loadMeta('series', id).then(function (meta) {
-      var v = episodesOf(meta).filter(function (x) { return x.season === season && x.episode === ep; })[0];
+    loadMeta(type, id).then(function (meta) {
+      var eps = episodesOf(meta), v;
+      if (season != null) v = eps.filter(function (x) { return x.season === season && x.episode === ep; })[0];
+      else {
+        var main = eps.filter(function (x) { return x.season > 0; });
+        v = (main.length ? main : eps).filter(function (x) { return x.episode === ep; })[0];
+      }
       if (!v) {
-        location.hash = '#/item?' + qs({ type: 'series', id: id, season: season });
+        location.hash = '#/item?' + qs({ type: type, id: id, season: season });
         toast('Episode ' + ep + ' isn\'t in this show\'s episode list yet.');
         return;
       }
-      var w = watchEntry('series', meta.id, v.id);
+      var w = watchEntry(meta.type, meta.id, v.id);
       play(Object.assign(baseInfo(meta), episodeInfo(meta, v)), { startAt: w && !w.played && w.pos > 30 ? w.pos : 0 });
     }, function (err) { toast(err.message); });
   }
@@ -1745,7 +1793,8 @@ a.sectionTitle:hover { color: var(--accent); }
     if (!card) return;
     e.preventDefault();
     e.stopPropagation();
-    playLatest(card.getAttribute('data-id'), +card.getAttribute('data-season'), +card.getAttribute('data-ep'));
+    var s = card.getAttribute('data-season');
+    playLatest(card.getAttribute('data-type'), card.getAttribute('data-id'), s ? +s : null, +card.getAttribute('data-ep'));
   });
   var home = null, homeGridSeq = 0;
   /** Titles per page: whole rows of the grid, about 24. */
@@ -1920,16 +1969,17 @@ a.sectionTitle:hover { color: var(--accent); }
   function drawSide() {
     var side = $('hSide');
     if (!side) return;
-    var picks = sidePicks();
-    side.parentNode.classList.toggle('noSide', !picks.length);
-    side.classList.toggle('hide', !picks.length);
+    var picks = sidePicks(), cal = !!CONFIG.calendar;
+    side.parentNode.classList.toggle('noSide', !picks.length && !cal);
+    side.classList.toggle('hide', !picks.length && !cal);
     side.innerHTML = picks.map(function (c, i) {
       return '<section class="sPanel" data-panel="' + i + '" data-cat="' + esc(catKey(c)) + '"><div class="sHead"><h2>' + icon(sideIcon(c)) + '<span>' + esc(catalogLabel(c)) + '</span></h2>' +
         '<button class="headerButton" data-swap title="Show another catalog here" aria-label="Show another catalog here">' + icon('swap') + '</button>' +
         '<a class="headerButton" href="#/browse?' + esc(qs({ type: c.type, catalog: c.id })) + '" title="See all" aria-label="See all of ' + esc(c.name) + '">' + icon('chevron') + '</a></div>' +
         '<div class="sList">' + skeletonRows(5) + '</div></section>';
-    }).join('');
+    }).join('') + (cal ? calPanelHtml() : '');
     picks.forEach(function (c, i) { fillSide(side.querySelector('[data-panel="' + i + '"]'), c); });
+    if (cal) fillCal($('hCal'));
   }
   function fillSide(panel, c) {
     var open = !!sideOpen[catKey(c)], list = panel.querySelector('.sList');
@@ -1954,6 +2004,7 @@ a.sectionTitle:hover { color: var(--accent); }
   function onSideClick(e) {
     var panel = e.target.closest('.sPanel');
     if (!panel) return;
+    if (panel.id === 'hCal') { onCalClick(e, panel); return; }
     var all = browsableCatalogs(), key = panel.getAttribute('data-cat'), i = +panel.getAttribute('data-panel');
     var c = all.filter(function (x) { return catKey(x) === key; })[0];
     if (!c) return;
@@ -1974,6 +2025,92 @@ a.sectionTitle:hover { color: var(--accent); }
         drawSide();
       });
     }
+  }
+
+  // ---- this week's airings (the Anime Calendar plugin's data), below the side lists
+  var calCache = null, calDay = 0, calOpen = false;
+  /** Unix seconds at the start of today and of each of the next seven days (local time). */
+  function calBounds() {
+    var now = new Date(), out = [];
+    for (var i = 0; i <= 7; i++) out.push(Math.floor(new Date(now.getFullYear(), now.getMonth(), now.getDate() + i).getTime() / 1000));
+    return out;
+  }
+  function loadCalendar(bounds) {
+    if (calCache && calCache.start === bounds[0] && Date.now() - calCache.at < 10 * 60 * 1000) return calCache.p;
+    var p = api('/AnimeCalendar/CalendarData?' + qs({ start: bounds[0], end: bounds[7] })).then(function (list) {
+      return (Array.isArray(list) ? list : []).filter(function (s) { return s && s.media && s.airingAt; })
+        .sort(function (a, b) { return a.airingAt - b.airingAt; });
+    });
+    var mine = calCache = { start: bounds[0], at: Date.now(), p: p };
+    p.then(null, function () { if (calCache === mine) calCache = null; });
+    return p;
+  }
+  function calPanelHtml() {
+    var skel = '';
+    for (var i = 0; i < 5; i++) skel += '<div class="calSkel"></div>';
+    return '<section class="sPanel calPanel" id="hCal"><div class="sHead"><h2>' + icon('calendar') + '<span>Airing Schedule</span></h2>' +
+      '<a class="headerButton" href="#/calendar" title="Open the Anime Calendar" aria-label="Open the Anime Calendar">' + icon('chevron') + '</a></div>' +
+      '<div class="calDays" role="tablist" aria-label="Day"></div><div class="calList">' + skel + '</div></section>';
+  }
+  function calRowHtml(s, now, next) {
+    var m = s.media, t = m.title || {}, title = t.english || t.romaji || t.native || '';
+    var color = m.coverImage && /^#[0-9a-f]{3,8}$/i.test(m.coverImage.color || '') ? ' style="background:' + m.coverImage.color + '"' : '';
+    var when = new Date(s.airingAt * 1000);
+    return '<button class="calRow' + (s.airingAt <= now ? ' aired' : '') + (next ? ' next' : '') + '" data-anilist="' + esc(m.id) + '" data-title="' + esc(title) + '"' +
+      ' title="' + esc(title + ' - episode ' + s.episode + (next ? ', airs in ' + countdown(s.airingAt) : '')) + '">' +
+      '<span class="calTime">' + esc(when.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })) + '</span>' +
+      '<span class="calDot"' + color + '></span><span class="calTitle">' + esc(title) + '</span>' +
+      '<span class="calEp">' + (next ? icon('clock') + esc(countdown(s.airingAt)) : 'EP ' + esc(s.episode)) + '</span></button>';
+  }
+  function fillCal(panel) {
+    var bounds = calBounds(), list = panel.querySelector('.calList');
+    loadCalendar(bounds).then(function (all) {
+      if (!panel.isConnected) return;
+      var now = Date.now() / 1000, next = all.filter(function (s) { return s.airingAt > now; })[0];
+      var days = bounds.slice(0, 7).map(function (from, i) { return all.filter(function (s) { return s.airingAt >= from && s.airingAt < bounds[i + 1]; }); });
+      panel.querySelector('.calDays').innerHTML = days.map(function (d, i) {
+        var date = new Date(bounds[i] * 1000);
+        return '<button role="tab" data-day="' + i + '" class="' + (i === calDay ? 'on' : '') + '" aria-selected="' + (i === calDay) + '"' +
+          ' title="' + esc(date.toLocaleDateString([], { weekday: 'long', month: 'short', day: 'numeric' }) + ' · ' + d.length + (d.length === 1 ? ' episode' : ' episodes')) + '">' +
+          '<span>' + esc(i === 0 ? 'Today' : date.toLocaleDateString([], { weekday: 'short' })) + '</span><b>' + date.getDate() + '</b></button>';
+      }).join('');
+      // Folded, a day shows six: from the one that aired last before now, so what's next is in view.
+      var day = days[calDay] || [], from = 0;
+      if (!calOpen && day.length > 6) {
+        var aired = day.filter(function (s) { return s.airingAt <= now; }).length;
+        from = Math.max(0, Math.min(aired - 1, day.length - 6));
+      }
+      list.innerHTML = day.length ? day.slice(from, calOpen ? day.length : from + 6).map(function (s) { return calRowHtml(s, now, s === next); }).join('')
+        : '<div class="sEmpty">Nothing airs ' + (calDay === 0 ? 'today' : 'this day') + '.</div>';
+      var more = panel.querySelector('.sMore');
+      if (day.length > 6) {
+        if (!more) { panel.insertAdjacentHTML('beforeend', '<button class="sMore">' + icon('down') + '</button>'); more = panel.querySelector('.sMore'); }
+        more.classList.toggle('open', calOpen);
+        more.title = calOpen ? 'Show fewer' : 'Show all ' + day.length;
+        more.setAttribute('aria-label', more.title);
+        more.setAttribute('aria-expanded', String(calOpen));
+      } else if (more) more.remove();
+    }, function () {
+      if (panel.isConnected) list.innerHTML = '<div class="sEmpty">The schedule couldn\'t be loaded.</div>';
+    });
+  }
+  function onCalClick(e, panel) {
+    var d = e.target.closest('[data-day]');
+    if (d) { calDay = +d.getAttribute('data-day'); calOpen = false; fillCal(panel); return; }
+    if (e.target.closest('.sMore')) { calOpen = !calOpen; fillCal(panel); return; }
+    var row = e.target.closest('.calRow');
+    if (row) openAnime(+row.getAttribute('data-anilist'), row.getAttribute('data-title') || '', row);
+  }
+  /** Opens an AniList entry as one of the user's titles: by their kind of ID, else IMDb, else a search for it. */
+  function openAnime(anilist, title, el) {
+    var search = '#/search?' + qs({ q: title });
+    if (!anilist) { location.hash = search; return; }
+    el.classList.add('busy');
+    Promise.all([api('/AioStream/Find?' + qs({ anilist: anilist })), showsLoaded()]).then(function (r) {
+      var ids = r[0] || {}, t = animeTarget(ids, idScheme());
+      location.hash = t ? '#/item?' + qs({ type: t.type, id: t.id, season: t.season })
+        : ids.imdb ? '#/item?' + qs({ type: 'series', id: ids.imdb }) : search;
+    }, function () { location.hash = search; }).then(function () { el.classList.remove('busy'); });
   }
 
   // ------------------------------------------------------------------ continue watching / calendar
@@ -2526,13 +2663,24 @@ a.sectionTitle:hover { color: var(--accent); }
     eps.forEach(function (v) { var s = v.season || 0; if (seasons.indexOf(s) < 0) seasons.push(s); });
     var current = seasons.indexOf(preferSeason) >= 0 ? preferSeason : seasons[0];
     var box = document.getElementById('seasons');
+    var related = null;   // the show's other seasons, when the metadata has each season as its own title
+    function headHtml() {
+      if (related) {
+        return '<div class="seasonHeader"><h2>Seasons</h2><div>' + related.map(function (r) {
+          return '<a class="chip' + (r.current ? ' active' : '') + '" href="' + esc('#/item?' + qs({ type: meta.type, id: r.id })) + '"' +
+            ' title="' + esc((r.title || '') + (r.year ? ' (' + r.year + ')' : '') + (r.episodes ? ' · ' + r.episodes + ' episodes' : '')) + '"' +
+            (r.current ? ' aria-current="page"' : '') + '>' + esc(r.label || r.title || '') + '</a>';
+        }).join('') + '</div></div>';
+      }
+      return '<div class="seasonHeader"><h2>' + (seasons.length > 1 ? 'Seasons' : (current === 0 ? 'Specials' : 'Episodes')) + '</h2>' +
+        (seasons.length > 1 ? '<div>' + seasons.map(function (s) {
+          return '<button class="chip' + (s === current ? ' active' : '') + '" data-season="' + s + '">' + (s === 0 ? 'Specials' : 'Season ' + s) + '</button>';
+        }).join('') + '</div>' : '') + '</div>';
+    }
     function draw() {
       var list = eps.filter(function (v) { return (v.season || 0) === current; });
       var w = loadWatch();
-      box.innerHTML = '<div class="seasonHeader"><h2>' + (seasons.length > 1 ? 'Seasons' : (current === 0 ? 'Specials' : 'Episodes')) + '</h2>' +
-        (seasons.length > 1 ? '<div>' + seasons.map(function (s) {
-          return '<button class="chip' + (s === current ? ' active' : '') + '" data-season="' + s + '">' + (s === 0 ? 'Specials' : 'Season ' + s) + '</button>';
-        }).join('') + '</div>' : '') + '</div>' +
+      box.innerHTML = headHtml() +
         '<div class="episodes">' + list.map(function (v) {
           var e = w[meta.type + '|' + meta.id + '|' + v.id];
           var pct = e && !e.played && e.dur ? e.pos / e.dur : 0;
@@ -2555,6 +2703,12 @@ a.sectionTitle:hover { color: var(--accent); }
         }).join('') + '</div>';
     }
     draw();
+    if (seasons.length <= 1) relatedSeasons(meta.id).then(function (items) {
+      if (!items.length || !box.isConnected) return;
+      related = items;
+      var head = box.querySelector('.seasonHeader');
+      if (head) head.outerHTML = headHtml();
+    });
     box.addEventListener('click', function (e) {
       var chip = e.target.closest('[data-season]');
       if (chip) { current = +chip.getAttribute('data-season'); draw(); return; }
@@ -2581,6 +2735,19 @@ a.sectionTitle:hover { color: var(--accent); }
     box.addEventListener('keydown', function (e) {
       if (e.key === 'Enter' && e.target.classList.contains('listItem')) e.target.click();
     });
+  }
+  /** An anime's seasons when its metadata (MyAnimeList, Kitsu, AniList IDs) has one title per season; [] if not. */
+  var relatedCache = {};
+  function relatedSeasons(id) {
+    if (!/^(?:tt\d+|(?:mal|myanimelist|kitsu|anilist):\d+)$/i.test(id || '')) return Promise.resolve([]);
+    var hit = relatedCache[id];
+    if (hit && Date.now() - hit.at < 30 * 60 * 1000) return hit.p;
+    var p = api('/AioStream/Related?' + qs({ id: id })).then(function (r) {
+      var items = (r && r.items) || [];
+      return items.length > 1 ? items : [];
+    }, function () { delete relatedCache[id]; return []; });
+    relatedCache[id] = { at: Date.now(), p: p };
+    return p;
   }
   function quickPlay(type, id, videoId) {
     toast('Getting ready…');

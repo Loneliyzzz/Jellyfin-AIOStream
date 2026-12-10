@@ -306,6 +306,42 @@ public class StreamController : ControllerBase
         return Content(result.ToJsonString(), MediaTypeNames.Application.Json);
     }
 
+    /// <summary>
+    /// The other seasons of an anime whose metadata has one title per season (MyAnimeList, Kitsu or AniList
+    /// IDs), as IDs of the same kind.
+    /// </summary>
+    [HttpGet("Related")]
+    [Produces(MediaTypeNames.Application.Json)]
+    public async Task<ActionResult> GetRelated([FromQuery] string? id, CancellationToken ct)
+    {
+        if (Forbidden())
+        {
+            return Forbid();
+        }
+
+        JsonObject result = await _anime.RelatedAsync(id ?? string.Empty, ct).ConfigureAwait(false);
+        return Content(result.ToJsonString(), MediaTypeNames.Application.Json);
+    }
+
+    /// <summary>An AniList entry's IDs elsewhere (MyAnimeList, Kitsu, IMDb and its season), for the home's calendar.</summary>
+    [HttpGet("Find")]
+    [Produces(MediaTypeNames.Application.Json)]
+    public async Task<ActionResult> GetFind([FromQuery] int anilist, CancellationToken ct)
+    {
+        if (Forbidden())
+        {
+            return Forbid();
+        }
+
+        if (anilist <= 0)
+        {
+            return BadRequest();
+        }
+
+        JsonObject result = await _anime.FindAsync(anilist, ct).ConfigureAwait(false);
+        return Content(result.ToJsonString(), MediaTypeNames.Application.Json);
+    }
+
     // ---------------------------------------------------------------- playback (ticket-gated)
 
     /// <summary>Tracks and duration, so the page can decide between direct play, repackaging and converting.</summary>

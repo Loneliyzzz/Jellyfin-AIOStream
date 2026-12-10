@@ -9,8 +9,9 @@ using Microsoft.Extensions.Logging;
 namespace Jellyfin.Plugin.AioStream;
 
 /// <summary>
-/// Anime airing data from AniList for the Stream home: the episodes that aired lately, and for the shows on
-/// the page their next episode and how many episodes a season has.
+/// Anime airing data from AniList for the Stream page: the episodes that aired lately, for the shows on the
+/// page their next episode and how many episodes a season has, and the other seasons of a show whose
+/// metadata lists each season as its own title.
 ///
 /// AniList has no IMDb IDs, which is what most AIOStreams setups use, so titles are matched through
 /// arm.haglund.dev: it maps IMDb, Kitsu and MyAnimeList IDs to AniList entries and says which TVDB season each
@@ -28,7 +29,7 @@ public sealed class AnimeSchedule
     private const int MaxIds = 40;
 
     private const string MediaFields =
-        "fragment F on Media { id status format episodes duration averageScore popularity isAdult " +
+        "fragment F on Media { id idMal status format episodes duration averageScore popularity isAdult " +
         "title { romaji english } startDate { year month day } nextAiringEpisode { episode airingAt } " +
         "coverImage { extraLarge large color } bannerImage }";
 
@@ -39,6 +40,20 @@ public sealed class AnimeSchedule
     private const string MediaQuery =
         "query($ids:[Int]){ Page(perPage:50){ media(id_in:$ids,type:ANIME){ ...F } } } " + MediaFields;
 
+    // A show's seasons are AniList entries linked as prequel and sequel. Each ask follows two links, so a
+    // long chain (Attack on Titan has eight) takes a few asks; a whole franchise is then kept for every entry.
+    private const string RelationFields =
+        "fragment R on Media { id idMal type format status episodes title { romaji english } startDate { year month day } }";
+
+    private const string RelationsQuery =
+        "query($ids:[Int]){ Page(perPage:50){ media(id_in:$ids,type:ANIME){ ...R relations { edges { relationType node { ...R " +
+        "relations { edges { relationType node { id type } } } } } } } } } " + RelationFields;
+
+    private const int FranchiseMaxEntries = 60;
+    private const int FranchiseMaxAsks = 6;
+
+    private static readonly TimeSpan FranchiseFor = TimeSpan.FromHours(12);
+    private static readonly TimeSpan FranchiseFailedFor = TimeSpan.FromMinutes(5);
     private static readonly TimeSpan LinksFor = TimeSpan.FromHours(24);
     private static readonly TimeSpan LinksFailedFor = TimeSpan.FromMinutes(10);
     private static readonly TimeSpan MediaFor = TimeSpan.FromMinutes(30);
@@ -57,6 +72,7 @@ public sealed class AnimeSchedule
 
     private readonly ConcurrentDictionary<string, Lookup<IReadOnlyList<Link>>> _links = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<int, (DateTime At, Media Media)> _media = new();
+    private readonly ConcurrentDictionary<int, Lookup<IReadOnlyList<Entry>>> _franchises = new();
     private readonly SemaphoreSlim _armGate = new(4, 4);
     private readonly object _latestLock = new();
     private readonly ILogger<AnimeSchedule> _log;
@@ -127,6 +143,241 @@ public sealed class AnimeSchedule
         return new JsonObject { ["items"] = items };
     }
 
+    /// <summary>
+    /// The seasons of the anime a title ID is one season of, as IDs of the same kind (mal:…, kitsu:…, anilist:…
+    /// or IMDb), oldest first: for metadata with one title per season, as MyAnimeList and Kitsu have. Each
+    /// has a short label: what its title adds to the first season's ("Season 2", "Final Season Part 2").
+    /// TV seasons only; films, specials and seasons not out yet are left out.
+    /// </summary>
+    public async Task<JsonObject> RelatedAsync(string id, CancellationToken ct)
+    {
+        var items = new JsonArray();
+        var result = new JsonObject { ["items"] = items };
+        string given = id.Trim();
+        string? key = LinkKey(given);
+        if (key == null)
+        {
+            return result;
+        }
+
+        // The IDs go back written as the addon writes them ("mal:1" or "myanimelist:1").
+        string scheme = key[..key.IndexOf(':', StringComparison.Ordinal)];
+        string prefix = given.Split(':')[0];
+        string self = scheme == "imdb" ? prefix : prefix + ":" + key[(scheme.Length + 1)..];
+
+        int? start;
+        if (scheme == "anilist")
+        {
+            start = int.Parse(key[(scheme.Length + 1)..], CultureInfo.InvariantCulture);
+        }
+        else
+        {
+            IReadOnlyList<Link> links = await LinksAsync(key).WaitAsync(ct).ConfigureAwait(false);
+            // An IMDb show starts from its first TV season, not its specials (season 0).
+            start = links.OrderBy(l => l.Season is int s ? (s > 0 ? s : int.MaxValue) : int.MaxValue - 1).Select(l => (int?)l.AniList).FirstOrDefault();
+        }
+
+        if (start is not int first)
+        {
+            return result;
+        }
+
+        IReadOnlyList<Entry> franchise = await FranchiseAsync(first).WaitAsync(ct).ConfigureAwait(false);
+        // One-episode web specials linked as sequels (One Piece has some) aren't seasons.
+        List<Entry> seasons = franchise
+            .Where(e => e.Id == first || (e.Format is "TV" or "TV_SHORT" or "ONA" && e.Status is not (null or "NOT_YET_RELEASED") && e.Episodes is not 1))
+            .OrderBy(e => e.Start)
+            .ThenBy(e => e.Id)
+            .ToList();
+        if (seasons.Count < 2)
+        {
+            return result;
+        }
+
+        // Kitsu and IMDb IDs come from arm.haglund.dev; AniList has the MyAnimeList ones itself.
+        var arm = new Dictionary<int, Link?>();
+        if (scheme is "kitsu" or "imdb")
+        {
+            var tasks = seasons.ToDictionary(e => e.Id, e => LinksAsync("anilist:" + e.Id.ToString(CultureInfo.InvariantCulture)));
+            await Task.WhenAll(tasks.Values).WaitAsync(ct).ConfigureAwait(false);
+            foreach (var (aniList, task) in tasks)
+            {
+                arm[aniList] = task.Result.FirstOrDefault(l => l.AniList == aniList);
+            }
+        }
+
+        string? IdOf(Entry e) => scheme switch
+        {
+            "anilist" => prefix + ":" + e.Id.ToString(CultureInfo.InvariantCulture),
+            "mal" => e.Mal is int mal ? prefix + ":" + mal.ToString(CultureInfo.InvariantCulture) : null,
+            "kitsu" => arm.GetValueOrDefault(e.Id)?.Kitsu is int kitsu ? prefix + ":" + kitsu.ToString(CultureInfo.InvariantCulture) : null,
+            _ => arm.GetValueOrDefault(e.Id)?.Imdb,
+        };
+
+        // One per ID: an IMDb show is all its seasons at once.
+        var list = new List<(string Id, Entry Entry)>();
+        foreach (Entry e in seasons)
+        {
+            if (IdOf(e) is { } sid && !list.Exists(x => x.Id == sid))
+            {
+                list.Add((sid, e));
+            }
+        }
+
+        if (list.Count < 2)
+        {
+            return result;
+        }
+
+        bool english = list.All(x => x.Entry.English != null);
+        string TitleOf(Entry e) => (english ? e.English : e.Romaji ?? e.English) ?? string.Empty;
+        string firstTitle = TitleOf(list[0].Entry);
+        for (int i = 0; i < list.Count; i++)
+        {
+            var (sid, e) = list[i];
+            string title = TitleOf(e);
+            items.Add(new JsonObject
+            {
+                ["id"] = sid,
+                ["anilist"] = e.Id,
+                ["title"] = title,
+                ["label"] = SeasonLabel(title, firstTitle, i),
+                ["year"] = e.Year,
+                ["episodes"] = e.Episodes,
+                ["format"] = e.Format,
+                ["status"] = e.Status,
+                ["current"] = string.Equals(sid, self, StringComparison.OrdinalIgnoreCase),
+            });
+        }
+
+        return result;
+    }
+
+    /// <summary>An AniList entry's MyAnimeList, Kitsu and IMDb IDs, and which TVDB season it is of the IMDb show.</summary>
+    public async Task<JsonObject> FindAsync(int anilist, CancellationToken ct)
+    {
+        IReadOnlyList<Link> links = await LinksAsync("anilist:" + anilist.ToString(CultureInfo.InvariantCulture)).WaitAsync(ct).ConfigureAwait(false);
+        Link? own = links.FirstOrDefault(l => l.AniList == anilist);
+        int? mal = own?.Mal;
+        if (mal == null && (await MediaAsync([anilist], ct).ConfigureAwait(false)).TryGetValue(anilist, out Media? media))
+        {
+            mal = media.Mal;
+        }
+
+        return new JsonObject
+        {
+            ["anilist"] = anilist,
+            ["mal"] = mal,
+            ["kitsu"] = own?.Kitsu,
+            ["imdb"] = own?.Imdb,
+            ["season"] = own?.Season is int s and > 0 ? (int?)s : null,
+        };
+    }
+
+    /// <summary>"Season 2", "Final Season Part 2": what a title adds to the first season's, else the whole title.</summary>
+    private static string SeasonLabel(string title, string first, int index)
+    {
+        string numbered = "Season " + (index + 1).ToString(CultureInfo.InvariantCulture);
+        if (first.Length > 0 && title.StartsWith(first, StringComparison.OrdinalIgnoreCase)
+            && (title.Length == first.Length || !char.IsLetterOrDigit(title[first.Length])))
+        {
+            string rest = title[first.Length..].TrimStart(' ', ':', '-', '–', '—', '~', ',', '.').TrimEnd();
+            return rest.Length > 0 ? rest : numbered;
+        }
+
+        return title.Length > 0 ? title : numbered;
+    }
+
+    // ---------------------------------------------------------------- franchises (AniList relations)
+
+    private Task<IReadOnlyList<Entry>> FranchiseAsync(int id)
+    {
+        if (_franchises.TryGetValue(id, out var hit) && hit.Fresh(FranchiseFor, FranchiseFailedFor))
+        {
+            return hit.Value(CancellationToken.None);
+        }
+
+        var lookup = new Lookup<IReadOnlyList<Entry>>(DateTime.UtcNow, WalkAsync(id));
+        _franchises[id] = lookup;
+        if (_franchises.Count > 5000)
+        {
+            foreach (var kv in _franchises.Where(kv => !kv.Value.Fresh(FranchiseFor, FranchiseFailedFor)).ToList())
+            {
+                _franchises.TryRemove(kv.Key, out _);
+            }
+        }
+
+        return ShareAsync(lookup);
+    }
+
+    /// <summary>Once a franchise is known, it is known for each of its entries.</summary>
+    private async Task<IReadOnlyList<Entry>> ShareAsync(Lookup<IReadOnlyList<Entry>> lookup)
+    {
+        IReadOnlyList<Entry> entries = await lookup.Value(CancellationToken.None).ConfigureAwait(false);
+        if (lookup.Ok)
+        {
+            foreach (Entry e in entries)
+            {
+                _franchises[e.Id] = lookup;
+            }
+        }
+
+        return entries;
+    }
+
+    private async Task<(IReadOnlyList<Entry> Value, bool Ok)> WalkAsync(int start)
+    {
+        var found = new Dictionary<int, Entry>();
+        var asked = new HashSet<int>();
+        var next = new List<int> { start };
+        for (int ask = 0; ask < FranchiseMaxAsks && next.Count > 0 && found.Count < FranchiseMaxEntries; ask++)
+        {
+            next = next.Take(50).ToList();
+            asked.UnionWith(next);
+            JsonObject? data = await AniListAsync(RelationsQuery, new JsonObject { ["ids"] = new JsonArray(next.Select(i => (JsonNode)i).ToArray()) }).ConfigureAwait(false);
+            if (data == null)
+            {
+                return (found.Values.ToList(), false);
+            }
+
+            var reached = new List<int>();
+            foreach (JsonObject m in (data["Page"]?["media"] as JsonArray ?? []).OfType<JsonObject>())
+            {
+                Visit(m, found, reached);
+            }
+
+            next = reached.Where(i => !found.ContainsKey(i) && !asked.Contains(i)).Distinct().ToList();
+        }
+
+        return (found.Values.ToList(), true);
+    }
+
+    /// <summary>Keeps an entry and follows its prequel and sequel links: into the entries the answer has whole, else for the next ask.</summary>
+    private static void Visit(JsonObject m, Dictionary<int, Entry> found, List<int> reached)
+    {
+        if (Entry.Parse(m) is not { } e || !found.TryAdd(e.Id, e))
+        {
+            return;
+        }
+
+        foreach (JsonObject edge in (m["relations"]?["edges"] as JsonArray ?? []).OfType<JsonObject>())
+        {
+            if (Text(edge["relationType"]) is not ("PREQUEL" or "SEQUEL") || edge["node"] is not JsonObject node || Text(node["type"]) != "ANIME")
+            {
+                continue;
+            }
+
+            if (node.ContainsKey("relations"))
+            {
+                Visit(node, found, reached);
+            }
+            else if (Int(node["id"]) is int id)
+            {
+                reached.Add(id);
+            }
+        }
+    }
+
     private async Task<(JsonObject Value, bool Ok)> FetchLatestAsync()
     {
         try
@@ -169,8 +420,8 @@ public sealed class AnimeSchedule
             // Which IMDb show and season each is, then the other parts of that season for the episode number.
             var own = aired.ToDictionary(a => a.Media.Id, a => LinksAsync("anilist:" + a.Media.Id.ToString(CultureInfo.InvariantCulture)));
             await Task.WhenAll(own.Values).ConfigureAwait(false);
-            var imdbOf = own.ToDictionary(kv => kv.Key, kv => kv.Value.Result.FirstOrDefault(l => l.AniList == kv.Key)?.Imdb);
-            var shows = imdbOf.Values.Where(v => v != null).Distinct().ToDictionary(v => v!, v => LinksAsync("imdb:" + v));
+            var linkOf = own.ToDictionary(kv => kv.Key, kv => kv.Value.Result.FirstOrDefault(l => l.AniList == kv.Key));
+            var shows = linkOf.Values.Select(l => l?.Imdb).Where(v => v != null).Distinct().ToDictionary(v => v!, v => LinksAsync("imdb:" + v));
             await Task.WhenAll(shows.Values).ConfigureAwait(false);
             var media = await MediaAsync(shows.Values.SelectMany(t => t.Result).Select(l => l.AniList), CancellationToken.None).ConfigureAwait(false);
 
@@ -189,13 +440,17 @@ public sealed class AnimeSchedule
                     ["format"] = m.Format,
                     ["episodes"] = m.Episodes,
                     ["score"] = m.Score,
+                    ["mal"] = m.Mal ?? linkOf[m.Id]?.Mal,
+                    ["kitsu"] = linkOf[m.Id]?.Kitsu,
                 };
-                if (imdbOf[m.Id] is { } imdb)
+
+                // On an IMDb show the episode is numbered across the parts of its season.
+                if (linkOf[m.Id]?.Imdb is { } imdb)
                 {
                     Season? season = Seasons(shows[imdb].Result, media).FirstOrDefault(s => s.Offsets.ContainsKey(m.Id));
                     if (season?.Number is int n)
                     {
-                        item["id"] = imdb;
+                        item["imdb"] = imdb;
                         item["season"] = n;
                         item["number"] = ep + season.Offsets[m.Id];
                     }
@@ -320,7 +575,7 @@ public sealed class AnimeSchedule
             {
                 if (Int(o["anilist"]) is int anilist)
                 {
-                    links.Add(new Link(anilist, o["imdb"] is JsonValue v && v.GetValueKind() == JsonValueKind.String ? v.GetValue<string>() : null, Int(o["thetvdb-season"])));
+                    links.Add(new Link(anilist, Text(o["imdb"]), Int(o["thetvdb-season"]), Int(o["kitsu"]), Int(o["myanimelist"])));
                 }
             }
 
@@ -442,18 +697,39 @@ public sealed class AnimeSchedule
     /// <summary>A cached lookup: shared while it runs, then fresh for one span if it worked and a shorter one if not.</summary>
     private sealed class Lookup<T>(DateTime at, Task<(T Value, bool Ok)> task)
     {
+        public bool Ok => task.IsCompletedSuccessfully && task.Result.Ok;
+
         public bool Fresh(TimeSpan good, TimeSpan bad)
-            => !task.IsCompleted || DateTime.UtcNow - at < (task.IsCompletedSuccessfully && task.Result.Ok ? good : bad);
+            => !task.IsCompleted || DateTime.UtcNow - at < (Ok ? good : bad);
 
         public async Task<T> Value(CancellationToken ct) => (await task.WaitAsync(ct).ConfigureAwait(false)).Value;
     }
 
-    /// <summary>One AniList entry of a show: its IMDb ID and TVDB season when known.</summary>
-    private sealed record Link(int AniList, string? Imdb, int? Season);
+    /// <summary>One AniList entry of a show: its IMDb ID and TVDB season, Kitsu and MyAnimeList IDs when known.</summary>
+    private sealed record Link(int AniList, string? Imdb, int? Season, int? Kitsu, int? Mal);
+
+    /// <summary>An AniList entry as the franchise walk sees it.</summary>
+    private sealed record Entry(int Id, int? Mal, string? Format, string? Status, int? Episodes, string? English, string? Romaji, int Start, int? Year)
+    {
+        public static Entry? Parse(JsonObject m)
+        {
+            if (Int(m["id"]) is not int id || Text(m["type"]) != "ANIME")
+            {
+                return null;
+            }
+
+            JsonNode? d = m["startDate"];
+            int? year = Int(d?["year"]);
+            int start = ((year ?? 9999) * 10000) + ((Int(d?["month"]) ?? 99) * 100) + (Int(d?["day"]) ?? 99);
+            return new Entry(id, Int(m["idMal"]), Text(m["format"]), Text(m["status"]), Int(m["episodes"]), Text(m["title"]?["english"]), Text(m["title"]?["romaji"]), start, year);
+        }
+    }
 
     private sealed class Media
     {
         public int Id { get; init; }
+
+        public int? Mal { get; init; }
 
         public string? Title { get; init; }
 
@@ -491,6 +767,7 @@ public sealed class AnimeSchedule
             return new Media
             {
                 Id = Int(m["id"]) ?? 0,
+                Mal = Int(m["idMal"]),
                 Title = Text(m["title"]?["english"]) ?? Text(m["title"]?["romaji"]),
                 Status = Text(m["status"]),
                 Format = Text(m["format"]),
