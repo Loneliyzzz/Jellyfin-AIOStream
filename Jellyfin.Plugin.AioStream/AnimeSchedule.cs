@@ -347,9 +347,10 @@ public sealed class AnimeSchedule
         result["season"] = season.Number;
         result["next"] = season.Next is { } n ? new JsonObject { ["episode"] = n.Episode, ["at"] = n.At } : null;
 
-        // For the page's "premieres …", subscriptions, and ending them when the season is over.
+        // For the page's "premieres …", subscriptions, and ending them when the season is over. The episode
+        // count is "count": "episodes" is the list of aired ones above.
         result["status"] = season.Status;
-        result["episodes"] = season.Episodes;
+        result["count"] = season.Episodes;
         result["start"] = StartJson(season.Start);
 
         // Not worth holding the aired episodes up for: the page waits only so long for this answer.

@@ -19,6 +19,9 @@
   --landW: 72vw;
   --headerH: 3.6em;
   --railW: 4.6rem;
+  --ease: cubic-bezier(.22, .8, .24, 1);          /* settles in smoothly */
+  --ease-spring: cubic-bezier(.34, 1.32, .64, 1); /* a touch of overshoot */
+  --ease-sheet: cubic-bezier(.32, .72, 0, 1);     /* panels sliding in */
   color-scheme: dark;
 }
 @media (min-width: 500px)  { :root { --cardW: 27vw; --landW: 46vw; } }
@@ -105,9 +108,16 @@ body.railWide { --railW: 13.5rem; }
 }
 .railItem svg.icon { width: 1.5rem; height: 1.5rem; }
 .railItem:hover, .railItem:focus-visible { background: rgba(255, 255, 255, .07); color: #fff; outline: none; }
-.railItem.on { background: rgba(61, 180, 242, .16); color: #fff; }
-.railItem.on svg.icon { color: var(--accent); }
-.railItem.on::before { content: ""; position: absolute; left: -.7rem; top: .72rem; bottom: .72rem; width: 3px; border-radius: 0 3px 3px 0; background: var(--accent); }
+.railItem.on { color: #fff; }
+.railItem.on svg.icon { color: var(--accent); transition: color .3s; }
+/* The current item's highlight: one piece that glides from item to item (placed by placeInk) */
+.railInk {
+  position: absolute; z-index: 0; top: 0; left: max(.7rem, env(safe-area-inset-left)); right: .7rem; height: var(--h, 2.95rem); border-radius: .8rem;
+  background: rgba(61, 180, 242, .16); transform: translateY(var(--y, 0px)); pointer-events: none;
+}
+.railInk::before { content: ""; position: absolute; left: -.7rem; top: .72rem; bottom: .72rem; width: 3px; border-radius: 0 3px 3px 0; background: var(--accent); }
+.railInk.ready { transition: transform .45s var(--ease-spring), height .3s var(--ease), opacity .25s; }
+.railInk.off { opacity: 0; }
 .railItem.busy svg.icon { animation: spin .7s linear infinite; }
 .railLabel { font-size: .95rem; opacity: 0; transition: opacity .15s; }
 .railLabel .short { display: none; }
@@ -128,8 +138,12 @@ body.railWide .railLabel { opacity: 1; }
   }
   .railItem { flex: 1 1 0; min-width: 0; flex-direction: column; justify-content: center; gap: .2rem; height: 100%; padding: 0 .2rem; border-radius: .7rem; text-align: center; }
   .railItem svg.icon { width: 1.4rem; height: 1.4rem; }
-  .railItem.on { background: none; }
-  .railItem.on::before { left: 30%; right: 30%; top: 0; bottom: auto; width: auto; height: 3px; border-radius: 0 0 3px 3px; }
+  .railInk {
+    left: 0; right: auto; height: 3px; width: calc(var(--w, 0px) * .4); border-radius: 0 0 3px 3px; background: var(--accent);
+    transform: translateX(calc(var(--x, 0px) + var(--w, 0px) * .3));
+  }
+  .railInk::before { display: none; }
+  .railInk.ready { transition: transform .45s var(--ease-spring), width .3s var(--ease), opacity .25s; }
   .railLabel { opacity: 1; font-size: .66rem; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
   .railLabel .long { display: none; } .railLabel .short { display: inline; }
   .railSep, .railSpacer, .railToggle { display: none; }
@@ -326,7 +340,6 @@ body.railWide .railLabel { opacity: 1; }
 .lRow { gap: 1rem; padding: .2rem 0 .5rem; scroll-padding: 0; }
 .lCard { flex: none; width: clamp(8.6rem, 11vw, 10.8rem); display: block; outline: none; scroll-snap-align: start; }
 .lPoster { position: relative; aspect-ratio: 2 / 3; border-radius: .75rem; overflow: hidden; background: var(--c, var(--card)); box-shadow: 0 .4rem 1.2rem rgba(0, 0, 0, .35); transition: transform .22s ease, box-shadow .22s ease; }
-.lPoster .cardImg { transition: opacity .35s ease, transform .4s ease; }
 .lCard:hover .lPoster, .lCard:focus-visible .lPoster { transform: translateY(-3px); box-shadow: 0 0 0 2px var(--accent), 0 .9rem 1.8rem rgba(0, 0, 0, .5); }
 .lCard:hover .cardImg { transform: scale(1.045); }
 @media (hover: hover) { .lCard:hover .cardOverlay { opacity: 1; } }
@@ -361,7 +374,6 @@ body.railWide .railLabel { opacity: 1; }
 @media (max-width: 500px) { .pGrid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1.2rem .7rem; } }
 .pCard { display: block; min-width: 0; outline: none; }
 .pPoster { position: relative; aspect-ratio: 2 / 3; border-radius: .75rem; overflow: hidden; background: var(--card); box-shadow: 0 .4rem 1.2rem rgba(0, 0, 0, .35); transition: transform .22s ease, box-shadow .22s ease; }
-.pPoster .cardImg { transition: opacity .35s ease, transform .4s ease; }
 .pCard:hover .pPoster, .pCard:focus-visible .pPoster { transform: translateY(-3px); box-shadow: 0 0 0 2px var(--accent), 0 .9rem 1.8rem rgba(0, 0, 0, .5); }
 .pCard:hover .cardImg { transform: scale(1.045); }
 @media (hover: hover) { .pCard:hover .cardOverlay { opacity: 1; } }
@@ -459,8 +471,8 @@ a.sectionTitle:hover { color: var(--accent); }
 .cardScalable { position: relative; border-radius: .2em; overflow: hidden; background: var(--card); aspect-ratio: 2 / 3; box-shadow: 0 .0725em .29em 0 rgba(0, 0, 0, .37); }
 .card.landscape .cardScalable { aspect-ratio: 16 / 9; }
 .card.square .cardScalable { aspect-ratio: 1; }
-.cardImg { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; opacity: 0; transition: opacity .35s ease; }
-.cardImg.loaded { opacity: 1; }
+.cardImg { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; opacity: 0; scale: 1.05; transition: opacity .45s var(--ease), scale .9s var(--ease), transform .4s ease; }
+.cardImg.loaded { opacity: 1; scale: 1; }
 .cardFallback { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: rgba(255, 255, 255, .25); }
 .cardFallback svg.icon { width: 32%; height: auto; }
 .card:focus-visible .cardScalable, .card:hover .cardScalable { box-shadow: 0 0 0 .18em var(--accent); }
@@ -533,8 +545,13 @@ a.sectionTitle:hover { color: var(--accent); }
 .searchInput:focus { border-color: var(--accent); }
 
 /* ---------------- detail page ---------------- */
-.itemBackdrop { position: absolute; inset: 0 0 auto 0; height: 72vh; background: #000 center 20% / cover no-repeat; opacity: 0; transition: opacity .6s; z-index: 0; }
-.itemBackdrop.loaded { opacity: 1; }
+.itemBackdrop {
+  position: absolute; inset: 0 0 auto 0; height: 72vh; background: #000 center 20% / cover no-repeat; opacity: 0; z-index: 0;
+  transform: scale(1.07); transform-origin: 50% 30%; transition: opacity .9s var(--ease), transform 2.6s var(--ease);
+  /* Its bottom edge fades out (the gradient ends in the page's colour anyway), so no seam shows while it's scaled. */
+  -webkit-mask-image: linear-gradient(to bottom, #000 88%, transparent); mask-image: linear-gradient(to bottom, #000 88%, transparent);
+}
+.itemBackdrop.loaded { opacity: 1; transform: none; }
 .itemBackdrop::after { content: ""; position: absolute; inset: 0; background: linear-gradient(to bottom, rgba(11, 22, 34, .15) 0%, rgba(11, 22, 34, .55) 55%, var(--bg) 100%), linear-gradient(to right, rgba(11, 22, 34, .7), rgba(11, 22, 34, 0) 60%); }
 .detailPage { position: relative; }
 .detailPageContent { position: relative; z-index: 1; padding: 30vh var(--pad) 3em; display: grid; grid-template-columns: minmax(0, 17em) minmax(0, 1fr); gap: 2.4em; align-items: start; }
@@ -602,14 +619,23 @@ a.sectionTitle:hover { color: var(--accent); }
 .listItemAside { display: flex; align-items: center; gap: .3em; flex: none; }
 .listItem .busyIcon { width: 1.4em; height: 1.4em; border-width: .17em; }
 .unaired { opacity: .5; }
-/* "Premieres …" on a show that hasn't started; "Episode 8 airs …" above an episode list */
+/* The next episode of a show still airing: a hollow row under the last one out, not playable */
+.listItem.upcoming { cursor: default; border: 1px dashed rgba(255, 255, 255, .16); padding: calc(.7em - 1px); margin-top: .3em; }
+.listItem.upcoming:hover { background: none; }
+.listItem.upcoming .listItemImage { background: transparent; box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .12); }
+.listItem.upcoming .listItemImage img { filter: grayscale(.7) brightness(.5); }
+.listItem.upcoming .listItemTitle { color: rgba(255, 255, 255, .6); }
+.listItem.upcoming .listItemOverview { color: rgba(255, 255, 255, .45); }
+.listItem.upcoming .listItemSecondary { display: flex; align-items: center; gap: .4em; color: var(--accent); }
+.listItem.upcoming .listItemSecondary svg.icon { flex: none; width: 1.15em; height: 1.15em; }
+@media (max-width: 600px) { .listItem.upcoming { padding: .5em; } }
+/* "Premieres …" on a show that hasn't started */
 .airNote {
   display: flex; align-items: center; gap: .6em; width: fit-content; max-width: 100%; margin: 0 0 1.2em; padding: .65em 1em; border-radius: .4em;
   background: rgba(61, 180, 242, .12); color: rgba(255, 255, 255, .9); line-height: 1.4;
 }
 .airNote b { color: #fff; font-weight: 600; }
 .airNote svg.icon { flex: none; width: 1.3em; height: 1.3em; color: var(--accent); }
-.seasonHeader + .airNote { margin: .1em 0 .7em; }
 
 /* ---------------- notifications + subscriptions ---------------- */
 .notePage { padding-bottom: 2.5rem; }
@@ -640,14 +666,15 @@ a.sectionTitle:hover { color: var(--accent); }
 .noteEmpty svg.icon { flex: none; width: 1.6rem; height: 1.6rem; }
 
 /* ---------------- action sheet (Jellyfin actionSheet) ---------------- */
-.dialogBackdrop { position: fixed; inset: 0; z-index: 200; background: rgba(0, 0, 0, .55); opacity: 0; transition: opacity .2s; }
+.dialogBackdrop { position: fixed; inset: 0; z-index: 200; background: rgba(0, 0, 0, .55); opacity: 0; transition: opacity .28s ease; }
 .dialogBackdrop.open { opacity: 1; }
 .actionSheet {
   position: fixed; z-index: 201; left: 50%; top: 50%; transform: translate(-50%, -46%) scale(.97); opacity: 0;
   width: min(34em, calc(100vw - 2em)); max-height: min(80vh, 46em); display: flex; flex-direction: column;
   background: rgba(21, 31, 46, .97); border: 1px solid rgba(255, 255, 255, .07); border-radius: 1rem; box-shadow: 0 1rem 3rem rgba(0, 0, 0, .6);
-  transition: transform .2s ease, opacity .2s ease; overflow: hidden;
+  transition: transform .34s var(--ease-sheet), opacity .24s ease; overflow: hidden;
 }
+.actionSheet.closing { transition-duration: .22s, .18s; }
 .actionSheet.wide { width: min(52em, calc(100vw - 2em)); }
 .actionSheet.open { transform: translate(-50%, -50%) scale(1); opacity: 1; }
 @media (max-width: 600px) {
@@ -672,10 +699,11 @@ a.sectionTitle:hover { color: var(--accent); }
 /* ---------------- toast ---------------- */
 .toast {
   position: fixed; left: 50%; bottom: 2em; z-index: 400; transform: translate(-50%, 1em); opacity: 0; pointer-events: none;
-  background: #1f2b3d; color: #fff; padding: .85em 1.3em; border-radius: .25em; box-shadow: 0 .3em 1em rgba(0, 0, 0, .5); transition: opacity .2s, transform .2s;
+  background: #1f2b3d; color: #fff; padding: .85em 1.3em; border-radius: .25em; box-shadow: 0 .3em 1em rgba(0, 0, 0, .5);
+  transition: opacity .22s ease, transform .4s var(--ease-spring), scale .4s var(--ease-spring); scale: .94;
   max-width: calc(100vw - 2em); text-align: center;
 }
-.toast.show { opacity: 1; transform: translate(-50%, 0); }
+.toast.show { opacity: 1; transform: translate(-50%, 0); scale: 1; }
 
 /* ---------------- player (Jellyfin videoOsd) ---------------- */
 /* The watch page: the player in a box, what to watch next beside it (below it on narrow screens). */
@@ -771,9 +799,12 @@ body.pseudoFs .playerFrame { z-index: 1000; }
 .epTitle { font-weight: 600; font-size: .9em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .epDesc { font-size: .77em; line-height: 1.4; color: rgba(255, 255, 255, .55); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .epMeta { margin-top: auto; font-size: .72em; color: rgba(255, 255, 255, .45); }
-.sideFoot { padding: .75em .9em; border-top: 1px solid rgba(255, 255, 255, .06); font-size: .88em; text-align: center; color: rgba(255, 255, 255, .6); }
-.sideFoot b { color: #fff; }
-.sideFoot svg.icon { display: inline-block; vertical-align: -.22em; width: 1.15em; height: 1.15em; margin-right: .3em; color: var(--accent); }
+.epRow.upcoming { cursor: default; border: 1px dashed rgba(255, 255, 255, .16); padding: calc(.45em - 1px); }
+.epRow.upcoming:hover { background: none; }
+.epRow.upcoming .epThumb { background: transparent; box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .12); }
+.epRow.upcoming .epThumb img { filter: grayscale(.7) brightness(.5); }
+.epRow.upcoming .epTitle { color: rgba(255, 255, 255, .6); }
+.epRow.upcoming .epMeta { color: var(--accent); }
 .epThumb .progressBar > span { display: block; height: 100%; background: var(--accent); }
 .sideEmpty { padding: 2.5em 1em; text-align: center; color: var(--dim); font-size: .92em; }
 .srcRow { display: flex; flex-direction: column; gap: .35em; width: 100%; text-align: left; padding: .65em .7em; border-radius: .7em; transition: background .12s; }
@@ -882,7 +913,7 @@ body.pseudoFs .playerFrame { z-index: 1000; }
   display: flex; flex-direction: column; font-size: .95rem; color: #fff; text-align: left;
   background: rgba(15, 25, 38, .88); -webkit-backdrop-filter: blur(18px) saturate(1.4); backdrop-filter: blur(18px) saturate(1.4);
   border: 1px solid rgba(255, 255, 255, .09); border-radius: 1rem; box-shadow: 0 1rem 3rem rgba(0, 0, 0, .55);
-  opacity: 0; transform: translateY(.5rem) scale(.98); transform-origin: bottom right; transition: opacity .18s ease, transform .18s ease;
+  opacity: 0; transform: translateY(.6rem) scale(.97); transform-origin: bottom right; transition: opacity .22s ease, transform .3s var(--ease-sheet);
 }
 .trackPanel.open { opacity: 1; transform: none; }
 #player.compact .trackPanel { bottom: 4.6em; max-height: calc(100% - 5.4em); font-size: .88rem; }
@@ -965,7 +996,66 @@ body.pseudoFs .playerFrame { z-index: 1000; }
 }
 .trailerFrame { position: fixed; z-index: 260; left: 50%; top: 50%; transform: translate(-50%, -50%); width: min(70em, 94vw); aspect-ratio: 16 / 9; background: #000; border-radius: .3em; overflow: hidden; box-shadow: 0 .6em 2.4em rgba(0, 0, 0, .7); }
 .trailerFrame iframe { width: 100%; height: 100%; border: 0; }
-@media (prefers-reduced-motion: reduce) { * { transition: none !important; animation-duration: .01ms !important; } }
+
+/* ---------------- motion ---------------- */
+/* A page eases in when opened; its cards, rows and blocks rise into place a few at a time as they load or scroll
+   into view (see the motion script). Individual transform properties (translate, scale, rotate) are used so these
+   add to an element's own transform (hover lifts, centring) instead of replacing it. */
+@keyframes pageIn { from { opacity: 0; translate: 0 .9rem; } }
+@keyframes rise { from { opacity: 0; translate: 0 1.1rem; scale: .985; } }
+@keyframes fadeIn { from { opacity: 0; } }
+@keyframes popIn { from { opacity: 0; scale: .94; } }
+@keyframes slideInRight { from { opacity: 0; translate: 1.5rem 0; } }
+@keyframes watchIn { from { opacity: 0; translate: 0 2.2rem; } }
+@keyframes watchOut { to { opacity: 0; translate: 0 1.8rem; } }
+@keyframes badgePop { 0% { scale: .3; } 55% { scale: 1.28; } 100% { scale: 1; } }
+@keyframes ring { 0%, 100% { rotate: 0deg; } 15% { rotate: 16deg; } 30% { rotate: -13deg; } 45% { rotate: 9deg; } 60% { rotate: -6deg; } 75% { rotate: 3deg; } }
+.pageIn { animation: pageIn .5s var(--ease) backwards; }
+.rvWait { opacity: 0; }
+.rv { animation: rise .6s var(--ease) backwards; animation-delay: calc(var(--i, 0) * 45ms); }
+/* Loading spinners only show when loading takes a moment, and fade in then. */
+.centerSpinner { animation: fadeIn .4s ease .25s backwards; }
+
+/* The watch page rises over the page it was opened from, and sinks away when closed. */
+#watch.opening { animation: watchIn .45s var(--ease) backwards; }
+#watch.closing { animation: watchOut .26s ease-in forwards; pointer-events: none; }
+.upNext { animation: slideInRight .5s var(--ease) backwards; }
+.errorPanel, .logSheet { animation: popIn .32s var(--ease) backwards; }
+.playbackInfo { animation: fadeIn .25s ease backwards; }
+.trailerFrame { animation: popIn .4s var(--ease) backwards; }
+.trailerFrame.closing { opacity: 0; scale: .96; transition: opacity .2s ease, scale .22s ease; }
+
+/* Notification badge pops when a new one arrives; the bell rings when subscribing. */
+.railBadge.pop { animation: badgePop .55s var(--ease-spring); }
+svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
+
+/* Episode pictures settle as they fade in, like the posters. */
+.listItemImage img, .epThumb img { scale: 1.05; transition: opacity .45s var(--ease), scale .9s var(--ease); }
+.listItemImage img.loaded, .epThumb img.loaded { scale: 1; }
+
+/* Pressing gives: buttons dip a little, cards and rows a little less. */
+:is(.headerButton, .railItem, .hdrReturn, .hdrSearch, .heroBtn, .heroNav button, .gChip, .gArrow, .seg2 button, .pager button, .raisedButton, .chip,
+    .detailButton .circle, .pill, .sMore, .calDays button, .cardPlay, .osdButton, .tpTab, .seg button, .spRecent button, .hMore, .wMore,
+    .card, .pCard, .lCard, .wCard, .mRow, .listItem, .noteRow, .calRow, .epRow, .srcRow, .actionSheetItem, .trk) {
+  transition: background-color .15s, color .15s, border-color .15s, opacity .15s, box-shadow .2s ease, transform .2s ease, scale .22s var(--ease);
+}
+:is(.headerButton, .railItem, .hdrReturn, .hdrSearch, .heroBtn, .heroNav button, .gChip, .gArrow, .seg2 button, .pager button, .raisedButton, .chip,
+    .pill, .sMore, .calDays button, .cardPlay, .osdButton, .tpTab, .seg button, .spRecent button, .hMore, .wMore):active:not([disabled]) { scale: .94; }
+.detailButton:active:not([disabled]) .circle { scale: .92; }
+:is(.card, .pCard, .lCard, .wCard, .mRow, .listItem, .noteRow, .calRow, .epRow:not(.current), .srcRow, .actionSheetItem, .trk):active { scale: .985; }
+.listItem.upcoming:active, .epRow.upcoming:active { scale: 1; }
+
+/* A row taken away (a notification, a subscription) fades and closes up its space (see foldAway). */
+.folding {
+  overflow: hidden; height: 0 !important; padding-top: 0 !important; padding-bottom: 0 !important; margin-top: 0 !important; margin-bottom: 0 !important;
+  opacity: 0; translate: -1rem 0; pointer-events: none;
+  transition: height .32s var(--ease), padding .32s var(--ease), margin .32s var(--ease), opacity .2s ease, translate .32s var(--ease) !important;
+  transition-delay: var(--d, 0ms) !important;
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition: none !important; animation-duration: .01ms !important; animation-delay: 0s !important; }
+  .rvWait { opacity: 1; }
+}
 </style>
 <!-- No closing head/body/html tags on purpose: other plugins (File Transformation users, Media Bar, Jellyfin
      Enhanced, Custom Tabs…) splice their scripts in before those tags in any HTML Jellyfin serves. Those
@@ -1129,6 +1219,113 @@ body.pseudoFs .playerFrame { z-index: 1000; }
   function typeLabel(type) {
     var known = { movie: 'Movies', series: 'Shows', anime: 'Anime', tv: 'TV', channel: 'Channels' };
     return known[type] || (type.charAt(0).toUpperCase() + type.slice(1));
+  }
+
+  // ------------------------------------------------------------------ motion
+  // A page eases in when it opens (pageIn). Cards, rows and a title's blocks rise into place a few at a time as
+  // they are added: right away when in view, else as they scroll in (an IntersectionObserver). A list drawn
+  // again in place (a mark watched, a countdown, a filter) leaves alone what it had just before: only what's new
+  // to it moves. Panels ease in, and out again (dismiss). None of it with the system's reduced motion setting.
+  var REDUCED = window.matchMedia ? matchMedia('(prefers-reduced-motion: reduce)') : { matches: false };
+  var REVEAL = '.card, .pCard, .lCard, .wCard, .wMore, .mRow, .calRow, .listItem, .noteRow, .noteEmpty, .epRow, .srcRow, .actionSheetItem, .trk, ' +
+    '.message, .hEmpty, .sEmpty, .spHint, .spGroup, .spRecent, .rowMessage, .detailImageContainer, .detailLogo, .itemName, .itemMiscInfo, ' +
+    '.mainDetailButtons, .airNote, .sourceRow, .overview, .detailsGroup, .seasonHeader, .wiKicker, .wiTitle, .wiMeta, .wiOverview';
+  var KEY_ATTRS = ['data-video', 'data-id', 'data-note', 'data-sub', 'data-src', 'data-i', 'data-anilist', 'id', 'href'];
+  /** What an element shows, to know it again when its list is drawn anew: its kind and its title's ID, else its text. */
+  function motionKey(el) {
+    var k = '';
+    for (var i = 0; i < KEY_ATTRS.length && !k; i++) k = el.getAttribute(KEY_ATTRS[i]) || '';
+    return el.classList[0] + '|' + (k || (el.textContent || '').trim().slice(0, 80));
+  }
+  function riseNow(el, i) {
+    el.classList.remove('rvWait');
+    el.style.setProperty('--i', Math.min(i, 12));
+    el.classList.add('rv');
+  }
+  var revealIo = !REDUCED.matches && window.IntersectionObserver ? new IntersectionObserver(function (entries) {
+    var n = 0;
+    entries.forEach(function (en) {
+      if (!en.isIntersecting) return;
+      revealIo.unobserve(en.target);
+      riseNow(en.target, n++);
+    });
+  }) : null;
+  function eachReveal(node, fn) {
+    if (node.matches(REVEAL)) fn(node);
+    node.querySelectorAll(REVEAL).forEach(fn);
+  }
+  if (!REDUCED.matches && window.MutationObserver) new MutationObserver(function (records) {
+    var gone = {}, added = [], n = 0;
+    records.forEach(function (r) {
+      // The player's own changes (subtitles, the clock) aren't content, only its panels are.
+      var t = r.target;
+      if (t.closest && t.closest('.subtitles, .osdTop, .osdBottom, .playerCenter, .playerStatus, .playbackInfo, .upNext')) return;
+      r.removedNodes.forEach(function (x) {
+        if (x.nodeType !== 1) return;
+        eachReveal(x, function (el) {
+          // Not shown yet: nothing to keep still (and if it's put back, it's new again).
+          if (el.classList.contains('rvWait')) { el.classList.remove('rvWait'); if (revealIo) revealIo.unobserve(el); } else gone[motionKey(el)] = 1;
+        });
+      });
+      r.addedNodes.forEach(function (x) { if (x.nodeType === 1) added.push(x); });
+    });
+    added.forEach(function (x) {
+      if (!x.isConnected) return;
+      eachReveal(x, function (el) {
+        if (el.classList.contains('rv') || el.classList.contains('rvWait') || el.classList.contains('skeleton')) return;
+        if (el.parentNode === view || gone[motionKey(el)]) return;            // the page itself eases in; this was there already
+        if (el.parentElement.closest('.rv, .rvWait')) return;                  // inside something rising already
+        if (revealIo) { el.classList.add('rvWait'); revealIo.observe(el); } else riseNow(el, n++);
+      });
+    });
+  }).observe(document.body, { childList: true, subtree: true });
+  function motionDone(e) {
+    var el = e.target;
+    if (e.animationName === 'rise') { el.classList.remove('rv'); el.style.removeProperty('--i'); }
+    else if (e.animationName === 'pageIn') el.classList.remove('pageIn');
+    else if (e.animationName === 'watchIn') el.classList.remove('opening');
+    else if (e.animationName === 'badgePop') el.classList.remove('pop');
+    else if (e.animationName === 'ring') el.classList.remove('ringing');
+  }
+  document.addEventListener('animationend', motionDone);
+  document.addEventListener('animationcancel', motionDone);
+  /** Eases the page just drawn in. */
+  function pageIn() {
+    var el = view.firstElementChild;
+    if (!el || REDUCED.matches) return;
+    el.classList.remove('pageIn');
+    void el.offsetWidth;
+    el.classList.add('pageIn');
+  }
+  /** Eases an overlay out (its .open look reverses, or .closing's), then takes it away. */
+  function dismiss(el, ms) {
+    if (!el || !el.isConnected) return;
+    if (REDUCED.matches) { el.remove(); return; }
+    if (el.contains(document.activeElement)) document.activeElement.blur();
+    el.classList.remove('open');
+    el.classList.add('closing');
+    el.style.pointerEvents = 'none';
+    setTimeout(function () { el.remove(); }, ms || 260);
+  }
+  /** Folds rows away (they fade and close up their space, one after another), then runs done. */
+  function foldAway(els, done) {
+    els = [].concat(els).filter(function (el) { return el && el.isConnected; });
+    if (REDUCED.matches || !els.length) { done(); return; }
+    var heights = els.map(function (el) { return el.offsetHeight; });
+    els.forEach(function (el, i) {
+      el.style.height = heights[i] + 'px';
+      el.style.setProperty('--d', Math.min(i, 8) * 35 + 'ms');
+    });
+    void document.body.offsetHeight;
+    els.forEach(function (el) { el.classList.add('folding'); });
+    setTimeout(done, 340 + Math.min(els.length - 1, 8) * 35);
+  }
+  /** Restarts a one-off animation class on an element. */
+  function replay(el, cls) {
+    if (!el || REDUCED.matches) return;
+    el.classList.remove(cls);
+    void el.offsetWidth;
+    el.classList.add(cls);
   }
 
   // ------------------------------------------------------------------ auth + api
@@ -1444,7 +1641,10 @@ body.pseudoFs .playerFrame { z-index: 1000; }
   var itemFrom = null;      // ?from=&fs=: the IMDb show and season this title stands for (its progress moves here)
   var scrollMemo = {};
   var currentHash = '';
+  var quietRoute = false;   // set just before route() to redraw the page in place, without easing it in
   function route() {
+    var quiet = quietRoute;
+    quietRoute = false;
     var hash = location.hash || '#/';
     if (currentHash) scrollMemo[currentHash] = window.scrollY;
     currentHash = hash;
@@ -1470,9 +1670,10 @@ body.pseudoFs .playerFrame { z-index: 1000; }
     }
     else if (name === 'continue') { renderContinue(); restore(); }
     else if (name === 'calendar' && CONFIG.calendar) renderCalendar();
-    else if (name === 'notifications') { renderNotifications(); return; }
+    else if (name === 'notifications') renderNotifications();
     else { renderHome(seq, q); restore(); }
-    document.title = 'Stream';
+    if (name !== 'notifications') document.title = 'Stream';
+    if (!quiet) pageIn();
   }
   window.addEventListener('hashchange', route);
 
@@ -2377,7 +2578,7 @@ body.pseudoFs .playerFrame { z-index: 1000; }
     if (nextUnaired(meta) || (a && a.next && a.next.at * 1000 > Date.now())) return false;
     if (a && a.status) {
       if (a.status === 'FINISHED' || a.status === 'CANCELLED') return true;
-      return !!(a.episodes && top && (a.season == null || top[0] === a.season) && top[1] >= a.episodes);
+      return !!(a.count && top && (a.season == null || top[0] === a.season) && top[1] >= a.count);
     }
     return /\b(ended|finished|cancell?ed|completed)\b/i.test(meta.status || '') || /^\s*\d{4}\s*[-–]\s*\d{4}\s*$/.test(meta.releaseInfo || '');
   }
@@ -2470,8 +2671,11 @@ body.pseudoFs .playerFrame { z-index: 1000; }
     var b = document.getElementById('railBadge');
     if (!b) return;
     var n = loadNotes().filter(function (x) { return !x.read; }).length;
+    var was = +(b.getAttribute('data-n') || 0);
+    b.setAttribute('data-n', n);
     b.textContent = n > 9 ? '9+' : String(n);
     b.classList.toggle('hide', !n);
+    if (n > was) replay(b, 'pop');
     var item = b.closest('.railItem');
     if (item) item.title = n ? 'Notifications (' + n + ' new)' : 'Notifications';
   }
@@ -2524,9 +2728,11 @@ body.pseudoFs .playerFrame { z-index: 1000; }
       '<div class="noteActions"><button class="raisedButton" data-unsub>Unsubscribe</button></div></div>';
   }
   view.addEventListener('click', function (e) {
-    if (e.target.closest('#notesClear')) { saveNotes([]); updateBell(); renderNotifications(); return; }
+    // Drawn again once what's removed has folded away (unless the page was left meanwhile).
+    var seq = routeSeq, redraw = function () { if (seq === routeSeq) renderNotifications(); };
+    if (e.target.closest('#notesClear')) { saveNotes([]); updateBell(); foldAway([].slice.call(view.querySelectorAll('.noteRow[data-note]')), redraw); return; }
     var row = e.target.closest('.noteRow');
-    if (!row) return;
+    if (!row || row.classList.contains('folding')) return;
     var noteId = row.getAttribute('data-note'), key = row.getAttribute('data-sub');
     if (noteId) {
       var notes = loadNotes(), n = notes.filter(function (x) { return x.id === noteId; })[0];
@@ -2534,7 +2740,7 @@ body.pseudoFs .playerFrame { z-index: 1000; }
       if (e.target.closest('[data-note-remove]')) {
         saveNotes(notes.filter(function (x) { return x.id !== noteId; }));
         updateBell();
-        renderNotifications();
+        foldAway(row, redraw);
         return;
       }
       if (e.target.closest('[data-note-play]')) { quickPlay(n.type, n.metaId, n.videoId); return; }
@@ -2542,7 +2748,7 @@ body.pseudoFs .playerFrame { z-index: 1000; }
     } else if (key) {
       var s = loadSubs()[key];
       if (!s) return;
-      if (e.target.closest('[data-unsub]')) { unsubscribe(s.type, s.id); toast('Unsubscribed from ' + s.name + '.'); renderNotifications(); return; }
+      if (e.target.closest('[data-unsub]')) { unsubscribe(s.type, s.id); toast('Unsubscribed from ' + s.name + '.'); foldAway(row, redraw); return; }
       location.hash = '#/item?' + qs({ type: s.type, id: s.id });
     }
   });
@@ -2562,7 +2768,7 @@ body.pseudoFs .playerFrame { z-index: 1000; }
     ];
     if (CONFIG && CONFIG.calendar) items.push({ key: 'calendar', icon: 'calendar', label: 'Anime Calendar', short: 'Calendar', href: '#/calendar' });
     items.push({ key: 'notifications', icon: 'bell', label: 'Notifications', short: 'Alerts', href: '#/notifications', badge: true });
-    railEl.innerHTML = items.map(function (it) {
+    railEl.innerHTML = '<span class="railInk" id="railInk" aria-hidden="true"></span>' + items.map(function (it) {
       var attrs = ' class="railItem" data-rail="' + it.key + '" title="' + esc(it.label) + '"';
       var inner = icon(it.icon) + '<span class="railLabel"><span class="long">' + esc(it.label) + '</span><span class="short">' + esc(it.short || it.label) + '</span></span>' +
         (it.badge ? '<span class="railBadge hide" id="railBadge" aria-hidden="true"></span>' : '');
@@ -2587,7 +2793,23 @@ body.pseudoFs .playerFrame { z-index: 1000; }
       b.classList.toggle('on', on);
       if (on) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
     });
+    placeInk();
   }
+  /** Moves the rail's highlight to the current item (gliding there), or fades it out when none is current. */
+  function placeInk() {
+    var ink = document.getElementById('railInk'), on = railEl.querySelector('.railItem.on');
+    if (!ink) return;
+    ink.classList.toggle('off', !on);
+    if (!on) return;
+    ink.style.setProperty('--x', on.offsetLeft + 'px');
+    ink.style.setProperty('--y', on.offsetTop + 'px');
+    ink.style.setProperty('--w', on.offsetWidth + 'px');
+    ink.style.setProperty('--h', on.offsetHeight + 'px');
+    // The first time it's put in place rather than gliding from the top.
+    if (!ink.classList.contains('ready') && !REDUCED.matches) { void ink.offsetWidth; ink.classList.add('ready'); }
+  }
+  var inkFrame = 0;
+  window.addEventListener('resize', function () { cancelAnimationFrame(inkFrame); inkFrame = requestAnimationFrame(placeInk); });
   railEl.addEventListener('click', function (e) {
     var b = e.target.closest('.railItem');
     if (!b) return;
@@ -2928,8 +3150,18 @@ body.pseudoFs .playerFrame { z-index: 1000; }
       if (!tpl || x.episode < 1) return;
       meta.videos.push({
         id: tpl.id.replace(/\d+$/, String(x.episode)), season: tpl.season, episode: x.episode, title: 'Episode ' + x.episode, released: when, fromAniList: true,
-        thumbnail: safeUrl(meta.background) || undefined, overview: 'Aired by AniList\'s schedule; the metadata doesn\'t have its details yet.'
+        thumbnail: safeUrl(meta.background) || undefined, stubThumb: true, stubText: true,
+        overview: 'Aired by AniList\'s schedule; the metadata doesn\'t have its details yet.'
       });
+    });
+    // The next one too, so it's dated (one listed without a date would pass as out) and gets a row of its own.
+    var n = a.next;
+    if (!(n && n.episode >= 1 && n.at * 1000 > Date.now())) return;
+    var nv = have[n.episode], next = new Date(n.at * 1000).toISOString();
+    if (nv) { if (!nv.released || !aired(nv)) nv.released = next; return; }
+    if (tpl) meta.videos.push({
+      id: tpl.id.replace(/\d+$/, String(n.episode)), season: tpl.season, episode: n.episode, title: 'Episode ' + n.episode, released: next, fromAniList: true,
+      thumbnail: safeUrl(meta.background) || undefined, stubThumb: true, stubText: true, overview: 'Airs by AniList\'s schedule.'
     });
   }
   /**
@@ -2954,7 +3186,7 @@ body.pseudoFs .playerFrame { z-index: 1000; }
       var upcoming = x.at * 1000 > Date.now();
       meta.videos.push({
         id: base + x.episode, season: season, episode: x.episode, title: 'Episode ' + x.episode,
-        released: new Date(x.at * 1000).toISOString(), thumbnail: thumb, fromAniList: true,
+        released: new Date(x.at * 1000).toISOString(), thumbnail: thumb, fromAniList: true, stubThumb: true, stubText: true,
         overview: upcoming ? 'Airs by AniList\'s schedule.' : 'Aired by AniList\'s schedule; the metadata has no episode details for this title.'
       });
     });
@@ -2980,8 +3212,8 @@ body.pseudoFs .playerFrame { z-index: 1000; }
         if (!(Math.abs(a - b) < 3 * 86400 * 1000)) return;
         var title = src.title || src.name;
         if (title && !/^episode\s*\d+$/i.test(title)) v.title = title;
-        if (safeUrl(src.thumbnail)) v.thumbnail = src.thumbnail;
-        if (src.overview || src.description) v.overview = src.overview || src.description;
+        if (safeUrl(src.thumbnail)) { v.thumbnail = src.thumbnail; v.stubThumb = false; }
+        if (src.overview || src.description) { v.overview = src.overview || src.description; v.stubText = false; }
       });
     }, function () { return null; });
   }
@@ -3041,13 +3273,41 @@ body.pseudoFs .playerFrame { z-index: 1000; }
     return !!nextUnaired(meta) || !!(a && (a.status === 'RELEASING' || (a.next && a.next.at * 1000 > Date.now())));
   }
   function canSubscribe(meta) { return meta.type !== 'movie' && (!!premiere(meta) || stillAiring(meta) || isSubscribed(meta.type, meta.id)); }
-  /** "Episode 8 airs in 4d 3h · …" above the episode list, for the next one not out yet. */
-  function nextAirNote(meta, seasons) {
+  /**
+   * The episode a show that's still airing has next, for a row under the last one out that can't be played: the
+   * first listed with a later date, else (AniList has the season airing) the one after the last out. { v, at }, at
+   * in ms or 0 when not announced; null when nothing is coming, or the show hasn't started (that's "Premieres …").
+   */
+  function upcomingEpisode(meta) {
+    if (!meta || meta.type === 'movie' || premiere(meta)) return null;
     var up = nextUnaired(meta);
-    if (!up) return '';
-    var t = new Date(up.released).getTime();
-    var name = up.episode == null ? epTitle(up) : seasons.length > 1 || seasons.indexOf(up.season || 0) < 0 ? epLabel(up) : 'Episode ' + up.episode;
-    return '<div class="airNote">' + icon('clock') + '<span><b>' + esc(name) + '</b> airs ' + esc(whenText(t)) + '</span></div>';
+    if (up) return { v: up, at: new Date(up.released).getTime() };
+    var a = meta.__aired, soon = a && a.next && a.next.at * 1000 > Date.now();
+    if (!a || !(a.status === 'RELEASING' || soon)) return null;
+    var last = airedOnly(meta).filter(function (v) { return typeof v.episode === 'number' && v.season !== 0; }).pop();
+    if (!last) return null;
+    if (a.count && (a.season == null || (last.season || 0) === a.season) && last.episode >= a.count) return null;
+    return { v: { season: last.season, episode: last.episode + 1 }, at: soon ? a.next.at * 1000 : 0 };
+  }
+  /** What's known of an episode yet to air: its own title, picture and synopsis, not the page's stand-ins. */
+  function upcomingDetails(v) {
+    var title = String(v.title || v.name || '').trim(), text = v.overview || v.description || '';
+    return {
+      title: title && !/^(episode\s*\d+|ep\.?\s*\d+|tba|tbd|to be announced|untitled)$/i.test(title) ? title : '',
+      thumb: v.stubThumb ? '' : safeUrl(v.thumbnail),
+      text: v.stubText ? '' : text
+    };
+  }
+  function upcomingWhen(up) { return up.at ? 'Airs ' + whenText(up.at) : 'Air date not announced'; }
+  /** The seasons with an episode out, plus the one the next episode starts (a new season's chip with just that). */
+  function seasonsWith(meta, up) {
+    var seasons = [];
+    airedOnly(meta).forEach(function (v) { var s = v.season || 0; if (seasons.indexOf(s) < 0) seasons.push(s); });
+    if (up && seasons.indexOf(up.v.season || 0) < 0) {
+      seasons.push(up.v.season || 0);
+      seasons.sort(function (x, y) { return (x === 0) - (y === 0) || x - y; });
+    }
+    return seasons;
   }
   /** The episode to play next: after the last one watched, else the first unwatched, else the first. */
   function nextUp(meta) {
@@ -3196,6 +3456,7 @@ body.pseudoFs .playerFrame { z-index: 1000; }
       sb.classList.toggle('on', on);
       sb.classList.remove('primary');
       sb.querySelector('.circle').innerHTML = icon(on ? 'bellRing' : 'bellOutline');
+      if (on) replay(sb.querySelector('.circle svg'), 'ringing');
       sb.querySelector('span:last-child').textContent = on ? 'Subscribed' : 'Subscribe';
       toast(!on ? 'Unsubscribed from ' + meta.name + '.' : premiere(meta) ? 'Subscribed. You\'ll get a notification when it premieres.' : 'Subscribed. You\'ll get a notification for each new episode.');
     });
@@ -3270,10 +3531,9 @@ body.pseudoFs .playerFrame { z-index: 1000; }
     };
   }
   function renderSeasons(meta, preferSeason) {
-    // Only what's out: the next episode is a line above the list, not a row of its own.
-    var eps = airedOnly(meta);
-    var seasons = [];
-    eps.forEach(function (v) { var s = v.season || 0; if (seasons.indexOf(s) < 0) seasons.push(s); });
+    // Only what's out, and under it a hollow row for the next episode while the show is airing.
+    var eps = airedOnly(meta), up = upcomingEpisode(meta);
+    var seasons = seasonsWith(meta, up);
     var current = seasons.indexOf(preferSeason) >= 0 ? preferSeason : seasons[0];
     var box = document.getElementById('seasons');
     var related = null;   // the show's other seasons, when the metadata has each season as its own title
@@ -3293,7 +3553,7 @@ body.pseudoFs .playerFrame { z-index: 1000; }
     function draw() {
       var list = eps.filter(function (v) { return (v.season || 0) === current; });
       var w = loadWatch();
-      box.innerHTML = headHtml() + nextAirNote(meta, seasons) +
+      box.innerHTML = headHtml() +
         '<div class="episodes">' + list.map(function (v) {
           var e = w[meta.type + '|' + meta.id + '|' + v.id];
           var pct = e && !e.played && e.dur ? e.pos / e.dur : 0;
@@ -3313,7 +3573,16 @@ body.pseudoFs .playerFrame { z-index: 1000; }
             '<div class="listItemAside"><button class="headerButton epSources" title="Choose source" aria-label="Choose source">' + icon('list') + '</button>' +
             '<button class="headerButton epPlayed" title="' + (e && e.played ? 'Watched' : 'Mark watched') + '" style="' + (e && e.played ? 'color:var(--accent)' : 'opacity:.6') + '">' + icon('check') + '</button></div>' +
             '</div>';
-        }).join('') + '</div>';
+        }).join('') + (up && (up.v.season || 0) === current ? upcomingRow() : '') + '</div>';
+    }
+    function upcomingRow() {
+      var d = upcomingDetails(up.v);
+      return '<div class="listItem upcoming" aria-disabled="true">' +
+        // The default picture stays under the episode's own, for when that isn't up yet (a broken image is dropped).
+        '<div class="listItemImage"><div class="cardFallback">' + icon('tv') + '</div>' + (d.thumb ? '<img loading="lazy" alt="" src="' + esc(d.thumb) + '">' : '') + '</div>' +
+        '<div class="listItemBody"><div class="listItemTitle">' + (up.v.episode != null ? esc(up.v.episode) + '. ' : '') + esc(d.title || 'TBA') + '</div>' +
+        '<div class="listItemSecondary">' + icon('clock') + '<span>' + esc(upcomingWhen(up)) + '</span></div>' +
+        (d.text ? '<div class="listItemOverview">' + esc(d.text) + '</div>' : '') + '</div></div>';
     }
     draw();
     if (seasons.length <= 1) relatedSeasons(meta.id, meta.type, preferSeason > 0 ? preferSeason : current).then(function (items) {
@@ -3326,7 +3595,7 @@ body.pseudoFs .playerFrame { z-index: 1000; }
       var chip = e.target.closest('[data-season]');
       if (chip) { current = +chip.getAttribute('data-season'); draw(); return; }
       var row = e.target.closest('.listItem');
-      if (!row) return;
+      if (!row || row.classList.contains('upcoming')) return;
       var v = eps.filter(function (x) { return x.id === row.getAttribute('data-video'); })[0];
       if (!v) return;
       var info = Object.assign(baseInfo(meta), episodeInfo(meta, v));
@@ -3396,7 +3665,7 @@ body.pseudoFs .playerFrame { z-index: 1000; }
     fr.className = 'trailerFrame';
     fr.innerHTML = '<iframe allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowfullscreen src="https://www.youtube-nocookie.com/embed/' +
       encodeURIComponent(ytId) + '?autoplay=1&rel=0&playsinline=1"></iframe>';
-    function close() { bd.remove(); fr.remove(); document.removeEventListener('keydown', onKey); }
+    function close() { dismiss(bd); dismiss(fr, 240); document.removeEventListener('keydown', onKey); }
     function onKey(e) { if (e.key === 'Escape') close(); }
     bd.addEventListener('click', close);
     document.addEventListener('keydown', onKey);
@@ -3499,8 +3768,8 @@ body.pseudoFs .playerFrame { z-index: 1000; }
   }
   function closeSheet() {
     var had = !!sheetEl;
-    if (sheetEl) { sheetEl.remove(); sheetEl = null; }
-    if (sheetBackdrop) { sheetBackdrop.remove(); sheetBackdrop = null; }
+    if (sheetEl) { dismiss(sheetEl); sheetEl = null; }
+    if (sheetBackdrop) { dismiss(sheetBackdrop); sheetBackdrop = null; }
     if (had && playerOpen && typeof scheduleHide === 'function') scheduleHide();
   }
   /** A list sheet: items [{label, secondary, aside, selected, value}] -> onPick(value). */
@@ -3637,6 +3906,19 @@ body.pseudoFs .playerFrame { z-index: 1000; }
   var P = null;          // current playback
   var playerEl = document.getElementById('player');
   var watchEl = document.getElementById('watch');
+  var watchHideTimer = 0;
+  /** The watch page rises over the page it's opened from; closed, it sinks away, then hides. */
+  function showWatch() {
+    clearTimeout(watchHideTimer);
+    watchEl.classList.remove('hide', 'closing');
+    replay(watchEl, 'opening');
+  }
+  function hideWatch() {
+    watchEl.classList.remove('opening');
+    if (REDUCED.matches) { watchEl.classList.add('hide'); return; }
+    watchEl.classList.add('closing');
+    watchHideTimer = setTimeout(function () { watchEl.classList.remove('closing'); watchEl.classList.add('hide'); }, 260);
+  }
   function isFullscreen() { return playerEl.classList.contains('pseudoFs') || (document.fullscreenElement || document.webkitFullscreenElement) === playerEl; }
   // iPhones have full screen only for the video itself, which hands it to iOS's own player (without these
   // controls, subtitles or tracks). There, and in the Jellyfin iOS app, the player fills the window instead, and
@@ -3732,7 +4014,7 @@ body.pseudoFs .playerFrame { z-index: 1000; }
     if (!playerOpen) {
       playerOpen = true;
       document.body.classList.add('playerOpen');
-      watchEl.classList.remove('hide');
+      showWatch();
       watchEl.scrollTop = 0;
       history.pushState({ aioPlayer: 1 }, '', location.href);
       playerEl.focus({ preventScroll: true });
@@ -4588,8 +4870,7 @@ body.pseudoFs .playerFrame { z-index: 1000; }
       markSource();
       return;
     }
-    var eps = episodesOf(meta), seasons = [];
-    airedOnly(meta).forEach(function (v) { var n = v.season || 0; if (seasons.indexOf(n) < 0) seasons.push(n); });
+    var seasons = seasonsWith(meta, upcomingEpisode(meta));
     if (side.metaId !== meta.id) side = { metaId: meta.id, season: 0, filter: '' };
     side.season = info.video ? (info.video.season || 0) : seasons[0];
     box.innerHTML = '<div class="sideHead"><div class="sideHeadRow"><h2>Episodes</h2>' +
@@ -4597,7 +4878,7 @@ body.pseudoFs .playerFrame { z-index: 1000; }
         return '<option value="' + n + '"' + (n === side.season ? ' selected' : '') + '>' + (n === 0 ? 'Specials' : 'Season ' + n) + '</option>';
       }).join('') + '</select>' : '<span class="sideCount" id="wCount"></span>') + '</div>' +
       '<div class="sideSearch">' + icon('search') + '<input type="search" id="wFilter" placeholder="Filter episodes…" aria-label="Filter episodes" autocomplete="off" value="' + esc(side.filter) + '"></div></div>' +
-      '<div class="sideList" id="wList" role="list"></div>' + nextAiringHtml(eps);
+      '<div class="sideList" id="wList" role="list"></div>';
     drawEpisodes(true);
   }
   function drawEpisodes(toCurrent) {
@@ -4606,8 +4887,9 @@ body.pseudoFs .playerFrame { z-index: 1000; }
     var shown = list.filter(function (v) { return !q || String(v.episode) === q || epTitle(v).toLowerCase().indexOf(q) >= 0; });
     var count = $('wCount');
     if (count) count.textContent = list.length + (list.length === 1 ? ' episode' : ' episodes');
-    var el = $('wList');
-    el.innerHTML = shown.length ? shown.map(function (v) {
+    var el = $('wList'), up = !q && upcomingEpisode(meta);
+    var next = up && (up.v.season || 0) === side.season ? upcomingSideRow(up) : '';
+    el.innerHTML = (shown.length ? shown.map(function (v) {
       var e = w[meta.type + '|' + meta.id + '|' + v.id];
       var pct = e && !e.played && e.dur ? e.pos / e.dur : 0;
       var current = v.id === P.info.videoId;
@@ -4624,25 +4906,19 @@ body.pseudoFs .playerFrame { z-index: 1000; }
         (current ? '<span class="epNow" title="Now playing"><span class="eq"><i></i><i></i><i></i></span></span>' : '') + '</span>' +
         '<span class="epText"><span class="epTitle">' + esc(epTitle(v)) + '</span>' + (desc ? '<span class="epDesc">' + esc(desc) + '</span>' : '') +
         (bits.length ? '<span class="epMeta">' + esc(bits.join(' · ')) + '</span>' : '') + '</span></button>';
-    }).join('') : '<div class="sideEmpty">' + (list.length ? 'No episodes match "' + esc(side.filter.trim()) + '".' : 'No episodes.') + '</div>';
+    }).join('') : next ? '' : '<div class="sideEmpty">' + (list.length ? 'No episodes match "' + esc(side.filter.trim()) + '".' : 'No episodes.') + '</div>') + next;
     var c = toCurrent && el.querySelector('.epRow.current');
     // Scroll the list (not the page) to the episode playing, when the list scrolls on its own.
     if (c && el.scrollHeight > el.clientHeight + 4) el.scrollTop = c.offsetTop - el.offsetTop - (el.clientHeight - c.offsetHeight) / 2;
   }
-  /** "Episode 11 in 4d 0h · Dec 14, 03:20" for the next episode that hasn't aired, if the addon lists one. */
-  function nextAiringHtml(eps) {
-    var now = Date.now();
-    var up = eps.map(function (v) { return { v: v, t: v.released ? new Date(v.released).getTime() : NaN }; })
-      .filter(function (x) { return x.t > now; }).sort(function (a, b) { return a.t - b.t; })[0];
-    if (!up) return '';
-    var ms = up.t - now, d = Math.floor(ms / 864e5), h = Math.floor(ms % 864e5 / 36e5), m = Math.floor(ms % 36e5 / 6e4);
-    var when = new Date(up.t);
-    var cur = P.info.video, sameSeason = cur && (cur.season || 0) === (up.v.season || 0);
-    var name = up.v.episode == null ? epTitle(up.v) : sameSeason ? 'Episode ' + up.v.episode : epLabel(up.v);
-    var date = when.toLocaleDateString([], d > 300 ? { year: 'numeric', month: 'short', day: 'numeric' } : { month: 'short', day: 'numeric' });
-    // A countdown while it's close; past two weeks just the date.
-    return '<div class="sideFoot">' + icon('bell') + '<b>' + esc(name) + '</b> ' + (d >= 14 ? 'airs ' + esc(date)
-      : 'in ' + esc(d ? d + 'd ' + h + 'h' : h ? h + 'h ' + m + 'm' : Math.max(1, m) + 'm') + ' · ' + esc(date + ', ' + when.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }))) + '</div>';
+  /** The next episode under the last one out, hollow and not playable: "EP 12 · TBA · Airs in 2d 3h · …". */
+  function upcomingSideRow(up) {
+    var d = upcomingDetails(up.v);
+    return '<div class="epRow upcoming" role="listitem" aria-disabled="true">' +
+      '<span class="epThumb"><span class="cardFallback">' + icon('tv') + '</span>' + (d.thumb ? '<img loading="lazy" alt="" src="' + esc(d.thumb) + '">' : '') +
+      '<span class="epBadge">' + (up.v.season === 0 ? 'SP ' : 'EP ') + esc(up.v.episode != null ? up.v.episode : '?') + '</span></span>' +
+      '<span class="epText"><span class="epTitle">' + esc(d.title || 'TBA') + '</span>' + (d.text ? '<span class="epDesc">' + esc(d.text) + '</span>' : '') +
+      '<span class="epMeta">' + esc(upcomingWhen(up)) + '</span></span></div>';
   }
   function markSource() {
     document.querySelectorAll('#wSide .srcRow').forEach(function (b) {
@@ -4667,7 +4943,7 @@ body.pseudoFs .playerFrame { z-index: 1000; }
     var src = e.target.closest('[data-src]');
     if (src) return switchSource(+src.getAttribute('data-src'));
     var row = e.target.closest('.epRow');
-    if (!row || row.classList.contains('current')) return;
+    if (!row || row.classList.contains('current') || row.classList.contains('upcoming')) return;
     var v = episodesOf(P.info.meta).filter(function (x) { return x.id === row.getAttribute('data-video'); })[0];
     if (!v) return;
     if (!aired(v)) return toast('This episode hasn\'t aired yet.');
@@ -4941,13 +5217,14 @@ body.pseudoFs .playerFrame { z-index: 1000; }
     closeSheet();
     removeOverlays();
     document.querySelectorAll('.logSheet').forEach(function (n) { n.remove(); });
-    watchEl.classList.add('hide');
+    hideWatch();
     document.body.classList.remove('playerOpen');
     if (document.fullscreenElement) document.exitFullscreen().catch(function () { /* ignore */ });
     setPseudoFullscreen(false);
     if (!fromHistory) history.back();
     // Refresh watched marks and progress on the page underneath.
     var y = window.scrollY;
+    quietRoute = true;
     route();
     requestAnimationFrame(function () { window.scrollTo(0, y); });
   }
@@ -5717,7 +5994,7 @@ body.pseudoFs .playerFrame { z-index: 1000; }
         updateBell();
         if (!routed) return first();
         var page = (location.hash || '#/').replace(/\?.*$/, '');
-        if (changed && (page === '#/' || page === '#' || page === '#/continue' || page === '#/notifications')) route();   // came late: show it
+        if (changed && (page === '#/' || page === '#' || page === '#/continue' || page === '#/notifications')) { quietRoute = true; route(); }   // came late: show it
       });
       // Subscriptions: a first look shortly after opening, then every few minutes (each runs only if due).
       setTimeout(checkSubs, 5000);
