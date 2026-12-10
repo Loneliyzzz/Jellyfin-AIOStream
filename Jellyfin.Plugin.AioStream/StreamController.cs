@@ -5,6 +5,7 @@ using System.Reflection;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using MediaBrowser.Common.Api;
+using MediaBrowser.Controller.Net;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
@@ -32,11 +33,15 @@ public class StreamController : ControllerBase
     private readonly IServerSettings _server;
     private readonly MkvSubtitles _mkv;
     private readonly AnimeSchedule _anime;
+    private readonly UserDataStore _userData;
+    private readonly IAuthorizationContext _auth;
     private readonly ILogger<StreamController> _log;
 
-    public StreamController(AioClient aio, TicketStore tickets, MediaTools media, SourceCache cache, IServerSettings server, MkvSubtitles mkv, AnimeSchedule anime, ILogger<StreamController> log)
+    public StreamController(AioClient aio, TicketStore tickets, MediaTools media, SourceCache cache, IServerSettings server, MkvSubtitles mkv, AnimeSchedule anime, UserDataStore userData, IAuthorizationContext auth, ILogger<StreamController> log)
     {
         _anime = anime;
+        _userData = userData;
+        _auth = auth;
         _mkv = mkv;
         _cache = cache;
         _server = server;
@@ -354,6 +359,68 @@ public class StreamController : ControllerBase
 
         JsonObject result = await _anime.FindAsync(anilist, ct).ConfigureAwait(false);
         return Content(result.ToJsonString(), MediaTypeNames.Application.Json);
+    }
+
+    // ---------------------------------------------------------------- the signed-in user's data
+
+    /// <summary>Everything the page keeps for the signed-in user: { docs: { watch: …, subs: … } }.</summary>
+    [HttpGet("UserData")]
+    [Produces(MediaTypeNames.Application.Json)]
+    public async Task<ActionResult> GetUserData(CancellationToken ct)
+    {
+        if (Forbidden())
+        {
+            return Forbid();
+        }
+
+        if (await SignedInUserAsync().ConfigureAwait(false) is not Guid user)
+        {
+            return Problem("This needs a signed-in user.", statusCode: StatusCodes.Status400BadRequest);
+        }
+
+        JsonObject docs = await _userData.ReadAsync(user, ct).ConfigureAwait(false);
+        return Content(new JsonObject { ["docs"] = docs }.ToJsonString(), MediaTypeNames.Application.Json);
+    }
+
+    /// <summary>Changes one of the signed-in user's documents (see <see cref="UserDataStore.ChangeAsync"/>).</summary>
+    [HttpPost("UserData/{doc}")]
+    [RequestSizeLimit(UserDataStore.MaxUserBytes)]
+    public async Task<ActionResult> ChangeUserData([FromRoute] string doc, CancellationToken ct)
+    {
+        if (Forbidden())
+        {
+            return Forbid();
+        }
+
+        if (await SignedInUserAsync().ConfigureAwait(false) is not Guid user)
+        {
+            return Problem("This needs a signed-in user.", statusCode: StatusCodes.Status400BadRequest);
+        }
+
+        JsonObject? change;
+        try
+        {
+            change = await JsonNode.ParseAsync(Request.Body, cancellationToken: ct).ConfigureAwait(false) as JsonObject;
+        }
+        catch (JsonException)
+        {
+            change = null;
+        }
+
+        if (change == null)
+        {
+            return Problem("Expected a JSON object.", statusCode: StatusCodes.Status400BadRequest);
+        }
+
+        string? error = await _userData.ChangeAsync(user, doc, change, ct).ConfigureAwait(false);
+        return error == null ? NoContent() : Problem(error, statusCode: StatusCodes.Status400BadRequest);
+    }
+
+    /// <summary>The Jellyfin user the request was made as (null for an API key).</summary>
+    private async Task<Guid?> SignedInUserAsync()
+    {
+        AuthorizationInfo info = await _auth.GetAuthorizationInfo(HttpContext).ConfigureAwait(false);
+        return info.IsAuthenticated && !info.IsApiKey && info.UserId != Guid.Empty ? info.UserId : null;
     }
 
     // ---------------------------------------------------------------- playback (ticket-gated)

@@ -115,6 +115,10 @@ body.railWide .railLabel { opacity: 1; }
 .railSep { flex: none; height: 1px; background: rgba(255, 255, 255, .08); margin: .35rem .35rem; }
 .railSpacer { flex: 1; }
 .railToggle { color: rgba(255, 255, 255, .45); }
+.railBadge {
+  position: absolute; left: 1.7rem; top: .38rem; min-width: 1.1rem; height: 1.1rem; padding: 0 .3rem; border-radius: .55rem; background: #e5484d; color: #fff;
+  font-size: .68rem; font-weight: 700; line-height: 1.1rem; text-align: center; pointer-events: none; box-shadow: 0 0 0 2px #08121c;
+}
 @media (max-width: 700px) {
   :root, body.railWide { --railW: 0px; }
   .rail {
@@ -129,6 +133,7 @@ body.railWide .railLabel { opacity: 1; }
   .railLabel { opacity: 1; font-size: .66rem; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
   .railLabel .long { display: none; } .railLabel .short { display: inline; }
   .railSep, .railSpacer, .railToggle { display: none; }
+  .railBadge { left: calc(50% + .15rem); top: .3rem; }
   .page { --pageBottom: calc(4.2rem + env(safe-area-inset-bottom)); }
   .toast { bottom: calc(4.6rem + env(safe-area-inset-bottom)); }
 }
@@ -597,6 +602,42 @@ a.sectionTitle:hover { color: var(--accent); }
 .listItemAside { display: flex; align-items: center; gap: .3em; flex: none; }
 .listItem .busyIcon { width: 1.4em; height: 1.4em; border-width: .17em; }
 .unaired { opacity: .5; }
+/* "Premieres …" on a show that hasn't started; "Episode 8 airs …" above an episode list */
+.airNote {
+  display: flex; align-items: center; gap: .6em; width: fit-content; max-width: 100%; margin: 0 0 1.2em; padding: .65em 1em; border-radius: .4em;
+  background: rgba(61, 180, 242, .12); color: rgba(255, 255, 255, .9); line-height: 1.4;
+}
+.airNote b { color: #fff; font-weight: 600; }
+.airNote svg.icon { flex: none; width: 1.3em; height: 1.3em; color: var(--accent); }
+.seasonHeader + .airNote { margin: .1em 0 .7em; }
+
+/* ---------------- notifications + subscriptions ---------------- */
+.notePage { padding-bottom: 2.5rem; }
+.notePage .pageHead h2 { margin: .6rem 0 0; font-size: 1.25rem; font-weight: 600; }
+.pageTool { margin-left: auto; align-self: center; padding: .45em .95em; font-size: .9rem; }
+.noteList { display: flex; flex-direction: column; gap: .25rem; padding: 0 clamp(.4rem, 1.6vw, 1.6rem); max-width: 58rem; }
+.noteRow { display: flex; align-items: center; gap: .9rem; padding: .6rem .7rem; border-radius: .5rem; cursor: pointer; transition: background .15s; outline: none; }
+.noteRow:hover, .noteRow:focus-visible { background: rgba(255, 255, 255, .06); }
+.noteRow.unread { background: rgba(61, 180, 242, .09); }
+.noteRow.unread .noteTitle::before {
+  content: ""; display: inline-block; width: .5em; height: .5em; border-radius: 50%; background: var(--accent); margin-right: .45em; vertical-align: .1em;
+}
+.noteImg {
+  position: relative; flex: none; width: 3rem; aspect-ratio: 2 / 3; border-radius: .3rem; overflow: hidden; background: var(--card);
+  display: flex; align-items: center; justify-content: center; color: var(--dim);
+}
+.noteImg img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.noteBody { flex: 1; min-width: 0; }
+.noteTitle { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.noteText { color: rgba(255, 255, 255, .82); font-size: .92em; margin-top: .15em; line-height: 1.4; }
+.noteTime { color: var(--dim); font-size: .8em; margin-top: .2em; }
+.noteActions { display: flex; align-items: center; gap: .2rem; flex: none; }
+.noteActions .raisedButton { padding: .45em .9em; font-size: .88rem; }
+.noteEmpty {
+  display: flex; align-items: center; gap: .8rem; margin: 0 clamp(1rem, 2.2vw, 2.2rem) 1rem; padding: 1rem 1.1rem; max-width: 52rem; border-radius: .5rem;
+  background: rgba(255, 255, 255, .04); color: var(--dim); line-height: 1.5;
+}
+.noteEmpty svg.icon { flex: none; width: 1.6rem; height: 1.6rem; }
 
 /* ---------------- action sheet (Jellyfin actionSheet) ---------------- */
 .dialogBackdrop { position: fixed; inset: 0; z-index: 200; background: rgba(0, 0, 0, .55); opacity: 0; transition: opacity .2s; }
@@ -1015,6 +1056,8 @@ body.pseudoFs .playerFrame { z-index: 1000; }
     size: 'M9 4v3h5v12h3V7h5V4H9zm-6 8h3v7h3v-7h3V9H3v3z',
     download: 'M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z',
     bell: 'M12 22c1.1 0 2-.9 2-2h-4c0 1.1.89 2 2 2zm6-6v-5c0-3.07-1.64-5.64-4.5-6.32V4c0-.83-.67-1.5-1.5-1.5s-1.5.67-1.5 1.5v.68C7.63 5.36 6 7.92 6 11v5l-2 2v1h16v-1l-2-2z',
+    bellOutline: 'M12 22c1.1 0 2-.9 2-2h-4c0 1.1.9 2 2 2zm6-6v-5c0-3.07-1.63-5.64-4.5-6.32V4c0-.83-.67-1.5-1.5-1.5s-1.5.67-1.5 1.5v.68C7.64 5.36 6 7.92 6 11v5l-2 2v1h16v-1l-2-2zm-2 1H8v-6c0-2.48 1.51-4.5 4-4.5s4 2.02 4 4.5v6z',
+    bellRing: 'M7.58 4.08L6.15 2.65C3.75 4.48 2.17 7.3 2.03 10.5h2a8.445 8.445 0 0 1 3.55-6.42zm12.39 6.42h2c-.15-3.2-1.73-6.02-4.12-7.85l-1.42 1.43a8.495 8.495 0 0 1 3.54 6.42zM18 11c0-3.07-1.64-5.64-4.5-6.32V4c0-.83-.67-1.5-1.5-1.5s-1.5.67-1.5 1.5v.68C7.63 5.36 6 7.92 6 11v5l-2 2v1h16v-1l-2-2v-5zm-6 11c.14 0 .27-.01.4-.04.65-.14 1.18-.58 1.44-1.18.1-.24.15-.5.15-.78h-4c.01 1.1.9 2 2.01 2z',
     dice: 'M19 3H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zM7.5 18c-.83 0-1.5-.67-1.5-1.5S6.67 15 7.5 15s1.5.67 1.5 1.5S8.33 18 7.5 18zm0-9C6.67 9 6 8.33 6 7.5S6.67 6 7.5 6 9 6.67 9 7.5 8.33 9 7.5 9zm4.5 4.5c-.83 0-1.5-.67-1.5-1.5s.67-1.5 1.5-1.5 1.5.67 1.5 1.5-.67 1.5-1.5 1.5zm4.5 4.5c-.83 0-1.5-.67-1.5-1.5s.67-1.5 1.5-1.5 1.5.67 1.5 1.5-.67 1.5-1.5 1.5zm0-9c-.83 0-1.5-.67-1.5-1.5S15.67 6 16.5 6s1.5.67 1.5 1.5S17.33 9 16.5 9z',
     history: 'M13 3a9 9 0 0 0-9 9H1l3.89 3.89.07.14L9 12H6c0-3.87 3.13-7 7-7s7 3.13 7 7-3.13 7-7 7c-1.93 0-3.68-.79-4.94-2.06l-1.42 1.42A8.954 8.954 0 0 0 13 21a9 9 0 0 0 0-18zm-1 5v5l4.28 2.54.72-1.21-3.5-2.08V8H12z',
     calendar: 'M19 4h-1V2h-2v2H8V2H6v2H5c-1.11 0-1.99.9-1.99 2L3 20a2 2 0 0 0 2 2h14c1.1 0 2-.9 2-2V6c0-1.1-.9-2-2-2zm0 16H5V10h14v10zM9 14H7v-2h2v2zm4 0h-2v-2h2v2zm4 0h-2v-2h2v2zm-8 4H7v-2h2v2zm4 0h-2v-2h2v2zm4 0h-2v-2h2v2z',
@@ -1147,17 +1190,126 @@ body.pseudoFs .playerFrame { z-index: 1000; }
   // ------------------------------------------------------------------ local state
   var CONFIG = null, USER = null;
   var metaCache = {};       // "type/id" -> meta (full) or preview
-  var watchKey = function () { return 'aioStream.watch.' + (AUTH ? AUTH.userId : 'x'); };
-  function loadWatch() {
-    try { return JSON.parse(localStorage.getItem(watchKey()) || '{}') || {}; } catch (e) { return {}; }
+
+  // ---- the user's data, kept on the server per Jellyfin user
+  // Watch progress, track choices, subscriptions, notifications, home and subtitle choices follow the user to every
+  // device. The page works on a copy in localStorage (read at once, and still there when the server can't be
+  // reached) and sends what changed since the server last had it: entries set and removed, or a whole list for the
+  // short ones. It keeps a copy of what the server had (the "base") too, so a change not sent before a tab closed
+  // goes up next time, and an entry another device removed doesn't come back. Device things (volume, the menu's
+  // width, what this browser can play) stay on the device.
+  var DOCS = { watch: {}, tracks: {}, subs: {}, notes: {}, prefs: {}, side: [], recent: [] };
+  function lsGet(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
+  function lsSet(k, v) { try { localStorage.setItem(k, v); } catch (e) { /* full, or not allowed */ } }
+  function docKey(name) { return 'aioStream.' + name + '.' + (AUTH ? AUTH.userId : 'x'); }
+  function baseKey(name) { return 'aioStream.base.' + name + '.' + (AUTH ? AUTH.userId : 'x'); }
+  function emptyDoc(name) { return Array.isArray(DOCS[name]) ? [] : {}; }
+  /** A document from JSON text, or null when it isn't one of the right shape. */
+  function parseDoc(name, text) {
+    try {
+      var v = JSON.parse(text || 'null');
+      if (v && typeof v === 'object' && Array.isArray(v) === Array.isArray(DOCS[name])) return v;
+    } catch (e) { /* not JSON */ }
+    return null;
   }
+  function readDoc(name) { return parseDoc(name, lsGet(docKey(name))) || emptyDoc(name); }
+  function writeDoc(name, v) { lsSet(docKey(name), JSON.stringify(v)); queuePush(); }
+  function readBase(name) { return parseDoc(name, lsGet(baseKey(name))); }   // null: never synced on this device
+  function writeBase(name, v) { lsSet(baseKey(name), JSON.stringify(v)); }
+  /** What changed from one copy of a document to another: { set, remove } for entries, { value } for a list; null if nothing. */
+  function docChange(before, after) {
+    if (Array.isArray(after)) return JSON.stringify(before) === JSON.stringify(after) ? null : { value: after };
+    var set = {}, remove = [], any = false;
+    Object.keys(after).forEach(function (k) { if (JSON.stringify(after[k]) !== JSON.stringify(before[k])) { set[k] = after[k]; any = true; } });
+    Object.keys(before).forEach(function (k) { if (!Object.prototype.hasOwnProperty.call(after, k)) { remove.push(k); any = true; } });
+    return any ? { set: set, remove: remove } : null;
+  }
+  function applyChange(doc, change) {
+    if (!change) return doc;
+    if (change.value) return change.value;
+    var out = Object.assign({}, doc);
+    Object.keys(change.set || {}).forEach(function (k) { out[k] = change.set[k]; });
+    (change.remove || []).forEach(function (k) { delete out[k]; });
+    return out;
+  }
+  function postJson(path, body, keepalive) {
+    var text = JSON.stringify(body);
+    return fetch(BASE + path, {
+      method: 'POST', headers: { Authorization: authHeader(), 'Content-Type': 'application/json' },
+      body: text, keepalive: !!keepalive && text.length < 60000, cache: 'no-store'
+    }).then(function (r) { if (!r.ok) throw new Error('Saving failed (' + r.status + ')'); });
+  }
+  var sync = { ready: false, busy: false, timer: 0, pulledAt: 0 };
+  function queuePush() {
+    if (!sync.ready) return;
+    clearTimeout(sync.timer);
+    sync.timer = setTimeout(pushDocs, 2500);
+  }
+  /** Sends each document's changes since the server last had it. `leaving`: the page is closing (keepalive). */
+  function pushDocs(leaving) {
+    clearTimeout(sync.timer);
+    if (!sync.ready) return Promise.resolve();
+    if (sync.busy) { queuePush(); return Promise.resolve(); }
+    var failed = false, jobs = [];
+    Object.keys(DOCS).forEach(function (name) {
+      var now = readDoc(name), change = docChange(readBase(name) || emptyDoc(name), now);
+      if (!change) return;
+      jobs.push(postJson('/AioStream/UserData/' + name, change, leaving === true).then(function () { writeBase(name, now); }, function () { failed = true; }));
+    });
+    if (!jobs.length) return Promise.resolve();
+    sync.busy = true;
+    return Promise.all(jobs).then(function () {
+      sync.busy = false;
+      if (failed && leaving !== true) sync.timer = setTimeout(pushDocs, 60000);
+    });
+  }
+  /**
+   * Brings in the server's copy of each document, with this device's changes not sent yet on top. On a device
+   * that hasn't synced before, what it has is added to what the server has (the server's entries win when both
+   * have one). Resolves true when something here changed.
+   */
+  function pullDocs() {
+    return api('/AioStream/UserData', { timeout: 10000 }).then(function (r) {
+      var docs = (r && r.docs) || {}, changed = false;
+      Object.keys(DOCS).forEach(function (name) {
+        var server = docs[name] != null ? parseDoc(name, JSON.stringify(docs[name])) : null;
+        var local = readDoc(name), base = readBase(name), merged;
+        if (!server) { writeBase(name, emptyDoc(name)); return; }   // not on the server yet: it goes up with the next push
+        if (base) merged = applyChange(server, docChange(base, local));
+        else merged = Array.isArray(server) ? (server.length ? server : local) : Object.assign({}, local, server);
+        writeBase(name, server);
+        if (JSON.stringify(merged) !== JSON.stringify(local)) { lsSet(docKey(name), JSON.stringify(merged)); changed = true; }
+      });
+      sync.ready = true;
+      sync.pulledAt = Date.now();
+      pushDocs();
+      return changed;
+    }, function () { return false; });
+  }
+  // Before they were per user and on the server, a few of these were kept for the whole browser under other names.
+  (function adoptOldKeys() {
+    var old = { tracks: 'aioStream.tracks', side: 'aioStream.homeSide', recent: 'aioStream.recentSearches' };
+    Object.keys(old).forEach(function (name) {
+      var v = lsGet(docKey(name)) == null && parseDoc(name, lsGet(old[name]));
+      if (v) lsSet(docKey(name), JSON.stringify(v));
+    });
+    if (lsGet(docKey('prefs')) == null) {
+      var prefs = {};
+      ['autoNext', 'subStyle', 'subSize', 'assLook'].forEach(function (k) { var v = lsGet('aioStream.' + k); if (v != null) prefs[k] = v; });
+      if (Object.keys(prefs).length) lsSet(docKey('prefs'), JSON.stringify(prefs));
+    }
+  })();
+  function pref(name, fallback) { var v = readDoc('prefs')[name]; return v == null ? fallback : v; }
+  function setPref(name, value) { var p = readDoc('prefs'); p[name] = value; writeDoc('prefs', p); }
+
+  function loadWatch() { return readDoc('watch'); }
   function saveWatch(w) {
     var keys = Object.keys(w);
     if (keys.length > 600) {
       keys.sort(function (a, b) { return (w[a].at || 0) - (w[b].at || 0); });
       keys.slice(0, keys.length - 600).forEach(function (k) { delete w[k]; });
     }
-    try { localStorage.setItem(watchKey(), JSON.stringify(w)); } catch (e) { /* full */ }
+    writeDoc('watch', w);
   }
   function watchEntry(type, metaId, videoId) { return loadWatch()[type + '|' + metaId + '|' + (videoId || '')]; }
   function updateWatch(info, pos, dur) {
@@ -1182,16 +1334,16 @@ body.pseudoFs .playerFrame { z-index: 1000; }
     w[key] = e;
     saveWatch(w);
   }
-  var trackPrefKey = 'aioStream.tracks';
-  function trackPrefs(metaId) {
-    try { return (JSON.parse(localStorage.getItem(trackPrefKey) || '{}') || {})[metaId] || {}; } catch (e) { return {}; }
-  }
+  function trackPrefs(metaId) { return readDoc('tracks')[metaId] || {}; }
   function setTrackPref(metaId, patch) {
-    try {
-      var all = JSON.parse(localStorage.getItem(trackPrefKey) || '{}') || {};
-      all[metaId] = Object.assign(all[metaId] || {}, patch);
-      localStorage.setItem(trackPrefKey, JSON.stringify(all));
-    } catch (e) { /* ignore */ }
+    var all = readDoc('tracks');
+    all[metaId] = Object.assign(all[metaId] || {}, patch, { at: Date.now() });
+    var keys = Object.keys(all);
+    if (keys.length > 500) {   // the shows chosen for longest ago go first
+      keys.sort(function (a, b) { return (all[a].at || 0) - (all[b].at || 0); });
+      keys.slice(0, keys.length - 500).forEach(function (k) { delete all[k]; });
+    }
+    writeDoc('tracks', all);
   }
 
   // ------------------------------------------------------------------ header
@@ -1318,6 +1470,7 @@ body.pseudoFs .playerFrame { z-index: 1000; }
     }
     else if (name === 'continue') { renderContinue(); restore(); }
     else if (name === 'calendar' && CONFIG.calendar) renderCalendar();
+    else if (name === 'notifications') { renderNotifications(); return; }
     else { renderHome(seq, q); restore(); }
     document.title = 'Stream';
   }
@@ -1958,11 +2111,10 @@ body.pseudoFs .playerFrame { z-index: 1000; }
   }
 
   // ---- the lists beside the grid: two catalogs, each changeable from its header
-  var SIDE_KEY = 'aioStream.homeSide';
   var SIDE_HINTS = [[/airing/i, /trend/i, /hot|top/i, /popular/i], [/upcoming|soon/i, /new|latest|recent/i, /season/i]];
   var sideOpen = {};
   function savedSide() {
-    try { var s = JSON.parse(localStorage.getItem(SIDE_KEY) || '[]'); return Array.isArray(s) ? s : []; } catch (e) { return []; }
+    return readDoc('side').slice();
   }
   /** The catalogs for the two lists: the user's choice, else ones whose names suit (airing / trending, upcoming / new). */
   function sidePicks() {
@@ -2037,7 +2189,7 @@ body.pseudoFs .playerFrame { z-index: 1000; }
         var other = saved.indexOf(catKey(pick));
         if (other >= 0 && other !== i) saved[other] = saved[i];   // already in the other list: swap them
         saved[i] = catKey(pick);
-        try { localStorage.setItem(SIDE_KEY, JSON.stringify(saved)); } catch (x) { /* ignore */ }
+        writeDoc('side', saved);
         drawSide();
       });
     }
@@ -2166,6 +2318,238 @@ body.pseudoFs .playerFrame { z-index: 1000; }
     view.innerHTML = '<iframe class="calFrame" src="' + esc(BASE + CONFIG.calendar) + '" title="Anime Calendar"></iframe>';
   }
 
+  // ------------------------------------------------------------------ subscriptions + notifications
+  // Kept per Jellyfin user on the server, like watch progress. A subscription remembers the newest episode it has
+  // told about, as [season, episode]; every so often the page looks for newer ones, and ends the subscription once
+  // the show (for an anime: its season, the title subscribed to) is over.
+  var SUB_CHECK_MS = 15 * 60 * 1000, NOTES_MAX = 100;
+  function loadSubs() { return readDoc('subs'); }
+  function saveSubs(s) { writeDoc('subs', s); }
+  /** The notifications, newest first (kept by id, so devices merge them entry by entry). */
+  function loadNotes() {
+    var all = readDoc('notes');
+    return Object.keys(all).map(function (k) { return all[k]; }).filter(function (n) { return n && n.id; })
+      .sort(function (a, b) { return (b.at || 0) - (a.at || 0); });
+  }
+  function saveNotes(list) {
+    var all = {};
+    list.slice(0, NOTES_MAX).forEach(function (n) { all[n.id] = n; });
+    writeDoc('notes', all);
+  }
+  function isSubscribed(type, id) { return !!loadSubs()[type + '|' + id]; }
+  function epKey(v) { return v.season == null ? 1 : v.season; }
+  /** The newest episode out as [season, episode], specials left out; null when none is. */
+  function latestAired(meta) {
+    var top = null;
+    airedOnly(meta).forEach(function (v) {
+      var s = epKey(v);
+      if (typeof v.episode !== 'number' || s === 0) return;
+      if (!top || s > top[0] || (s === top[0] && v.episode > top[1])) top = [s, v.episode];
+    });
+    return top;
+  }
+  /** What comes next, for the subscriptions list: { at (ms), label } for an episode, or { text } for a premiere date. */
+  function upcomingOf(meta) {
+    var up = nextUnaired(meta), a = meta.__aired, soon = premiere(meta);
+    if (up) return { at: new Date(up.released).getTime(), label: soon ? 'Premiere' : up.episode != null ? 'Episode ' + up.episode : epTitle(up) };
+    if (a && a.next && a.next.at * 1000 > Date.now()) return { at: a.next.at * 1000, label: 'Episode ' + a.next.episode };
+    return soon ? { at: 0, text: soon.text } : null;
+  }
+  function subscribe(meta) {
+    var subs = loadSubs();
+    subs[meta.type + '|' + meta.id] = {
+      type: meta.type, id: meta.id, name: meta.name, poster: safeUrl(meta.poster), at: Date.now(), checked: Date.now(),
+      upcoming: !!premiere(meta), seen: latestAired(meta), next: upcomingOf(meta)
+    };
+    saveSubs(subs);
+  }
+  function unsubscribe(type, id) {
+    var subs = loadSubs();
+    delete subs[type + '|' + id];
+    saveSubs(subs);
+  }
+  /**
+   * Whether a subscribed show is over: for an anime, AniList has its season finished or its last episode out;
+   * otherwise the metadata says the show has ended. Never while an episode is still to come.
+   */
+  function showOver(meta, top) {
+    var a = meta.__aired;
+    if (nextUnaired(meta) || (a && a.next && a.next.at * 1000 > Date.now())) return false;
+    if (a && a.status) {
+      if (a.status === 'FINISHED' || a.status === 'CANCELLED') return true;
+      return !!(a.episodes && top && (a.season == null || top[0] === a.season) && top[1] >= a.episodes);
+    }
+    return /\b(ended|finished|cancell?ed|completed)\b/i.test(meta.status || '') || /^\s*\d{4}\s*[-–]\s*\d{4}\s*$/.test(meta.releaseInfo || '');
+  }
+  function makeNote(s, meta, kind, text, v) {
+    return {
+      id: Date.now().toString(36) + Math.random().toString(36).slice(2, 7), kind: kind, at: Date.now(), read: false,
+      type: s.type, metaId: s.id, name: s.name, poster: s.poster || '', text: text,
+      videoId: v ? v.id : '', season: v && v.season != null ? v.season : null
+    };
+  }
+  /** One notification for the episodes out since the last check: "Episode 8 is out.", "Episodes 7–8 are out." … */
+  function episodeNote(s, meta, fresh, over) {
+    fresh.sort(function (x, y) { return epKey(x) - epKey(y) || x.episode - y.episode; });
+    var seasons = {};
+    airedOnly(meta).forEach(function (v) { if (epKey(v) > 0) seasons[epKey(v)] = 1; });
+    var multi = Object.keys(seasons).length > 1;
+    var name = function (v) { return multi ? epLabel(v) : 'Episode ' + v.episode; };
+    var a = fresh[0], b = fresh[fresh.length - 1];
+    var what = fresh.length === 1 ? name(b) + ' is out'
+      : epKey(a) === epKey(b) ? (multi ? 'Season ' + epKey(b) + ' episodes ' : 'Episodes ') + a.episode + '–' + b.episode + ' are out'
+        : name(a) + ' to ' + name(b) + ' are out';
+    var premiered = !s.seen && s.upcoming;
+    var newSeason = s.seen && epKey(a) > s.seen[0] && a.episode === 1;
+    var text = (premiered ? 'It has premiered! ' : newSeason ? 'Season ' + epKey(a) + ' has premiered! ' : '') + what + '.' +
+      (over ? (fresh.length === 1 ? ' It\'s the final episode, so you\'ve been unsubscribed.' : ' That\'s the last of them, so you\'ve been unsubscribed.') : '');
+    return makeNote(s, meta, over ? 'final' : premiered || newSeason ? 'premiere' : 'episode', text, b);
+  }
+  /** Looks at one subscription now: resolves with the notifications it makes ([] when nothing is new). */
+  function checkSub(key) {
+    var sub = loadSubs()[key];
+    if (!sub) return Promise.resolve([]);
+    return fetchShow(sub.type, sub.id, 20000).then(function (meta) {
+      var subs = loadSubs(), s = subs[key];
+      if (!s) return [];
+      var seen = s.seen, top = latestAired(meta), byNumber = {};
+      airedOnly(meta).forEach(function (v) {
+        var sn = epKey(v);
+        if (typeof v.episode !== 'number' || sn === 0) return;
+        if (!seen || sn > seen[0] || (sn === seen[0] && v.episode > seen[1])) byNumber[sn + ':' + v.episode] = v;
+      });
+      var fresh = Object.keys(byNumber).map(function (k) { return byNumber[k]; });
+      var over = showOver(meta, top), notes = [];
+      s.name = meta.name || s.name;
+      s.poster = safeUrl(meta.poster) || s.poster;
+      s.next = upcomingOf(meta);
+      s.checked = Date.now();
+      if (fresh.length) notes.push(episodeNote(s, meta, fresh, over));
+      else if (over) notes.push(makeNote(s, meta, 'ended', 'It has finished airing, so you\'ve been unsubscribed.'));
+      if (fresh.length) s.seen = top;
+      if (over) delete subs[key]; else subs[key] = s;
+      saveSubs(subs);
+      return notes;
+    });
+  }
+  var subChecking = false, subTried = 0;
+  /**
+   * Looks at every subscription, two at a time: at most every SUB_CHECK_MS for the user on any device (the time is
+   * kept with their data), unless forced. Takes the server's copy first, so a device doesn't tell about an episode
+   * another one already has.
+   */
+  function checkSubs(force) {
+    if (subChecking || !AUTH || !CONFIG || !CONFIG.configured || CONFIG.error) return;
+    if (!force && Date.now() - subTried < 4 * 60 * 1000) return;
+    subChecking = true;
+    subTried = Date.now();
+    var found = [], keys = [];
+    var done = function () { subChecking = false; updateBell(); };
+    pullDocs().then(function () {
+      keys = Object.keys(loadSubs());
+      if (!keys.length || (!force && Date.now() - (+pref('subsCheckedAt', 0) || 0) < SUB_CHECK_MS - 60000)) return done();
+      setPref('subsCheckedAt', Date.now());
+      pushDocs();   // claim this round now, so other devices skip it
+      var next = function () {
+        var k = keys.shift();
+        if (!k) return Promise.resolve();
+        return checkSub(k).then(function (n) { found = found.concat(n); }, function () { /* tried again next time */ }).then(next);
+      };
+      return Promise.all([next(), next()]).then(function () {
+        if (found.length) {
+          saveNotes(found.concat(loadNotes()));
+          toast(found.length === 1 ? found[0].name + ': ' + found[0].text : found.length + ' new notifications');
+          if (/^#\/notifications/.test(currentHash)) renderNotifications();
+        }
+        done();
+      });
+    }).catch(done);
+  }
+  /** The unread count on the rail's bell. */
+  function updateBell() {
+    var b = document.getElementById('railBadge');
+    if (!b) return;
+    var n = loadNotes().filter(function (x) { return !x.read; }).length;
+    b.textContent = n > 9 ? '9+' : String(n);
+    b.classList.toggle('hide', !n);
+    var item = b.closest('.railItem');
+    if (item) item.title = n ? 'Notifications (' + n + ' new)' : 'Notifications';
+  }
+  window.addEventListener('storage', function (e) { if (e.key === docKey('notes')) updateBell(); });
+  // Back to the page: bring in what other devices changed (and look at subscriptions when due). Leaving: send what's left.
+  document.addEventListener('visibilitychange', function () {
+    if (document.hidden) { pushDocs(true); return; }
+    if (Date.now() - sync.pulledAt > 60 * 1000) pullDocs().then(function (changed) { if (changed) updateBell(); });
+    checkSubs();
+  });
+  window.addEventListener('pagehide', function () { pushDocs(true); });
+
+  function renderNotifications() {
+    var notes = loadNotes(), subs = loadSubs();
+    var keys = Object.keys(subs).sort(function (a, b) { return (subs[b].at || 0) - (subs[a].at || 0); });
+    var unread = notes.filter(function (n) { return !n.read; }).length;
+    view.innerHTML = '<div class="notePage">' +
+      '<div class="pageHead"><h1>Notifications</h1>' + (unread ? '<span class="count">' + unread + ' new</span>' : '') +
+      (notes.length ? '<button class="raisedButton pageTool" id="notesClear">Clear all</button>' : '') + '</div>' +
+      (notes.length ? '<div class="noteList">' + notes.map(noteHtml).join('') + '</div>'
+        : '<div class="noteEmpty">' + icon('bellOutline') + '<div>No notifications yet. Subscribe to a show that is airing or coming soon, and you\'ll hear here when it premieres and when new episodes are out.</div></div>') +
+      '<div class="pageHead"><h2>Subscriptions</h2>' + (keys.length ? '<span class="count">' + keys.length + '</span>' : '') + '</div>' +
+      (keys.length ? '<div class="noteList">' + keys.map(function (k) { return subHtml(k, subs[k]); }).join('') + '</div>'
+        : '<div class="noteEmpty"><div>You aren\'t subscribed to anything. Shows that are airing or coming soon have a Subscribe button on their page.</div></div>') +
+      '</div>';
+    document.title = 'Notifications - Stream';
+    // Seen now; they stay highlighted until the page is drawn again.
+    if (unread) { saveNotes(notes.map(function (n) { n.read = true; return n; })); updateBell(); }
+    checkSubs();
+  }
+  function noteHtml(n) {
+    var img = safeUrl(n.poster);
+    return '<div class="noteRow' + (n.read ? '' : ' unread') + '" data-note="' + esc(n.id) + '" tabindex="0">' +
+      '<div class="noteImg">' + icon('tv') + (img ? '<img loading="lazy" alt="" src="' + esc(img) + '">' : '') + '</div>' +
+      '<div class="noteBody"><div class="noteTitle">' + esc(n.name) + '</div><div class="noteText">' + esc(n.text) + '</div>' +
+      '<div class="noteTime">' + esc(agoText(n.at / 1000)) + '</div></div>' +
+      '<div class="noteActions">' + (n.videoId ? '<button class="headerButton" data-note-play title="Play" aria-label="Play">' + icon('play') + '</button>' : '') +
+      '<button class="headerButton" data-note-remove title="Remove" aria-label="Remove">' + icon('close') + '</button></div></div>';
+  }
+  function subHtml(k, s) {
+    var img = safeUrl(s.poster), nx = s.next, line;
+    if (nx && nx.at > Date.now()) line = (nx.label === 'Premiere' ? 'Premieres ' : nx.label + ' airs ') + whenText(nx.at);
+    else if (nx && nx.text) line = nx.text;
+    else if (s.seen) line = 'Latest: ' + (s.seen[0] > 1 ? 'S' + s.seen[0] + ':E' + s.seen[1] : 'Episode ' + s.seen[1]);
+    else line = 'Waiting for its first episode';
+    return '<div class="noteRow" data-sub="' + esc(k) + '" tabindex="0">' +
+      '<div class="noteImg">' + icon('tv') + (img ? '<img loading="lazy" alt="" src="' + esc(img) + '">' : '') + '</div>' +
+      '<div class="noteBody"><div class="noteTitle">' + esc(s.name) + '</div><div class="noteText">' + esc(line) + '</div>' +
+      '<div class="noteTime">Subscribed ' + esc(agoText(s.at / 1000)) + '</div></div>' +
+      '<div class="noteActions"><button class="raisedButton" data-unsub>Unsubscribe</button></div></div>';
+  }
+  view.addEventListener('click', function (e) {
+    if (e.target.closest('#notesClear')) { saveNotes([]); updateBell(); renderNotifications(); return; }
+    var row = e.target.closest('.noteRow');
+    if (!row) return;
+    var noteId = row.getAttribute('data-note'), key = row.getAttribute('data-sub');
+    if (noteId) {
+      var notes = loadNotes(), n = notes.filter(function (x) { return x.id === noteId; })[0];
+      if (!n) return;
+      if (e.target.closest('[data-note-remove]')) {
+        saveNotes(notes.filter(function (x) { return x.id !== noteId; }));
+        updateBell();
+        renderNotifications();
+        return;
+      }
+      if (e.target.closest('[data-note-play]')) { quickPlay(n.type, n.metaId, n.videoId); return; }
+      location.hash = '#/item?' + qs({ type: n.type, id: n.metaId, season: n.season });
+    } else if (key) {
+      var s = loadSubs()[key];
+      if (!s) return;
+      if (e.target.closest('[data-unsub]')) { unsubscribe(s.type, s.id); toast('Unsubscribed from ' + s.name + '.'); renderNotifications(); return; }
+      location.hash = '#/item?' + qs({ type: s.type, id: s.id });
+    }
+  });
+  view.addEventListener('keydown', function (e) {
+    if (e.key === 'Enter' && e.target.classList && e.target.classList.contains('noteRow')) e.target.click();
+  });
+
   // ------------------------------------------------------------------ side rail
   var railEl = document.getElementById('rail'), railRoute = '';
   try { document.body.classList.toggle('railWide', localStorage.getItem('aioStream.railWide') === '1'); } catch (e) { /* ignore */ }
@@ -2177,13 +2561,16 @@ body.pseudoFs .playerFrame { z-index: 1000; }
       { key: 'continue', icon: 'history', label: 'Continue Watching', short: 'Continue', href: '#/continue' }
     ];
     if (CONFIG && CONFIG.calendar) items.push({ key: 'calendar', icon: 'calendar', label: 'Anime Calendar', short: 'Calendar', href: '#/calendar' });
+    items.push({ key: 'notifications', icon: 'bell', label: 'Notifications', short: 'Alerts', href: '#/notifications', badge: true });
     railEl.innerHTML = items.map(function (it) {
       var attrs = ' class="railItem" data-rail="' + it.key + '" title="' + esc(it.label) + '"';
-      var inner = icon(it.icon) + '<span class="railLabel"><span class="long">' + esc(it.label) + '</span><span class="short">' + esc(it.short || it.label) + '</span></span>';
+      var inner = icon(it.icon) + '<span class="railLabel"><span class="long">' + esc(it.label) + '</span><span class="short">' + esc(it.short || it.label) + '</span></span>' +
+        (it.badge ? '<span class="railBadge hide" id="railBadge" aria-hidden="true"></span>' : '');
       return it.href ? '<a' + attrs + ' href="' + it.href + '">' + inner + '</a>' : '<button' + attrs + '>' + inner + '</button>';
     }).join('') + '<div class="railSpacer"></div><div class="railSep"></div><button class="railItem railToggle" id="railToggle"></button>';
     drawRailToggle();
     markRail();
+    updateBell();
   }
   function drawRailToggle() {
     var wide = document.body.classList.contains('railWide'), t = document.getElementById('railToggle');
@@ -2242,15 +2629,14 @@ body.pseudoFs .playerFrame { z-index: 1000; }
   var searchOpen = false, spTimer = 0, spSeq = 0, spReturn = null;
   document.getElementById('spClose').innerHTML = icon('close');
   document.getElementById('spIcon').outerHTML = icon('search');
-  var RECENT_KEY = 'aioStream.recentSearches';
   function recentSearches() {
-    try { return (JSON.parse(localStorage.getItem(RECENT_KEY) || '[]') || []).filter(function (x) { return typeof x === 'string'; }).slice(0, 8); } catch (e) { return []; }
+    return readDoc('recent').filter(function (x) { return typeof x === 'string'; }).slice(0, 8);
   }
   function addRecent(text) {
     if (!text) return;
     var list = recentSearches().filter(function (x) { return x.toLowerCase() !== text.toLowerCase(); });
     list.unshift(text);
-    try { localStorage.setItem(RECENT_KEY, JSON.stringify(list.slice(0, 8))); } catch (e) { /* ignore */ }
+    writeDoc('recent', list.slice(0, 8));
   }
   function openSearch(text) {
     if (!CONFIG) return;
@@ -2336,7 +2722,7 @@ body.pseudoFs .playerFrame { z-index: 1000; }
     var r = e.target.closest('[data-recent]');
     if (r) { spInput.value = r.getAttribute('data-recent'); panelSearch(spInput.value); spInput.focus(); return; }
     if (e.target.closest('[data-clear-recent]')) {
-      try { localStorage.removeItem(RECENT_KEY); } catch (x) { /* ignore */ }
+      writeDoc('recent', []);
       panelSearch('');
       spInput.focus();
       return;
@@ -2478,7 +2864,21 @@ body.pseudoFs .playerFrame { z-index: 1000; }
   function loadMeta(type, id) {
     var key = metaKey(type, id);
     if (metaCache[key] && metaCache[key].__full) return Promise.resolve(metaCache[key]);
-    var airing = type !== 'movie' ? airedEpisodes(id) : Promise.resolve(null);   // alongside, not after
+    return fetchShow(type, id, 4000).then(function (m) {
+      return Promise.resolve(m.__aired && m.__aired.imdb ? borrowDetails(m, m.__aired.imdb) : null).then(function () {
+        m.__full = true;
+        metaCache[key] = m;
+        return m;
+      });
+    });
+  }
+  /**
+   * A title's metadata as the addon has it now, with the episodes AniList says have aired added (see addAired).
+   * AniList's answer stays on it as __aired: its season's status, episode count, premiere and next episode.
+   */
+  function fetchShow(type, id, airedWait) {
+    var key = metaKey(type, id);
+    var airing = type !== 'movie' ? airedEpisodes(id, airedWait) : Promise.resolve(null);   // alongside, not after
     return api('/AioStream/Meta?' + qs({ type: type, id: id })).then(function (r) {
       var m = r.meta || metaCache[key];
       if (!m) throw new Error('No details for this title.');
@@ -2486,20 +2886,17 @@ body.pseudoFs .playerFrame { z-index: 1000; }
       if (!m.id) m.id = id;
       return airing.then(function (a) {
         if (a) addAired(m, a, id);
-        return a && a.imdb ? borrowDetails(m, a.imdb) : null;
-      }).then(function () {
-        m.__full = true;
-        metaCache[key] = m;
+        m.__aired = a || null;
         return m;
       });
     });
   }
-  /** AniList's aired episodes of an anime title (null for others, or when AniList is slow to answer). */
-  function airedEpisodes(id) {
+  /** AniList's aired episodes of an anime title (null for others, or when AniList doesn't answer within `wait` ms). */
+  function airedEpisodes(id, wait) {
     if (!/^(?:tt\d+|(?:mal|myanimelist|kitsu|anilist):\d+)$/i.test(id || '')) return Promise.resolve(null);
     return Promise.race([
       api('/AioStream/Aired?' + qs({ id: id })),
-      new Promise(function (r) { setTimeout(function () { r(null); }, 4000); })
+      new Promise(function (r) { setTimeout(function () { r(null); }, wait || 4000); })
     ]).then(null, function () { return null; });
   }
   /**
@@ -2604,6 +3001,54 @@ body.pseudoFs .playerFrame { z-index: 1000; }
   }
   function epTitle(v) { return v.title || v.name || ('Episode ' + (v.episode != null ? v.episode : '')); }
   function aired(v) { return !v.released || new Date(v.released).getTime() <= Date.now() + 6 * 3600 * 1000; }
+  function airedOnly(meta) { return episodesOf(meta).filter(aired); }
+  /** The first episode that isn't out yet, by date, or null. */
+  function nextUnaired(meta) {
+    return episodesOf(meta).filter(function (v) { return v.released && !aired(v) && !isNaN(new Date(v.released)); })
+      .sort(function (a, b) { return new Date(a.released) - new Date(b.released); })[0] || null;
+  }
+  /** "in 4d 3h · Dec 17, 3:30 AM" while it's close; past two weeks just the date. */
+  function whenText(t) {
+    var ms = t - Date.now(), when = new Date(t);
+    if (ms > 14 * 864e5) return when.toLocaleDateString([], { year: 'numeric', month: 'short', day: 'numeric' });
+    return 'in ' + countdown(t / 1000) + ' · ' + when.toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' }) + ', ' +
+      when.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  }
+  /** AniList's start date { year, month, day } as far as it's known: "Jan 5, 2027", "April 2027" or "2027". */
+  function startText(s) {
+    if (!s || !s.year) return '';
+    if (!s.month) return String(s.year);
+    var d = new Date(s.year, s.month - 1, s.day || 1);
+    return s.day ? d.toLocaleDateString([], { year: 'numeric', month: 'short', day: 'numeric' }) : d.toLocaleDateString([], { year: 'numeric', month: 'long' });
+  }
+  /**
+   * A show that hasn't started: { at (ms, 0 when only the date or less is known), text }, else null. It hasn't when
+   * none of its episodes is out and either it lists some (all to come) or AniList has it as not released yet.
+   */
+  function premiere(meta) {
+    if (!meta || meta.type === 'movie') return null;
+    var eps = episodesOf(meta), a = meta.__aired;
+    if (eps.some(aired)) return null;
+    if (!eps.length && !(a && a.status === 'NOT_YET_RELEASED')) return null;
+    var first = nextUnaired(meta), at = first ? new Date(first.released).getTime() : 0;
+    if (at) return { at: at, text: 'Premieres ' + whenText(at) };
+    var on = a && startText(a.start);
+    return { at: 0, text: on ? 'Premieres ' + on : 'Air date not announced yet' };
+  }
+  /** Whether more episodes are coming: one is listed with a later date, or AniList has the season airing. */
+  function stillAiring(meta) {
+    var a = meta.__aired;
+    return !!nextUnaired(meta) || !!(a && (a.status === 'RELEASING' || (a.next && a.next.at * 1000 > Date.now())));
+  }
+  function canSubscribe(meta) { return meta.type !== 'movie' && (!!premiere(meta) || stillAiring(meta) || isSubscribed(meta.type, meta.id)); }
+  /** "Episode 8 airs in 4d 3h · …" above the episode list, for the next one not out yet. */
+  function nextAirNote(meta, seasons) {
+    var up = nextUnaired(meta);
+    if (!up) return '';
+    var t = new Date(up.released).getTime();
+    var name = up.episode == null ? epTitle(up) : seasons.length > 1 || seasons.indexOf(up.season || 0) < 0 ? epLabel(up) : 'Episode ' + up.episode;
+    return '<div class="airNote">' + icon('clock') + '<span><b>' + esc(name) + '</b> airs ' + esc(whenText(t)) + '</span></div>';
+  }
   /** The episode to play next: after the last one watched, else the first unwatched, else the first. */
   function nextUp(meta) {
     var eps = episodesOf(meta).filter(aired);
@@ -2690,7 +3135,10 @@ body.pseudoFs .playerFrame { z-index: 1000; }
       pre.onload = function () { bd.style.backgroundImage = 'url("' + bg.replace(/"/g, '%22') + '")'; bd.classList.add('loaded'); };
       pre.src = bg;
     }
-    var series = isSeries(meta);
+    // A show that hasn't started has nothing to play: it says when it starts, and can be subscribed to.
+    var soon = premiere(meta);
+    var series = !soon && isSeries(meta);
+    var subOk = canSubscribe(meta), subbed = isSubscribed(meta.type, meta.id);
     var minutes = runtimeMinutes(meta.runtime);
     var misc = [];
     var year = meta.releaseInfo || (meta.released ? String(meta.released).slice(0, 4) : '');
@@ -2698,8 +3146,8 @@ body.pseudoFs .playerFrame { z-index: 1000; }
     if (meta.imdbRating) misc.push('<span class="mediaInfoItem">' + icon('star', 'starIcon') + esc(meta.imdbRating) + '</span>');
     if (minutes) misc.push('<span class="mediaInfoItem">' + esc(fmtRuntime(minutes)) + '</span>');
     if (meta.certification) misc.push('<span class="mediaInfoItem mediaBadge">' + esc(meta.certification) + '</span>');
-    if (!series && minutes) misc.push('<span class="mediaInfoItem">Ends at ' + esc(clockAt(minutes * 60)) + '</span>');
-    if (series) misc.push('<span class="mediaInfoItem">' + episodesOf(meta).length + ' episodes</span>');
+    if (!series && !soon && minutes) misc.push('<span class="mediaInfoItem">Ends at ' + esc(clockAt(minutes * 60)) + '</span>');
+    if (series) { var nAired = airedOnly(meta).length; misc.push('<span class="mediaInfoItem">' + nAired + (nAired === 1 ? ' episode' : ' episodes') + '</span>'); }
 
     var genres = (meta.genres && meta.genres.length ? meta.genres : linksOf(meta, 'genres'));
     var directors = meta.director && meta.director.length ? meta.director : linksOf(meta, 'directors');
@@ -2724,13 +3172,15 @@ body.pseudoFs .playerFrame { z-index: 1000; }
       (logo ? '<img class="detailLogo" alt="' + esc(meta.name) + '" src="' + esc(logo) + '"><h1 class="itemName hide">' + esc(meta.name) + '</h1>' : '<h1 class="itemName">' + esc(meta.name) + '</h1>') +
       '<div class="itemMiscInfo">' + misc.join('') + '</div>' +
       '<div class="mainDetailButtons">' +
-      detailButton('btnPlay', 'play', playLabel, 'primary') +
-      ((resume || (up && up.resume > 30)) ? detailButton('btnRestart', 'replay', 'Start over') : '') +
-      (!series ? detailButton('btnSources', 'list', 'Sources') : '') +
+      (soon ? '' : detailButton('btnPlay', 'play', playLabel, 'primary')) +
+      (!soon && (resume || (up && up.resume > 30)) ? detailButton('btnRestart', 'replay', 'Start over') : '') +
+      (!series && !soon ? detailButton('btnSources', 'list', 'Sources') : '') +
+      (subOk ? detailButton('btnSub', subbed ? 'bellRing' : 'bellOutline', subbed ? 'Subscribed' : 'Subscribe', subbed ? 'on' : soon ? 'primary' : '') : '') +
       (trailer ? detailButton('btnTrailer', 'trailer', 'Trailer') : '') +
-      (!series ? detailButton('btnPlayed', 'check', entry && entry.played ? 'Watched' : 'Mark watched', entry && entry.played ? 'on' : '') : '') +
+      (!series && !soon ? detailButton('btnPlayed', 'check', entry && entry.played ? 'Watched' : 'Mark watched', entry && entry.played ? 'on' : '') : '') +
       '</div>' +
-      (!series ? '<div class="sourceRow"><label class="selectLabel">Source<select class="emby-select" id="selSource" disabled><option>Finding sources…</option></select></label></div>' : '') +
+      (soon ? '<div class="airNote">' + icon('clock') + '<span>' + esc(soon.text) + '</span></div>' : '') +
+      (!series && !soon ? '<div class="sourceRow"><label class="selectLabel">Source<select class="emby-select" id="selSource" disabled><option>Finding sources…</option></select></label></div>' : '') +
       (meta.description ? '<p class="overview">' + esc(meta.description) + '</p>' : '') +
       (details.length ? '<div class="detailsGroup">' + details.map(function (d) { return '<div class="label">' + esc(d[0]) + '</div><div>' + esc(d[1]) + '</div>'; }).join('') + '</div>' : '') +
       (series ? '<div id="seasons"></div>' : '') +
@@ -2739,7 +3189,19 @@ body.pseudoFs .playerFrame { z-index: 1000; }
     detail.innerHTML = html;
 
     var info = baseInfo(meta);
-    if (series) {
+    var sb = document.getElementById('btnSub');
+    if (sb) sb.addEventListener('click', function () {
+      var on = !isSubscribed(meta.type, meta.id);
+      if (on) subscribe(meta); else unsubscribe(meta.type, meta.id);
+      sb.classList.toggle('on', on);
+      sb.classList.remove('primary');
+      sb.querySelector('.circle').innerHTML = icon(on ? 'bellRing' : 'bellOutline');
+      sb.querySelector('span:last-child').textContent = on ? 'Subscribed' : 'Subscribe';
+      toast(!on ? 'Unsubscribed from ' + meta.name + '.' : premiere(meta) ? 'Subscribed. You\'ll get a notification when it premieres.' : 'Subscribed. You\'ll get a notification for each new episode.');
+    });
+    if (soon) {
+      // Nothing to play or find sources for yet.
+    } else if (series) {
       renderSeasons(meta, itemSeason != null ? itemSeason : up ? up.video.season : null);
       document.getElementById('btnPlay').addEventListener('click', function () {
         if (!up) return toast('No episodes have aired yet.');
@@ -2808,7 +3270,8 @@ body.pseudoFs .playerFrame { z-index: 1000; }
     };
   }
   function renderSeasons(meta, preferSeason) {
-    var eps = episodesOf(meta);
+    // Only what's out: the next episode is a line above the list, not a row of its own.
+    var eps = airedOnly(meta);
     var seasons = [];
     eps.forEach(function (v) { var s = v.season || 0; if (seasons.indexOf(s) < 0) seasons.push(s); });
     var current = seasons.indexOf(preferSeason) >= 0 ? preferSeason : seasons[0];
@@ -2830,7 +3293,7 @@ body.pseudoFs .playerFrame { z-index: 1000; }
     function draw() {
       var list = eps.filter(function (v) { return (v.season || 0) === current; });
       var w = loadWatch();
-      box.innerHTML = headHtml() +
+      box.innerHTML = headHtml() + nextAirNote(meta, seasons) +
         '<div class="episodes">' + list.map(function (v) {
           var e = w[meta.type + '|' + meta.id + '|' + v.id];
           var pct = e && !e.played && e.dur ? e.pos / e.dur : 0;
@@ -2911,7 +3374,8 @@ body.pseudoFs .playerFrame { z-index: 1000; }
   function quickPlay(type, id, videoId) {
     toast('Getting ready…');
     loadMeta(type, id).then(function (meta) {
-      var info = baseInfo(meta);
+      var info = baseInfo(meta), soon = premiere(meta);
+      if (soon) return toast(meta.name + ' · ' + soon.text);
       if (isSeries(meta)) {
         var v = videoId ? episodesOf(meta).filter(function (x) { return x.id === videoId; })[0] : null;
         var up = v ? { video: v, resume: (watchEntry(type, id, v.id) || {}).pos || 0 } : nextUp(meta);
@@ -4044,7 +4508,7 @@ body.pseudoFs .playerFrame { z-index: 1000; }
   // ---- the watch page around the player
   $('wBack').innerHTML = icon('back');
   $('wBack').addEventListener('click', function () { closePlayer(); });
-  function autoNext() { try { return localStorage.getItem('aioStream.autoNext') !== '0'; } catch (e) { return true; } }
+  function autoNext() { return pref('autoNext', '1') !== '0'; }
   function switchSource(i) {
     if (!P || !P.streams || !P.streams[i] || i === P.streamIndex) return;
     var t = absTime();
@@ -4096,7 +4560,7 @@ body.pseudoFs .playerFrame { z-index: 1000; }
     else if (b.id === 'wExternal') externalSheet();
   });
   $('wTools').addEventListener('change', function (e) {
-    if (e.target.id === 'wAutoNext') { try { localStorage.setItem('aioStream.autoNext', e.target.checked ? '1' : '0'); } catch (x) { /* ignore */ } }
+    if (e.target.id === 'wAutoNext') setPref('autoNext', e.target.checked ? '1' : '0');
   });
   $('wInfo').addEventListener('click', function (e) {
     var a = e.target.closest('[data-detail]');
@@ -4125,7 +4589,7 @@ body.pseudoFs .playerFrame { z-index: 1000; }
       return;
     }
     var eps = episodesOf(meta), seasons = [];
-    eps.forEach(function (v) { var n = v.season || 0; if (seasons.indexOf(n) < 0) seasons.push(n); });
+    airedOnly(meta).forEach(function (v) { var n = v.season || 0; if (seasons.indexOf(n) < 0) seasons.push(n); });
     if (side.metaId !== meta.id) side = { metaId: meta.id, season: 0, filter: '' };
     side.season = info.video ? (info.video.season || 0) : seasons[0];
     box.innerHTML = '<div class="sideHead"><div class="sideHeadRow"><h2>Episodes</h2>' +
@@ -4138,7 +4602,7 @@ body.pseudoFs .playerFrame { z-index: 1000; }
   }
   function drawEpisodes(toCurrent) {
     var meta = P.info.meta, w = loadWatch(), q = side.filter.trim().toLowerCase().replace(/^(ep|episode)\s*/, '');
-    var list = episodesOf(meta).filter(function (v) { return (v.season || 0) === side.season; });
+    var list = airedOnly(meta).filter(function (v) { return (v.season || 0) === side.season; });
     var shown = list.filter(function (v) { return !q || String(v.episode) === q || epTitle(v).toLowerCase().indexOf(q) >= 0; });
     var count = $('wCount');
     if (count) count.textContent = list.length + (list.length === 1 ? ' episode' : ' episodes');
@@ -4284,7 +4748,7 @@ body.pseudoFs .playerFrame { z-index: 1000; }
       '<span class="trkCheck">' + (r.on ? icon('check') : '') + '</span></button>';
   }
   var SUB_STYLES = [{ key: 'outline', label: 'Outline' }, { key: 'shadow', label: 'Shadow' }, { key: 'box', label: 'Box' }];
-  function subStyleKey() { try { return localStorage.getItem('aioStream.subStyle') || 'outline'; } catch (e) { return 'outline'; } }
+  function subStyleKey() { return pref('subStyle', 'outline'); }
   function applySubStyle() {
     var el = $('subs'), k = subStyleKey();
     SUB_STYLES.forEach(function (st) { el.classList.toggle('st-' + st.key, st.key === k); });
@@ -4363,19 +4827,19 @@ body.pseudoFs .playerFrame { z-index: 1000; }
       if (b.hasAttribute('data-close')) return closeSheet();
       if (b.hasAttribute('data-tab')) return draw(b.getAttribute('data-tab'));
       if (b.hasAttribute('data-size')) {
-        try { localStorage.setItem('aioStream.subSize', b.getAttribute('data-size')); } catch (x) { /* ignore */ }
+        setPref('subSize', b.getAttribute('data-size'));
         applySubSize();
         panel.querySelectorAll('[data-size]').forEach(function (x) { x.classList.toggle('on', x === b); });
         return;
       }
       if (b.hasAttribute('data-look')) {
-        try { localStorage.setItem('aioStream.assLook', b.getAttribute('data-look')); } catch (x) { /* ignore */ }
+        setPref('assLook', b.getAttribute('data-look'));
         panel.querySelectorAll('[data-look]').forEach(function (x) { x.classList.toggle('on', x === b); });
         if (P.subSel && P.subSel.kind === 'embedded') selectSubtitle({ kind: 'embedded', index: P.subSel.index, lang: P.subSel.lang });
         return;
       }
       if (b.hasAttribute('data-style')) {
-        try { localStorage.setItem('aioStream.subStyle', b.getAttribute('data-style')); } catch (x) { /* ignore */ }
+        setPref('subStyle', b.getAttribute('data-style'));
         applySubStyle();
         panel.querySelectorAll('[data-style]').forEach(function (x) { x.classList.toggle('on', x === b); });
         return;
@@ -4728,7 +5192,7 @@ body.pseudoFs .playerFrame { z-index: 1000; }
     { key: 's', label: 'Small', css: 'clamp(13px, calc(var(--pw, 960px) * .027), 42px)' }, { key: 'm', label: 'Normal', css: '' },
     { key: 'l', label: 'Large', css: 'clamp(17px, calc(var(--pw, 960px) * .043), 66px)' }, { key: 'xl', label: 'Extra large', css: 'clamp(19px, calc(var(--pw, 960px) * .052), 80px)' }
   ];
-  function subSizeKey() { try { return localStorage.getItem('aioStream.subSize') || 'm'; } catch (e) { return 'm'; } }
+  function subSizeKey() { return pref('subSize', 'm'); }
   function applySubSize() {
     var k = subSizeKey(), s = SUB_SIZES.filter(function (x) { return x.key === k; })[0];
     $('subs').style.setProperty('--subSize', s && s.css ? s.css : '');
@@ -4904,7 +5368,7 @@ body.pseudoFs .playerFrame { z-index: 1000; }
   var ix = null;
   var ASS_WEIGHTS = ['thin', 'extralight', 'light', 'regular', 'medium', 'semibold', 'bold', 'extrabold', 'black', 'ultrablack'];
   var jassubLoad = null;
-  function assStyled() { try { return localStorage.getItem('aioStream.assLook') !== 'plain'; } catch (e) { return true; } }
+  function assStyled() { return pref('assLook', '') !== 'plain'; }
   function canDrawAss() {
     return !!(CONFIG && CONFIG.jassub) && typeof Worker === 'function' && typeof WebAssembly === 'object' && typeof OffscreenCanvas === 'function' &&
       typeof HTMLCanvasElement.prototype.transferControlToOffscreen === 'function';
@@ -5245,7 +5709,19 @@ body.pseudoFs .playerFrame { z-index: 1000; }
           u.textContent = (USER.Name || '?').charAt(0).toUpperCase();
         }
       }
-      route();
+      // The user's data from the server first (their progress from other devices), but not waiting long for it.
+      var routed = false;
+      var first = function () { if (!routed) { routed = true; route(); } };
+      setTimeout(first, 3000);
+      pullDocs().then(function (changed) {
+        updateBell();
+        if (!routed) return first();
+        var page = (location.hash || '#/').replace(/\?.*$/, '');
+        if (changed && (page === '#/' || page === '#' || page === '#/continue' || page === '#/notifications')) route();   // came late: show it
+      });
+      // Subscriptions: a first look shortly after opening, then every few minutes (each runs only if due).
+      setTimeout(checkSubs, 5000);
+      setInterval(checkSubs, 5 * 60 * 1000);
     }, function (err) {
       if (err.status === 403) {
         view.innerHTML = '<div class="message"><h2>Stream isn\'t available</h2><div>Your server admin has limited Stream to administrators.</div></div>';

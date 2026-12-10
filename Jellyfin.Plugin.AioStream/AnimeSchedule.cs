@@ -347,6 +347,11 @@ public sealed class AnimeSchedule
         result["season"] = season.Number;
         result["next"] = season.Next is { } n ? new JsonObject { ["episode"] = n.Episode, ["at"] = n.At } : null;
 
+        // For the page's "premieres …", subscriptions, and ending them when the season is over.
+        result["status"] = season.Status;
+        result["episodes"] = season.Episodes;
+        result["start"] = StartJson(season.Start);
+
         // Not worth holding the aired episodes up for: the page waits only so long for this answer.
         try
         {
@@ -357,6 +362,15 @@ public sealed class AnimeSchedule
         }
 
         return result;
+    }
+
+    /// <summary>A yyyymmdd start (unknown parts as 99) as { year, month, day }, the unknown ones null; null with no year.</summary>
+    private static JsonObject? StartJson(int start)
+    {
+        int year = start / 10000, month = start / 100 % 100, day = start % 100;
+        return year is > 0 and < 9999
+            ? new JsonObject { ["year"] = year, ["month"] = month is >= 1 and <= 12 ? month : null, ["day"] = day is >= 1 and <= 31 ? day : null }
+            : null;
     }
 
     /// <summary>
@@ -954,9 +968,12 @@ public sealed class AnimeSchedule
 
         public Dictionary<int, int> Offsets { get; } = [];
 
-        private int? Episodes { get; init; }
+        public int? Episodes { get; init; }
 
-        private string? Status { get; init; }
+        public string? Status { get; init; }
+
+        /// <summary>When the first part starts, as yyyymmdd (unknown parts as 99).</summary>
+        public int Start { get; init; }
 
         private int? Score { get; init; }
 
@@ -978,6 +995,7 @@ public sealed class AnimeSchedule
                 Number = number,
                 Episodes = parts.All(p => p.Media.Episodes != null) ? parts[^1].Offset + last.Episodes : null,
                 Status = main.Status,
+                Start = parts.Min(p => p.Media.Start),
                 Score = main.Score,
                 Duration = main.Duration,
                 Format = main.Format,

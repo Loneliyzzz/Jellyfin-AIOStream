@@ -16,6 +16,7 @@ public class PluginServiceRegistrator : IPluginServiceRegistrator
         serviceCollection.AddSingleton<SourceCache>();
         serviceCollection.AddSingleton<MediaTools>();
         serviceCollection.AddSingleton<MkvSubtitles>();
+        serviceCollection.AddSingleton<UserDataStore>();
         serviceCollection.AddHostedService<WebInjectionService>();
     }
 }
