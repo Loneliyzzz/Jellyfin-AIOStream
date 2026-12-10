@@ -2485,7 +2485,7 @@ body.pseudoFs .playerFrame { z-index: 1000; }
       if (!m.type) m.type = type;
       if (!m.id) m.id = id;
       return airing.then(function (a) {
-        if (a) addAired(m, a);
+        if (a) addAired(m, a, id);
         m.__full = true;
         metaCache[key] = m;
         return m;
@@ -2504,9 +2504,11 @@ body.pseudoFs .playerFrame { z-index: 1000; }
    * Metadata lags behind broadcasts: episodes AniList says have aired are added when the metadata doesn't list
    * them yet, and dated by AniList when it lists them as not out. Only when the two agree on the numbering: an
    * episode both have must have aired within three days of each other (else this could be another season).
+   * When the metadata lists no episodes at all, they all come from AniList (see episodesFromAired).
    */
-  function addAired(meta, a) {
+  function addAired(meta, a, id) {
     var list = (a && a.episodes) || [];
+    if (!episodesOf(meta).length) return episodesFromAired(meta, a, id);
     if (!list.length || !Array.isArray(meta.videos)) return;
     var vids = meta.videos.filter(function (v) { return v && v.id && typeof v.episode === 'number'; });
     var season = a.season != null ? a.season : vids.reduce(function (s, v) { return (v.season || 0) > s ? v.season : s; }, 0);
@@ -2528,6 +2530,33 @@ body.pseudoFs .playerFrame { z-index: 1000; }
       meta.videos.push({
         id: tpl.id.replace(/\d+$/, String(x.episode)), season: tpl.season, episode: x.episode, title: 'Episode ' + x.episode, released: when,
         thumbnail: safeUrl(meta.background) || undefined, overview: 'Aired by AniList\'s schedule; the metadata doesn\'t have its details yet.'
+      });
+    });
+  }
+  /**
+   * The episodes of a title whose metadata lists none (common for a season that is new or still airing), from
+   * AniList's aired episodes and its next one. Without this the title would look like a movie and its sources
+   * would be asked for the whole show rather than an episode. Episode IDs follow the addon convention:
+   * "kitsu:123:5" (likewise mal, anilist) and "tt123:2:5" for IMDb, which needs the season AniList matched.
+   */
+  function episodesFromAired(meta, a, id) {
+    var list = ((a && a.episodes) || []).filter(function (x) { return x && x.episode >= 1 && x.at; });
+    if (a && a.next && a.next.episode >= 1 && a.next.at) list.push(a.next);
+    if (!list.length) return;
+    var imdb = /^tt\d+$/i.test(id);
+    if (imdb && !(a.season > 0)) return;
+    var season = imdb ? a.season : 1;
+    var base = imdb ? id + ':' + season + ':' : id + ':';
+    var seen = {}, thumb = safeUrl(meta.background) || undefined;
+    meta.videos = [];
+    list.forEach(function (x) {
+      if (seen[x.episode]) return;
+      seen[x.episode] = true;
+      var upcoming = x.at * 1000 > Date.now();
+      meta.videos.push({
+        id: base + x.episode, season: season, episode: x.episode, title: 'Episode ' + x.episode,
+        released: new Date(x.at * 1000).toISOString(), thumbnail: thumb,
+        overview: upcoming ? 'Airs by AniList\'s schedule.' : 'Aired by AniList\'s schedule; the metadata has no episode details for this title.'
       });
     });
   }
