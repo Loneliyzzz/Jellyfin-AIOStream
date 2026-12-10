@@ -96,6 +96,7 @@ public sealed class MediaTools
         _server = server;
         _cache = cache;
         _log = log;
+        s_log = log;
         try
         {
             if (Directory.Exists(SubtitleDir))
@@ -651,12 +652,52 @@ public sealed class MediaTools
             response.Headers["X-Accel-Buffering"] = "no";
         }
 
-        response.HttpContext.Features.Get<Microsoft.AspNetCore.Http.Features.IHttpResponseBodyFeature>()?.DisableBuffering();
+        Unbuffer(response);
+    }
+
+    private static ILogger? s_log;
+    private static int s_unwrapLogged;
+
+    /// <summary>
+    /// Sends this response straight to the connection. A server middleware (usually another plugin's, to
+    /// edit pages) may swap the response body for an in-memory buffer that it copies out only when the
+    /// request ends: a stream then reaches the browser only when it stops, or when the buffer hits its
+    /// 2 GB limit, which shows as remuxes taking half a minute or more to start. ASP.NET keeps the body
+    /// it replaced (<see cref="StreamResponseBodyFeature.PriorFeature"/>),
+    /// so this restores the innermost one for this response; the middleware's buffer then stays empty.
+    /// </summary>
+    internal static void Unbuffer(HttpResponse response)
+    {
+        var features = response.HttpContext.Features;
+        var body = features.Get<Microsoft.AspNetCore.Http.Features.IHttpResponseBodyFeature>();
+        var skipped = new List<string>();
+        while (body is StreamResponseBodyFeature wrapped && wrapped.PriorFeature != null)
+        {
+            skipped.Add(wrapped.Stream.GetType().FullName ?? "?");
+            body = wrapped.PriorFeature;
+        }
+
+        if (skipped.Count > 0 && body != null && !response.HasStarted)
+        {
+            features.Set(body);
+            if (Interlocked.Exchange(ref s_unwrapLogged, 1) == 0)
+            {
+                s_log?.LogWarning(
+                    "AIO Stream: another part of the server was holding back responses ({Streams}); AIO Stream's video and subtitle streams now go around it",
+                    string.Join(", ", skipped));
+            }
+        }
+        else if (body?.Stream is MemoryStream && Interlocked.Exchange(ref s_unwrapLogged, 1) == 0)
+        {
+            s_log?.LogWarning("AIO Stream: another part of the server holds responses in memory until they end, so remuxed playback can only start after a long wait");
+        }
+
+        body?.DisableBuffering();
     }
 
     private async Task<bool> PipeAsync(string exe, List<string> args, HttpResponse response, string kind, StreamTicket ticket, double start, CancellationToken ct, ReadProgress? progress = null)
     {
-        response.HttpContext.Features.Get<Microsoft.AspNetCore.Http.Features.IHttpResponseBodyFeature>()?.DisableBuffering();
+        Unbuffer(response);
         var clock = Stopwatch.StartNew();
         string name = ticket.Filename ?? "stream";
         _log.LogInformation("AIO Stream: {Kind} started for {File} at {Start:0.#} s", kind, name, start);

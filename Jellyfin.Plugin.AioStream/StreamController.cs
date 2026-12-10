@@ -329,7 +329,7 @@ public class StreamController : ControllerBase
             return;
         }
 
-        HttpContext.Features.Get<Microsoft.AspNetCore.Http.Features.IHttpResponseBodyFeature>()?.DisableBuffering();
+        MediaTools.Unbuffer(Response);
         long start = 0;
         long? end = null;
         bool ranged = false;
@@ -534,7 +534,18 @@ public class StreamController : ControllerBase
             return NotFound();
         }
 
-        (List<SubLine> lines, int missing) = await _mkv.LinesAsync(st, track, from, to, bg == 1, ct).ConfigureAwait(false);
+        List<SubLine> lines;
+        int missing;
+        try
+        {
+            (lines, missing) = await _mkv.LinesAsync(st, track, from, to, bg == 1, ct).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            // The page moved on (a seek) and dropped this request: nothing to answer or log.
+            return new EmptyResult();
+        }
+
         Response.Headers.CacheControl = "no-store";
         return Content(
             JsonSerializer.Serialize(new { lines = lines.Select(l => new object[] { l.StartMs, l.DurationMs, l.Text }), missing }),
@@ -604,7 +615,8 @@ public class StreamController : ControllerBase
     }
 
     /// <summary>The bundled JASSUB version: the page asks for its files with it, so an update isn't served from cache.</summary>
-    private const string JassubVersion = "2.5.38";
+    // The bundled version plus our patch level (see tools/build-jassub.sh); also the files' cache key.
+    private const string JassubVersion = "2.5.38.1";
 
     private static string? ProbedSubtitleCodec(StreamTicket st, int index)
     {
