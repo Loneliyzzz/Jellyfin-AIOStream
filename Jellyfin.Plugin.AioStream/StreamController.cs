@@ -31,10 +31,12 @@ public class StreamController : ControllerBase
     private readonly SourceCache _cache;
     private readonly IServerSettings _server;
     private readonly MkvSubtitles _mkv;
+    private readonly AnimeSchedule _anime;
     private readonly ILogger<StreamController> _log;
 
-    public StreamController(AioClient aio, TicketStore tickets, MediaTools media, SourceCache cache, IServerSettings server, MkvSubtitles mkv, ILogger<StreamController> log)
+    public StreamController(AioClient aio, TicketStore tickets, MediaTools media, SourceCache cache, IServerSettings server, MkvSubtitles mkv, AnimeSchedule anime, ILogger<StreamController> log)
     {
+        _anime = anime;
         _mkv = mkv;
         _cache = cache;
         _server = server;
@@ -273,6 +275,36 @@ public class StreamController : ControllerBase
 
             return new JsonObject { ["subtitles"] = list };
         });
+
+    // ---------------------------------------------------------------- anime airing (AniList)
+
+    /// <summary>Anime episodes that aired in the last week (the home's "Latest Episodes"), newest first.</summary>
+    [HttpGet("Latest")]
+    [Produces(MediaTypeNames.Application.Json)]
+    public async Task<ActionResult> GetLatest(CancellationToken ct)
+    {
+        if (Forbidden())
+        {
+            return Forbid();
+        }
+
+        JsonObject result = await _anime.LatestAsync(ct).ConfigureAwait(false);
+        return Content(result.ToJsonString(), MediaTypeNames.Application.Json);
+    }
+
+    /// <summary>Next episode and episode counts of anime titles, by the page's title IDs (comma separated).</summary>
+    [HttpGet("Airing")]
+    [Produces(MediaTypeNames.Application.Json)]
+    public async Task<ActionResult> GetAiring([FromQuery] string? ids, CancellationToken ct)
+    {
+        if (Forbidden())
+        {
+            return Forbid();
+        }
+
+        JsonObject result = await _anime.NextAsync((ids ?? string.Empty).Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries), ct).ConfigureAwait(false);
+        return Content(result.ToJsonString(), MediaTypeNames.Application.Json);
+    }
 
     // ---------------------------------------------------------------- playback (ticket-gated)
 

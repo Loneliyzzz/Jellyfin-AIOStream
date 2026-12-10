@@ -9,6 +9,7 @@ public class PluginServiceRegistrator : IPluginServiceRegistrator
     public void RegisterServices(IServiceCollection serviceCollection, IServerApplicationHost applicationHost)
     {
         serviceCollection.AddSingleton<AioClient>();
+        serviceCollection.AddSingleton<AnimeSchedule>();
         serviceCollection.AddSingleton<TicketStore>();
         serviceCollection.AddSingleton<IFfmpegPaths, JellyfinFfmpegPaths>();
         serviceCollection.AddSingleton<IServerSettings, JellyfinServerSettings>();
