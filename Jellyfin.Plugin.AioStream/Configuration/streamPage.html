@@ -3431,6 +3431,9 @@ body.pseudoFs .playerFrame { z-index: 1000; }
     P.logged = false;
     P.gotMeta = false;
     P.seen = {};
+    P.subGate = false;
+    P.holding = false;
+    P.heldAt = null;
     video.src = url; // setting src starts loading; an extra load() would abort it and start ffmpeg twice
     var pr = video.play();
     if (pr && pr.catch) pr.catch(function (e) {
@@ -3561,11 +3564,61 @@ body.pseudoFs .playerFrame { z-index: 1000; }
     if (!P.logged) { P.logged = true; log('playing (' + P.mode + ') after ' + ((Date.now() - P.loadStarted) / 1000).toFixed(1) + ' s'); }
     P.gotData = true;
     P.pendingSeek = null;
+    if (holdForSubtitles()) return;
     setStatus('', false);
     showBigPlay(false);
     updatePlayButton();
     scheduleHide();
   });
+  /**
+   * Starting fast can mean the picture is there before the subtitles: then it waits on its first frame for the
+   * lines at that point (the video keeps loading meanwhile), and a little longer for libass to draw them styled
+   * (plain lines show until it does). Never long: playback comes first.
+   */
+  var SUB_WAIT_LINES = 4000, SUB_WAIT_STYLED = 1500;
+  function holdForSubtitles() {
+    if (P.subGate) return false;
+    P.subGate = true;
+    if (subtitleState(absTime()) === 2) return false;
+    var my = P.seq, started = P.loadStarted, since = Date.now();
+    P.holding = true;
+    try { video.pause(); } catch (e) { /* ignore */ }
+    setStatus('Loading subtitles…', true);
+    (function check() {
+      if (!P || P.seq !== my || P.loadStarted !== started || !P.holding) return;
+      // The viewer pressed play: theirs to decide.
+      if (!video.paused) { P.holding = false; return; }
+      var waited = Date.now() - since, state = subtitleState(absTime());
+      if (state === 2 || (state === 1 && waited >= SUB_WAIT_STYLED) || waited >= SUB_WAIT_LINES) {
+        P.holding = false;
+        log('waited ' + (waited / 1000).toFixed(1) + ' s for subtitles: ' + (state === 2 ? 'ready' : state === 1 ? 'plain lines (libass still starting)' : 'not there yet, playing without'));
+        setStatus('', false);
+        P.heldAt = { t: video.currentTime, until: Date.now() + 4000 };
+        var pr = video.play();
+        if (pr && pr.catch) pr.catch(function (e) { if (e && e.name === 'NotAllowedError') showBigPlay(true); });
+        return;
+      }
+      setTimeout(check, 100);
+    })();
+    return true;
+  }
+  /** Whether the selected subtitles can show at time t: 2 yes (or none chosen), 1 as plain lines until libass is ready, 0 not yet. */
+  function subtitleState(t) {
+    var sel = P && P.subSel;
+    if (!sel || (sel.kind !== 'addon' && sel.kind !== 'embedded')) return 2;
+    if (sel.kind === 'addon') return sel.loaded ? 2 : 0;
+    var x = ix;
+    if (x && x.sel === sel) {
+      if (x.state !== 'ready') return 0;
+      var k = Math.floor(Math.max(0, t) / IX_SPAN);
+      if (k > x.last) return 2;
+      if (!(x.st[k] === 2 || x.tries[k])) return 0;
+      return !x.styled || x.layerReady ? 2 : 1;
+    }
+    var ex = extraction;
+    if (ex && ex.index === sel.index) return ex.done || ex.reached > t + 2 ? 2 : 0;
+    return 0;
+  }
   // Stuck buffering (the source or the server stopped sending): restart at the same spot, then fall back.
   var stallTimer;
   function clearStall() { clearTimeout(stallTimer); stallTimer = null; }
@@ -3593,16 +3646,23 @@ body.pseudoFs .playerFrame { z-index: 1000; }
   });
   video.addEventListener('timeupdate', function () { if (stallTimer && video.readyState >= 3) clearStall(); });
   video.addEventListener('canplay', function () { if (P) { P.gotData = true; if (!video.paused) setStatus('', false); } });
-  video.addEventListener('pause', function () { updatePlayButton(); showOsd(); saveProgress(); watchEl.classList.add('paused'); });
+  video.addEventListener('pause', function () { if (P && P.holding) return; updatePlayButton(); showOsd(); saveProgress(); watchEl.classList.add('paused'); });
   video.addEventListener('play', function () { updatePlayButton(); watchEl.classList.remove('paused'); });
   var lastSave = 0;
   video.addEventListener('timeupdate', function () {
     if (!P) return;
     if (!P.progressed && !video.paused && video.currentTime > 1) P.progressed = true;
+    // A growing HLS playlist looks live, and some players resume a paused live stream at its newest part.
+    if (P.heldAt && Date.now() < P.heldAt.until && video.currentTime > P.heldAt.t + 5) {
+      log('the player jumped to ' + video.currentTime.toFixed(1) + ' s after waiting for subtitles; back to ' + P.heldAt.t.toFixed(1) + ' s');
+      try { video.currentTime = P.heldAt.t; } catch (e) { /* ignore */ }
+      P.heldAt = null;
+    }
     if (!P.pendingSeek) updateSlider();
     if (Date.now() - lastSave > 10000) { lastSave = Date.now(); saveProgress(); }
     checkSubtitles();
     if (P.nextEp && totalDuration() && totalDuration() - absTime() < 1 && !P.upNextShown) showUpNext();
+    prepareNext();
   });
   video.addEventListener('progress', updateSlider);
   video.addEventListener('loadedmetadata', function () { if (ix && ix.layer) ix.layer.setVideo(video); });
@@ -3821,7 +3881,40 @@ body.pseudoFs .playerFrame { z-index: 1000; }
     if (!P) return;
     var meta = P.info.meta;
     var e = watchEntry(meta.type, meta.id, v.id);
-    play(Object.assign(baseInfo(meta), episodeInfo(meta, v)), { startAt: e && !e.played && e.pos > 30 ? e.pos : 0 });
+    var info = Object.assign(baseInfo(meta), episodeInfo(meta, v));
+    // The sources prepareNext found (their tickets are the ones the server has opened); asked for again if they failed.
+    var ready = P.prepared && P.prepared.videoId === v.id ? P.prepared.promise.then(function (r) {
+      return r.streams.length ? r : loadStreams(info.type, info.streamId);
+    }, function () { return loadStreams(info.type, info.streamId); }) : null;
+    play(info, { startAt: e && !e.played && e.pos > 30 ? e.pos : 0, streamsPromise: ready });
+  }
+  /**
+   * Gets the next episode ready during this one's last minutes: its sources, and the one it will play opened on the
+   * server (details, subtitle index, fonts). The debrid service's slow first answers are then behind it when Next is
+   * pressed or autoplay starts it.
+   */
+  var PREPARE_BEFORE = 180;
+  function prepareNext() {
+    if (!P || !P.nextEp || P.prepared || !P.progressed) return;
+    var dur = totalDuration();
+    if (!dur || dur - absTime() > PREPARE_BEFORE) return;
+    var meta = P.info.meta, v = P.nextEp, started = Date.now();
+    var info = Object.assign(baseInfo(meta), episodeInfo(meta, v));
+    var query = subWarmQuery();
+    var p = loadStreams(info.type, info.streamId);
+    P.prepared = { videoId: v.id, promise: p };
+    log('getting the next episode ready');
+    p.then(function (r) {
+      var s = r.streams[bestStreamIndex(r.streams, info)];
+      if (!s || !s.ticket || !CONFIG.probe || s.__probe) return;
+      return fetchWithin(BASE + '/AioStream/Probe/' + encodeURIComponent(s.ticket) + query, 50000)
+        .then(function (res) { return res.ok ? res.json() : null; })
+        .then(function (probe) {
+          if (!probe || !probe.container) return;
+          s.__probe = probe;
+          log('next episode ready after ' + ((Date.now() - started) / 1000).toFixed(1) + ' s: ' + (s.filename || s.name));
+        });
+    }).catch(function () { /* only a head start: playing it finds and opens it as usual */ });
   }
 
   // ---- the watch page around the player
@@ -4492,9 +4585,10 @@ body.pseudoFs .playerFrame { z-index: 1000; }
         if (!r.ok) throw new Error();
         return r.text();
       }).then(function (text) {
+        sel.loaded = true;
         if (!P || P.seq !== my || P.subSel !== sel) return;
         P.cues = parseVtt(text, []);
-      }, function () { toast('Couldn\'t load those subtitles.'); });
+      }, function () { sel.loaded = true; toast('Couldn\'t load those subtitles.'); });
     } else if (sel.kind === 'embedded') {
       // Read from the file's index: needs no running playback, so it starts at once.
       if (indexable(sel)) return startIndexed(sel);
@@ -4827,6 +4921,7 @@ body.pseudoFs .playerFrame { z-index: 1000; }
     return out;
   }
   function startAssLayer(x) {
+    x.styled = true; // until libass fails: plain lines only stand in for it
     jassubLoad = jassubLoad || import(jassubUrl('jassub.js')).then(function (m) { return m.default; });
     jassubLoad.catch(function () { jassubLoad = null; });
     var fontsP = fetch(BASE + '/AioStream/SubFonts/' + encodeURIComponent(x.ticket), { cache: 'no-store', signal: x.ctrl.signal })
@@ -4834,6 +4929,7 @@ body.pseudoFs .playerFrame { z-index: 1000; }
     var fail = function (e) {
       if (ix !== x) return;
       log('subtitles: libass couldn\'t start (' + (e && e.message) + '), showing plain lines');
+      x.styled = false;
       if (x.layer) x.layer.destroy().catch(function () { /* ignore */ });
       x.layer = null;
       x.layerReady = false;

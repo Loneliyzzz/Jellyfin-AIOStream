@@ -41,8 +41,13 @@ public sealed class HlsStream : IDisposable
     /// <summary>
     /// Segments listed before the playlist is handed out. A playlist without an end is a live one to players, and
     /// they won't start one too close to its end: Apple's rule is three target durations; Chrome fails on one segment.
+    /// Two are enough once they last longer than the target duration (<see cref="ReadySeconds"/>): players reload the
+    /// playlist once per target duration, and by then it lists more.
     /// </summary>
     private const int ReadyAfter = 3;
+
+    /// <summary>How much video two segments must hold to be handed out without waiting for a third.</summary>
+    private const double ReadySeconds = MinTargetDuration + 1;
 
     private readonly object _lock = new();
     private readonly List<Segment> _segments = new();
@@ -74,7 +79,7 @@ public sealed class HlsStream : IDisposable
     /// <summary>Where the segments are written.</summary>
     public string Folder { get; }
 
-    /// <summary>True once the playlist can be played (<see cref="ReadyAfter"/> segments, or all of a short file); false if it never will be.</summary>
+    /// <summary>True once the playlist can be played (<see cref="ReadyAfter"/> segments, two long ones, or all of a short file); false if it never will be.</summary>
     public Task<bool> Ready => _ready.Task;
 
     /// <summary>How many segments have been made.</summary>
@@ -422,8 +427,8 @@ public sealed class HlsStream : IDisposable
         {
             await file!.DisposeAsync().ConfigureAwait(false);
             file = null;
-            Publish(index, start, length);
-            if (++made == ReadyAfter)
+            made++;
+            if (Publish(index, start, length))
             {
                 ready?.Invoke();
             }
@@ -596,8 +601,8 @@ public sealed class HlsStream : IDisposable
         {
             await file!.DisposeAsync().ConfigureAwait(false);
             file = null;
-            Publish(index, start, length);
-            if (++made == ReadyAfter)
+            made++;
+            if (Publish(index, start, length))
             {
                 ready?.Invoke();
             }
@@ -655,9 +660,11 @@ public sealed class HlsStream : IDisposable
 
     private string PathOf(int index) => Path.Combine(Folder, index.ToString(CultureInfo.InvariantCulture) + Extension);
 
-    private void Publish(int index, double start, double length)
+    /// <summary>Lists a finished segment; true when that makes the stream ready to play.</summary>
+    private bool Publish(int index, double start, double length)
     {
         int count;
+        double listed = start + length;
         lock (_lock)
         {
             long bytes = 0;
@@ -674,10 +681,7 @@ public sealed class HlsStream : IDisposable
             Trim();
         }
 
-        if (count >= ReadyAfter)
-        {
-            _ready.TrySetResult(true);
-        }
+        return (count >= ReadyAfter || (count >= 2 && listed >= ReadySeconds)) && _ready.TrySetResult(true);
     }
 
     /// <summary>Deletes segments long behind the player. Called with the lock held.</summary>
