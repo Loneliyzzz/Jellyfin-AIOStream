@@ -60,7 +60,7 @@ svg.icon { width: 1.5em; height: 1.5em; fill: currentColor; flex: none; display:
 .alpha { font-size: .55em; font-weight: 700; letter-spacing: .08em; padding: .2em .55em; border-radius: 1em; background: var(--accent); color: #fff; }
 /* "Return to Animbus": the pill the Animbus pages (calendar, discover) have */
 .hdrReturn {
-  display: inline-flex; align-items: center; gap: .45rem; height: 2.3rem; padding: 0 1.05rem; margin: 0 .2rem 0 .3rem; flex: none;
+  display: inline-flex; align-items: center; gap: .45rem; height: 2.3rem; padding: 0 1.05rem; margin: 0 .3rem 0 .35rem; flex: none;
   background: var(--card); border: 1px solid rgba(255, 255, 255, .08); border-radius: 999px; color: var(--dim);
   font-size: .85rem; font-weight: 600; white-space: nowrap; transition: color .15s, border-color .15s;
 }
@@ -919,12 +919,12 @@ a.sectionTitle:hover { color: var(--accent); }
   <div class="headerTop">
     <div class="headerLeft">
       <button class="headerButton" id="btnBack" title="Back" aria-label="Back"></button>
+      <a class="hdrReturn" id="btnReturn" target="_top" title="Return to Animbus"><svg viewBox="0 0 9 13" aria-hidden="true"><path d="M8 0L9 1.4 3.3 6.5 9 11.6 8 13 .7 6.5z"/></svg><span class="long">Return to Animbus</span><span class="short">Animbus</span></a>
       <div class="pageTitle">Stream <span class="alpha">ALPHA</span></div>
     </div>
     <div class="headerRight">
       <button class="hdrSearch" id="hdrSearch" title="Search (/)" aria-label="Search"></button>
       <button class="headerButton hdrRandom" id="hdrRandom" title="Random pick" aria-label="Random pick"></button>
-      <a class="hdrReturn" id="btnReturn" target="_top" title="Return to Animbus"><svg viewBox="0 0 9 13" aria-hidden="true"><path d="M8 0L9 1.4 3.3 6.5 9 11.6 8 13 .7 6.5z"/></svg><span class="long">Return to Animbus</span><span class="short">Animbus</span></a>
       <a class="headerUser" id="btnUser" target="_top" title="Back to Jellyfin"></a>
     </div>
   </div>
@@ -1464,7 +1464,8 @@ a.sectionTitle:hover { color: var(--accent); }
       remember({ type: e.type, id: e.metaId, name: e.name, poster: e.poster });
       var n = epNumbers(e), img = safeUrl(e.thumb || e.background || e.poster), pct = e.dur ? Math.min(100, e.pos / e.dur * 100) : 0;
       var ep = n ? (n.season > 1 ? 'S' + n.season + ' · ' : '') + 'EP ' + n.episode : (e.epLabel || '');
-      return '<a class="wCard" href="' + esc(itemHref({ type: e.type, id: e.metaId })) + '" data-type="' + esc(e.type) + '" data-id="' + esc(e.metaId) + '"' +
+      // Opens at the season being watched (an IMDb show's other seasons are found from it).
+      return '<a class="wCard" href="' + esc('#/item?' + qs({ type: e.type, id: e.metaId, season: n && n.season > 0 ? n.season : null })) + '" data-type="' + esc(e.type) + '" data-id="' + esc(e.metaId) + '"' +
         (e.videoId ? ' data-video="' + esc(e.videoId) + '"' : '') + ' title="' + esc(e.name + (e.epTitle ? ' - ' + e.epTitle : '')) + '">' +
         '<div class="wThumb"><div class="cardFallback">' + icon(e.type === 'movie' ? 'movie' : 'tv') + '</div>' +
         (img ? '<img class="cardImg" loading="lazy" decoding="async" alt="" src="' + esc(img) + '">' : '') +
@@ -2462,14 +2463,57 @@ a.sectionTitle:hover { color: var(--accent); }
   function loadMeta(type, id) {
     var key = metaKey(type, id);
     if (metaCache[key] && metaCache[key].__full) return Promise.resolve(metaCache[key]);
+    var airing = type !== 'movie' ? airedEpisodes(id) : Promise.resolve(null);   // alongside, not after
     return api('/AioStream/Meta?' + qs({ type: type, id: id })).then(function (r) {
       var m = r.meta || metaCache[key];
       if (!m) throw new Error('No details for this title.');
       if (!m.type) m.type = type;
       if (!m.id) m.id = id;
-      m.__full = true;
-      metaCache[key] = m;
-      return m;
+      return airing.then(function (a) {
+        if (a) addAired(m, a);
+        m.__full = true;
+        metaCache[key] = m;
+        return m;
+      });
+    });
+  }
+  /** AniList's aired episodes of an anime title (null for others, or when AniList is slow to answer). */
+  function airedEpisodes(id) {
+    if (!/^(?:tt\d+|(?:mal|myanimelist|kitsu|anilist):\d+)$/i.test(id || '')) return Promise.resolve(null);
+    return Promise.race([
+      api('/AioStream/Aired?' + qs({ id: id })),
+      new Promise(function (r) { setTimeout(function () { r(null); }, 4000); })
+    ]).then(null, function () { return null; });
+  }
+  /**
+   * Metadata lags behind broadcasts: episodes AniList says have aired are added when the metadata doesn't list
+   * them yet, and dated by AniList when it lists them as not out. Only when the two agree on the numbering: an
+   * episode both have must have aired within three days of each other (else this could be another season).
+   */
+  function addAired(meta, a) {
+    var list = (a && a.episodes) || [];
+    if (!list.length || !Array.isArray(meta.videos)) return;
+    var vids = meta.videos.filter(function (v) { return v && v.id && typeof v.episode === 'number'; });
+    var season = a.season != null ? a.season : vids.reduce(function (s, v) { return (v.season || 0) > s ? v.season : s; }, 0);
+    var mine = vids.filter(function (v) { return (v.season || 0) === season; });
+    var byEp = {};
+    list.forEach(function (x) { byEp[x.episode] = x.at; });
+    var agree = mine.some(function (v) {
+      var t = v.released ? new Date(v.released).getTime() / 1000 : NaN;
+      return byEp[v.episode] && Math.abs(t - byEp[v.episode]) < 3 * 86400;
+    });
+    if (!agree) return;
+    var have = {};
+    mine.forEach(function (v) { have[v.episode] = v; });
+    var tpl = mine.filter(function (v) { return new RegExp(':' + v.episode + '$').test(v.id); }).pop();
+    list.forEach(function (x) {
+      var v = have[x.episode], when = new Date(x.at * 1000).toISOString();
+      if (v) { if (!aired(v)) v.released = when; return; }
+      if (!tpl || x.episode < 1) return;
+      meta.videos.push({
+        id: tpl.id.replace(/\d+$/, String(x.episode)), season: tpl.season, episode: x.episode, title: 'Episode ' + x.episode, released: when,
+        thumbnail: safeUrl(meta.background) || undefined, overview: 'Aired by AniList\'s schedule; the metadata doesn\'t have its details yet.'
+      });
     });
   }
   function episodesOf(meta) {
@@ -2667,7 +2711,7 @@ a.sectionTitle:hover { color: var(--accent); }
     function headHtml() {
       if (related) {
         return '<div class="seasonHeader"><h2>Seasons</h2><div>' + related.map(function (r) {
-          return '<a class="chip' + (r.current ? ' active' : '') + '" href="' + esc('#/item?' + qs({ type: meta.type, id: r.id })) + '"' +
+          return '<a class="chip' + (r.current ? ' active' : '') + '" href="' + esc('#/item?' + qs({ type: r.type, id: r.id })) + '"' +
             ' title="' + esc((r.title || '') + (r.year ? ' (' + r.year + ')' : '') + (r.episodes ? ' · ' + r.episodes + ' episodes' : '')) + '"' +
             (r.current ? ' aria-current="page"' : '') + '>' + esc(r.label || r.title || '') + '</a>';
         }).join('') + '</div></div>';
@@ -2703,7 +2747,7 @@ a.sectionTitle:hover { color: var(--accent); }
         }).join('') + '</div>';
     }
     draw();
-    if (seasons.length <= 1) relatedSeasons(meta.id).then(function (items) {
+    if (seasons.length <= 1) relatedSeasons(meta.id, meta.type, preferSeason > 0 ? preferSeason : current).then(function (items) {
       if (!items.length || !box.isConnected) return;
       related = items;
       var head = box.querySelector('.seasonHeader');
@@ -2736,18 +2780,27 @@ a.sectionTitle:hover { color: var(--accent); }
       if (e.key === 'Enter' && e.target.classList.contains('listItem')) e.target.click();
     });
   }
-  /** An anime's seasons when its metadata (MyAnimeList, Kitsu, AniList IDs) has one title per season; [] if not. */
+  /**
+   * An anime's seasons when its metadata (MyAnimeList, Kitsu, AniList IDs) has one title per season; [] if not.
+   * An IMDb title (one played before, say) gets its seasons as the user's kind of ID, opened at `season`.
+   * Each has the meta type to open it with.
+   */
   var relatedCache = {};
-  function relatedSeasons(id) {
+  function relatedSeasons(id, type, season) {
     if (!/^(?:tt\d+|(?:mal|myanimelist|kitsu|anilist):\d+)$/i.test(id || '')) return Promise.resolve([]);
-    var hit = relatedCache[id];
-    if (hit && Date.now() - hit.at < 30 * 60 * 1000) return hit.p;
-    var p = api('/AioStream/Related?' + qs({ id: id })).then(function (r) {
-      var items = (r && r.items) || [];
-      return items.length > 1 ? items : [];
-    }, function () { delete relatedCache[id]; return []; });
-    relatedCache[id] = { at: Date.now(), p: p };
-    return p;
+    var imdb = /^tt/.test(id);
+    return (imdb ? showsLoaded() : Promise.resolve()).then(function () {
+      var scheme = imdb ? idScheme() : null, key = id + '|' + (scheme ? scheme.prefix : '') + '|' + (imdb && season > 0 ? season : '');
+      var hit = relatedCache[key];
+      if (hit && Date.now() - hit.at < 30 * 60 * 1000) return hit.p;
+      var p = api('/AioStream/Related?' + qs({ id: id, as: scheme && scheme.prefix, season: imdb && season > 0 ? season : null })).then(function (r) {
+        var items = (r && r.items) || [];
+        items.forEach(function (x) { x.type = scheme && !/^tt/.test(x.id) ? scheme.type : type; });
+        return items.length > 1 ? items : [];
+      }, function () { delete relatedCache[key]; return []; });
+      relatedCache[key] = { at: Date.now(), p: p };
+      return p;
+    });
   }
   function quickPlay(type, id, videoId) {
     toast('Getting ready…');

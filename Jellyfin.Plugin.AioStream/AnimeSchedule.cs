@@ -40,6 +40,13 @@ public sealed class AnimeSchedule
     private const string MediaQuery =
         "query($ids:[Int]){ Page(perPage:50){ media(id_in:$ids,type:ANIME){ ...F } } } " + MediaFields;
 
+    private const string ByMalQuery =
+        "query($ids:[Int]){ Page(perPage:50){ media(idMal_in:$ids,type:ANIME){ ...F } } } " + MediaFields;
+
+    // The latest airings of a season's entries, newest first: the episodes the metadata may not list yet.
+    private const string AiredQuery =
+        "query($ids:[Int],$now:Int){ Page(perPage:50){ airingSchedules(mediaId_in:$ids,airingAt_lesser:$now,sort:TIME_DESC){ mediaId episode airingAt } } }";
+
     // A show's seasons are AniList entries linked as prequel and sequel. Each ask follows two links, so a
     // long chain (Attack on Titan has eight) takes a few asks; a whole franchise is then kept for every entry.
     private const string RelationFields =
@@ -59,6 +66,8 @@ public sealed class AnimeSchedule
     private static readonly TimeSpan MediaFor = TimeSpan.FromMinutes(30);
     private static readonly TimeSpan LatestFor = TimeSpan.FromMinutes(10);
     private static readonly TimeSpan LatestFailedFor = TimeSpan.FromMinutes(1);
+    private static readonly TimeSpan AiredFor = TimeSpan.FromMinutes(10);
+    private static readonly TimeSpan AiredFailedFor = TimeSpan.FromMinutes(1);
 
     private static readonly HttpClient Http = new(new SocketsHttpHandler
     {
@@ -73,6 +82,7 @@ public sealed class AnimeSchedule
     private readonly ConcurrentDictionary<string, Lookup<IReadOnlyList<Link>>> _links = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<int, (DateTime At, Media Media)> _media = new();
     private readonly ConcurrentDictionary<int, Lookup<IReadOnlyList<Entry>>> _franchises = new();
+    private readonly ConcurrentDictionary<string, Lookup<IReadOnlyList<(int Media, int Episode, long At)>>> _aired = new(StringComparer.Ordinal);
     private readonly SemaphoreSlim _armGate = new(4, 4);
     private readonly object _latestLock = new();
     private readonly ILogger<AnimeSchedule> _log;
@@ -148,8 +158,12 @@ public sealed class AnimeSchedule
     /// or IMDb), oldest first: for metadata with one title per season, as MyAnimeList and Kitsu have. Each
     /// has a short label: what its title adds to the first season's ("Season 2", "Final Season Part 2").
     /// TV seasons only; films, specials and seasons not out yet are left out.
+    ///
+    /// An IMDb ID is a whole show, so its seasons all share it: with <paramref name="asKind"/> (the kind of ID
+    /// the user's other anime have) they come back as IDs of that kind instead, and <paramref name="season"/>
+    /// says which of them the IMDb title was opened at.
     /// </summary>
-    public async Task<JsonObject> RelatedAsync(string id, CancellationToken ct)
+    public async Task<JsonObject> RelatedAsync(string id, string? asKind, int? season, CancellationToken ct)
     {
         var items = new JsonArray();
         var result = new JsonObject { ["items"] = items };
@@ -173,8 +187,16 @@ public sealed class AnimeSchedule
         else
         {
             IReadOnlyList<Link> links = await LinksAsync(key).WaitAsync(ct).ConfigureAwait(false);
-            // An IMDb show starts from its first TV season, not its specials (season 0).
-            start = links.OrderBy(l => l.Season is int s ? (s > 0 ? s : int.MaxValue) : int.MaxValue - 1).Select(l => (int?)l.AniList).FirstOrDefault();
+
+            // An IMDb show starts from the season asked for, else its first TV season (not specials, season 0).
+            start = links.Where(l => season is > 0 && l.Season == season).Select(l => (int?)l.AniList).FirstOrDefault()
+                ?? links.OrderBy(l => l.Season is int s ? (s > 0 ? s : int.MaxValue) : int.MaxValue - 1).Select(l => (int?)l.AniList).FirstOrDefault();
+        }
+
+        if (scheme == "imdb" && LinkKey((asKind ?? string.Empty).Trim() + ":1") is { } wanted && !wanted.StartsWith("imdb:", StringComparison.Ordinal))
+        {
+            scheme = wanted[..wanted.IndexOf(':', StringComparison.Ordinal)];
+            prefix = asKind!.Trim();
         }
 
         if (start is not int first)
@@ -246,7 +268,7 @@ public sealed class AnimeSchedule
                 ["episodes"] = e.Episodes,
                 ["format"] = e.Format,
                 ["status"] = e.Status,
-                ["current"] = string.Equals(sid, self, StringComparison.OrdinalIgnoreCase),
+                ["current"] = string.Equals(sid, self, StringComparison.OrdinalIgnoreCase) || e.Id == first,
             });
         }
 
@@ -272,6 +294,97 @@ public sealed class AnimeSchedule
             ["imdb"] = own?.Imdb,
             ["season"] = own?.Season is int s and > 0 ? (int?)s : null,
         };
+    }
+
+    /// <summary>
+    /// The episodes of a title that have aired by AniList's broadcast schedule, newest first, numbered as the
+    /// title numbers them: for a MyAnimeList, Kitsu or AniList ID its own episodes; for an IMDb show those of
+    /// the season airing now (else its last), counted across that season's parts. The page adds the ones the
+    /// metadata doesn't list yet. With the next episode and when it airs.
+    /// </summary>
+    public async Task<JsonObject> AiredAsync(string id, CancellationToken ct)
+    {
+        var episodes = new JsonArray();
+        var result = new JsonObject { ["episodes"] = episodes };
+        string? key = LinkKey(id);
+        if (key == null)
+        {
+            return result;
+        }
+
+        IReadOnlyList<Link> links = await LinksAsync(key).WaitAsync(ct).ConfigureAwait(false);
+        Dictionary<int, Media> media = await MediaAsync(links.Select(l => l.AniList), ct).ConfigureAwait(false);
+        Season? season;
+        if (key.StartsWith("imdb:", StringComparison.Ordinal))
+        {
+            List<Season> seasons = Seasons(links, media);
+            season = seasons.LastOrDefault(s => s.Next != null) ?? seasons.LastOrDefault();
+        }
+        else
+        {
+            season = links.Where(l => media.ContainsKey(l.AniList)).Take(1).Select(l => Season.Of(null, [(media[l.AniList], 0)])).FirstOrDefault();
+        }
+
+        if (season == null)
+        {
+            return result;
+        }
+
+        IReadOnlyList<(int Media, int Episode, long At)> aired = await AiredScheduleAsync(season.Offsets.Keys).WaitAsync(ct).ConfigureAwait(false);
+        foreach (var (m, ep, at) in aired)
+        {
+            if (season.Offsets.TryGetValue(m, out int offset))
+            {
+                episodes.Add(new JsonObject { ["episode"] = ep + offset, ["at"] = at });
+            }
+        }
+
+        result["season"] = season.Number;
+        result["next"] = season.Next is { } n ? new JsonObject { ["episode"] = n.Episode, ["at"] = n.At } : null;
+        return result;
+    }
+
+    private Task<IReadOnlyList<(int Media, int Episode, long At)>> AiredScheduleAsync(IEnumerable<int> ids)
+    {
+        int[] wanted = ids.Distinct().Order().ToArray();
+        string key = string.Join(',', wanted);
+        if (_aired.TryGetValue(key, out var hit) && hit.Fresh(AiredFor, AiredFailedFor))
+        {
+            return hit.Value(CancellationToken.None);
+        }
+
+        var lookup = new Lookup<IReadOnlyList<(int Media, int Episode, long At)>>(DateTime.UtcNow, FetchAiredAsync(wanted));
+        _aired[key] = lookup;
+        if (_aired.Count > 2000)
+        {
+            foreach (var kv in _aired.Where(kv => !kv.Value.Fresh(AiredFor, AiredFailedFor)).ToList())
+            {
+                _aired.TryRemove(kv.Key, out _);
+            }
+        }
+
+        return lookup.Value(CancellationToken.None);
+    }
+
+    private async Task<(IReadOnlyList<(int Media, int Episode, long At)> Value, bool Ok)> FetchAiredAsync(int[] ids)
+    {
+        long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        JsonObject? data = await AniListAsync(AiredQuery, new JsonObject { ["ids"] = new JsonArray(ids.Select(i => (JsonNode)i).ToArray()), ["now"] = now }).ConfigureAwait(false);
+        if (data == null)
+        {
+            return ([], false);
+        }
+
+        var list = new List<(int, int, long)>();
+        foreach (JsonObject s in (data["Page"]?["airingSchedules"] as JsonArray ?? []).OfType<JsonObject>())
+        {
+            if (Int(s["mediaId"]) is int m && Int(s["episode"]) is int ep && Long(s["airingAt"]) is long at)
+            {
+                list.Add((m, ep, at));
+            }
+        }
+
+        return (list, true);
     }
 
     /// <summary>"Season 2", "Final Season Part 2": what a title adds to the first season's, else the whole title.</summary>
@@ -546,6 +659,25 @@ public sealed class AnimeSchedule
 
     private async Task<(IReadOnlyList<Link> Value, bool Ok)> FetchLinksAsync(string key)
     {
+        var (links, ok) = await FetchArmAsync(key).ConfigureAwait(false);
+
+        // arm.haglund.dev takes a while to list new shows; AniList knows their MyAnimeList IDs from the start.
+        if (links.Count == 0 && key.StartsWith("mal:", StringComparison.Ordinal) && int.TryParse(key[4..], NumberStyles.None, CultureInfo.InvariantCulture, out int mal))
+        {
+            JsonObject? data = await AniListAsync(ByMalQuery, new JsonObject { ["ids"] = new JsonArray(mal) }).ConfigureAwait(false);
+            if (data == null)
+            {
+                return (links, false);
+            }
+
+            return ((data["Page"]?["media"] as JsonArray ?? []).OfType<JsonObject>().Select(Remember).Select(m => new Link(m.Id, null, null, null, m.Mal)).Take(1).ToList(), true);
+        }
+
+        return (links, ok);
+    }
+
+    private async Task<(IReadOnlyList<Link> Value, bool Ok)> FetchArmAsync(string key)
+    {
         int colon = key.IndexOf(':', StringComparison.Ordinal);
         string source = key[..colon], id = Uri.EscapeDataString(key[(colon + 1)..]);
         string url = source == "imdb"
@@ -803,7 +935,7 @@ public sealed class AnimeSchedule
 
         private string? Format { get; init; }
 
-        private (int Episode, long At)? Next { get; init; }
+        public (int Episode, long At)? Next { get; init; }
 
         public static Season Of(int? number, List<(Media Media, int Offset)> parts)
         {

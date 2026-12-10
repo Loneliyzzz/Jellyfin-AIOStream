@@ -312,14 +312,28 @@ public class StreamController : ControllerBase
     /// </summary>
     [HttpGet("Related")]
     [Produces(MediaTypeNames.Application.Json)]
-    public async Task<ActionResult> GetRelated([FromQuery] string? id, CancellationToken ct)
+    public async Task<ActionResult> GetRelated([FromQuery] string? id, [FromQuery(Name = "as")] string? asKind, [FromQuery] int? season, CancellationToken ct)
     {
         if (Forbidden())
         {
             return Forbid();
         }
 
-        JsonObject result = await _anime.RelatedAsync(id ?? string.Empty, ct).ConfigureAwait(false);
+        JsonObject result = await _anime.RelatedAsync(id ?? string.Empty, asKind, season, ct).ConfigureAwait(false);
+        return Content(result.ToJsonString(), MediaTypeNames.Application.Json);
+    }
+
+    /// <summary>The episodes of an anime title that have aired (AniList's schedule), for those the metadata doesn't list yet.</summary>
+    [HttpGet("Aired")]
+    [Produces(MediaTypeNames.Application.Json)]
+    public async Task<ActionResult> GetAired([FromQuery] string? id, CancellationToken ct)
+    {
+        if (Forbidden())
+        {
+            return Forbid();
+        }
+
+        JsonObject result = await _anime.AiredAsync(id ?? string.Empty, ct).ConfigureAwait(false);
         return Content(result.ToJsonString(), MediaTypeNames.Application.Json);
     }
 
