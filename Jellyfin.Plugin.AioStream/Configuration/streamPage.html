@@ -3025,6 +3025,10 @@ body.pseudoFs .playerFrame { z-index: 1000; }
   function channelsLabel(n) { return n === 1 ? 'Mono' : n === 2 ? 'Stereo' : n === 6 ? '5.1' : n === 8 ? '7.1' : n ? n + 'ch' : ''; }
 
   // ------------------------------------------------------------------ browser support
+  // The Jellyfin Android app (jellyfin-web in Android's WebView): its bridge to the app is on every page it shows.
+  var ANDROID_APP = (function () {
+    try { return !!window.NativeInterface && typeof window.NativeInterface.enableFullscreen === 'function'; } catch (e) { return false; }
+  })();
   var probeVideo = document.createElement('video');
   function canPlay(mime) { try { return !!probeVideo.canPlayType(mime); } catch (e) { return false; } }
   var SUPPORT = {
@@ -3117,7 +3121,20 @@ body.pseudoFs .playerFrame { z-index: 1000; }
   // controls, subtitles or tracks). There, and in the Jellyfin iOS app, the player fills the window instead, and
   // the app hides the status bar and turns to landscape when told through its NativeShell, as jellyfin-web does.
   function nativeShell() {
-    try { return window.NativeShell || (window.parent !== window && window.parent.NativeShell) || null; } catch (e) { return null; }
+    try {
+      var shell = window.NativeShell || (window.parent !== window && window.parent.NativeShell);
+      if (shell) return shell;
+      // The Jellyfin Android app adds its NativeShell to jellyfin-web's own pages only; its bridge is on every page.
+      var bridge = window.NativeInterface;
+      if (ANDROID_APP) {
+        return {
+          enableFullscreen: function () { bridge.enableFullscreen(); },
+          disableFullscreen: function () { bridge.disableFullscreen(); },
+          openUrl: function (url) { bridge.openUrl(url); }
+        };
+      }
+    } catch (e) { /* ignore */ }
+    return null;
   }
   var PSEUDO_FS = !!nativeShell() || !(playerEl.requestFullscreen || playerEl.webkitRequestFullscreen);
   function setPseudoFullscreen(on) {
@@ -3204,6 +3221,12 @@ body.pseudoFs .playerFrame { z-index: 1000; }
     }
     P = { info: info, seq: (P ? P.seq : 0) + 1, offset: 0, mode: null, stream: null, probe: null, tries: {}, cues: [], subSel: null, startAt: opts.startAt || 0, t0: Date.now() };
     var my = P.seq;
+    // Android's WebView (the Jellyfin app) plays only what a tap started, and the source is set seconds after the
+    // tap: starting the empty element during it lets it play then (the permission stays with the element).
+    if (/Android/i.test(navigator.userAgent) && !videoUnlocked && !video.getAttribute('src')) {
+      try { var unlock = video.play(); if (unlock && unlock.catch) unlock.catch(function () { /* no source yet */ }); video.pause(); } catch (e) { /* ignore */ }
+    }
+    updateMediaSession();
     $('oTitle').textContent = info.name;
     $('oSub').textContent = info.epLabel ? info.epLabel + ' - ' + info.epTitle : '';
     var eps = info.meta && isSeries(info.meta) ? episodesOf(info.meta) : [];
@@ -3315,6 +3338,7 @@ body.pseudoFs .playerFrame { z-index: 1000; }
     if (plan.mode === 'direct' && !CONFIG.proxy && !P.stream.url) plan = { mode: 'remux' };
     P.plan = plan;
     P.hlsGo = null;
+    var mine = P.beginToken = {};
     var ticket = encodeURIComponent(P.stream.ticket);
     if (plan.mode === 'direct') {
       setStatus('Starting stream…', true);
@@ -3328,10 +3352,11 @@ body.pseudoFs .playerFrame { z-index: 1000; }
     var kf = vt || start < 1 ? Promise.resolve(start) : early || keyframeAt(P.stream.ticket, start);
     setStatus(vt ? 'Converting for your browser…' : 'Starting stream…', true);
     var mode = vt ? 'transcode' : 'remux';
-    // Each start replaces the one before (a seek while one is starting): only the newest gets played.
+    // Each start replaces the one before (a seek while one is starting): only the newest gets played. Keyframe
+    // lookups can answer out of order (one needs the file's index from the source, the next has it).
     var go = P.hlsGo = HLS ? { pending: true } : null;
     kf.then(function (k) {
-      if (!P || P.seq !== my || P.hlsGo !== go) return;
+      if (!P || P.seq !== my || P.hlsGo !== go || P.beginToken !== mine) return;
       var q = { t: k.toFixed(3), a: P.audioIndex || 0, vt: vt, p: PLAYER_ID, b: bitrateLimit() || null };
       if (!go) return setSource(BASE + '/AioStream/Remux/' + ticket + '?' + qs(q), mode, k, 0);
       // HLS: the server answers once the stream has enough segments to play (the player then fetches them itself).
@@ -3558,7 +3583,9 @@ body.pseudoFs .playerFrame { z-index: 1000; }
       setTimeout(function () { if (P && video.videoWidth === 0 && P.mode === 'direct') onMediaError('Your browser can\'t decode this video.'); }, 1500);
     }
   });
+  var videoUnlocked = false;
   video.addEventListener('playing', function () {
+    videoUnlocked = true;
     if (!P) return;
     clearStall();
     if (!P.logged) { P.logged = true; log('playing (' + P.mode + ') after ' + ((Date.now() - P.loadStarted) / 1000).toFixed(1) + ' s'); }
@@ -3648,10 +3675,11 @@ body.pseudoFs .playerFrame { z-index: 1000; }
   video.addEventListener('canplay', function () { if (P) { P.gotData = true; if (!video.paused) setStatus('', false); } });
   video.addEventListener('pause', function () { if (P && P.holding) return; updatePlayButton(); showOsd(); saveProgress(); watchEl.classList.add('paused'); });
   video.addEventListener('play', function () { updatePlayButton(); watchEl.classList.remove('paused'); });
-  var lastSave = 0;
+  var lastSave = 0, lastPosition = 0;
   video.addEventListener('timeupdate', function () {
     if (!P) return;
     if (!P.progressed && !video.paused && video.currentTime > 1) P.progressed = true;
+    if (Date.now() - lastPosition > 5000) { lastPosition = Date.now(); updatePositionState(); }
     // A growing HLS playlist looks live, and some players resume a paused live stream at its newest part.
     if (P.heldAt && Date.now() < P.heldAt.until && video.currentTime > P.heldAt.t + 5) {
       log('the player jumped to ' + video.currentTime.toFixed(1) + ' s after waiting for subtitles; back to ' + P.heldAt.t.toFixed(1) + ' s');
@@ -3817,6 +3845,38 @@ body.pseudoFs .playerFrame { z-index: 1000; }
     }
   });
   video.addEventListener('dblclick', toggleFullscreen);
+  // ---- media controls on the lock screen and in the notification shade (Android, iOS, desktop)
+  function updateMediaSession() {
+    if (!('mediaSession' in navigator) || !P || typeof MediaMetadata !== 'function') return;
+    try {
+      var info = P.info, art = info.thumb || info.poster || info.background;
+      navigator.mediaSession.metadata = new MediaMetadata({
+        title: info.epLabel ? info.epLabel + ' - ' + info.epTitle : info.name || '',
+        artist: info.epLabel ? info.name || '' : '',
+        artwork: art ? [{ src: new URL(art, location.href).href }] : []
+      });
+    } catch (e) { /* ignore */ }
+  }
+  /** A repackaged stream's own length isn't the episode's: the lock screen gets the real position and length. */
+  function updatePositionState() {
+    var ms = navigator.mediaSession;
+    if (!ms || !ms.setPositionState || !P) return;
+    var dur = totalDuration();
+    try {
+      if (dur > 0) ms.setPositionState({ duration: dur, position: Math.min(Math.max(0, absTime()), dur), playbackRate: video.playbackRate || 1 });
+    } catch (e) { /* ignore */ }
+  }
+  if ('mediaSession' in navigator) {
+    [
+      ['play', function () { if (P) video.play(); }],
+      ['pause', function () { video.pause(); }],
+      ['seekbackward', function (d) { skip(-((d && d.seekOffset) || 10)); }],
+      ['seekforward', function (d) { skip((d && d.seekOffset) || 30); }],
+      ['seekto', function (d) { if (d && typeof d.seekTime === 'number') seekTo(d.seekTime); }],
+      ['previoustrack', function () { if (P && P.prevEp) playEpisode(P.prevEp); }],
+      ['nexttrack', function () { if (P && P.nextEp) playEpisode(P.nextEp); }]
+    ].forEach(function (a) { try { navigator.mediaSession.setActionHandler(a[0], a[1]); } catch (e) { /* not supported here */ } });
+  }
   function togglePlay() {
     if (!P || !P.stream) return;
     if (video.paused) video.play(); else video.pause();
@@ -3838,15 +3898,22 @@ body.pseudoFs .playerFrame { z-index: 1000; }
   });
   if (!document.pictureInPictureEnabled) $('oPip').classList.add('hide');
   function toggleFullscreen() {
-    if (PSEUDO_FS) return setPseudoFullscreen(!playerEl.classList.contains('pseudoFs'));
+    if (PSEUDO_FS || playerEl.classList.contains('pseudoFs')) return setPseudoFullscreen(!playerEl.classList.contains('pseudoFs'));
     var fs = document.fullscreenElement || document.webkitFullscreenElement;
     if (fs) (document.exitFullscreen || document.webkitExitFullscreen).call(document);
-    else if (playerEl.requestFullscreen) playerEl.requestFullscreen().catch(function () { /* ignore */ });
+    // Refused (some Android WebViews and browsers): the player fills the window instead.
+    else if (playerEl.requestFullscreen) playerEl.requestFullscreen().catch(function () { setPseudoFullscreen(true); });
     else if (playerEl.webkitRequestFullscreen) playerEl.webkitRequestFullscreen();
     else if (video.webkitEnterFullscreen) video.webkitEnterFullscreen();
   }
   function onFullscreenChange() {
     var fs = isFullscreen();
+    // Phones turn to landscape for a landscape video in full screen (Chrome on Android; iOS has no lock).
+    var real = (document.fullscreenElement || document.webkitFullscreenElement) === playerEl;
+    if (screen.orientation && screen.orientation.lock && window.matchMedia && matchMedia('(pointer: coarse)').matches) {
+      if (real && (!video.videoWidth || video.videoWidth >= video.videoHeight)) screen.orientation.lock('landscape').catch(function () { /* not allowed here */ });
+      else if (!real) { try { screen.orientation.unlock(); } catch (e) { /* ignore */ } }
+    }
     $('oFull').innerHTML = icon(fs ? 'fullscreenExit' : 'fullscreen');
     $('oFull').title = fs ? 'Exit full screen' : 'Full screen';
     playerEl.classList.toggle('fs', fs);
@@ -4327,6 +4394,23 @@ body.pseudoFs .playerFrame { z-index: 1000; }
   window.addEventListener('popstate', function () {
     if (playerOpen) closePlayer(true);
   });
+  /*
+   * The Jellyfin Android app's back button calls jellyfin-web's NavigationHelper.goBack(), which this page doesn't
+   * have: without one, back does nothing here. Back closes what's on top: a menu, full screen, the player, the page.
+   */
+  if (!window.NavigationHelper) {
+    window.NavigationHelper = {
+      goBack: function () {
+        if (sheetEl) return closeSheet();
+        if (playerEl.classList.contains('pseudoFs')) return setPseudoFullscreen(false);
+        if (document.fullscreenElement) return document.exitFullscreen().catch(function () { /* ignore */ });
+        if (searchOpen) return closeSearch();
+        history.back();
+      }
+    };
+  }
+  // Leaving the page in full screen: the app turns back to portrait and shows its bars again.
+  window.addEventListener('pagehide', function () { if (playerEl.classList.contains('pseudoFs')) setPseudoFullscreen(false); });
   function closePlayer(fromHistory) {
     if (!playerOpen) return;
     saveProgress();
@@ -4416,7 +4500,12 @@ body.pseudoFs .playerFrame { z-index: 1000; }
     var plain = link.replace(/^https?:\/\//, '');
     var ua = navigator.userAgent;
     var items = [];
-    if (/Android/i.test(ua)) {
+    var shell = nativeShell();
+    if (ANDROID_APP && shell && shell.openUrl) {
+      // The app's WebView can't follow intent: or vlc:// links (it would show an error page): Android opens them.
+      items.push({ label: 'Open in another app', secondary: 'Your browser or a player that opens links, to play or download it', value: 'app:' + link });
+      items.push({ label: 'VLC', value: 'app:vlc://' + link });
+    } else if (/Android/i.test(ua)) {
       items.push({ label: 'Open with…', secondary: 'Choose VLC, MPV, MX Player or another app', value: 'intent:' + link + '#Intent;type=video/*;end' });
       items.push({ label: 'VLC', value: 'vlc://' + link });
     } else if (/iPhone|iPad|iPod|Macintosh/i.test(ua) && 'ontouchend' in document) {
@@ -4427,7 +4516,7 @@ body.pseudoFs .playerFrame { z-index: 1000; }
       items.push({ label: 'VLC', secondary: 'Needs the vlc:// link handler', value: 'vlc://' + link });
     }
     items.push({ label: 'Copy link', secondary: 'Paste into any player (VLC: Media > Open Network Stream)', value: 'copy' });
-    items.push({ label: 'Download', value: 'download' });
+    if (!ANDROID_APP) items.push({ label: 'Download', value: 'download' });
     listSheet('Open in another player', items, function (v) {
       if (v === 'copy') {
         (navigator.clipboard ? navigator.clipboard.writeText(link) : Promise.reject()).then(function () { toast('Link copied. It works for about 12 hours.'); }, function () { prompt('Copy this link', link); });
@@ -4435,6 +4524,10 @@ body.pseudoFs .playerFrame { z-index: 1000; }
       }
       if (v === 'download') { var a = document.createElement('a'); a.href = link; a.download = (P.stream.filename || 'video'); a.click(); return; }
       video.pause();
+      if (v.indexOf('app:') === 0) {
+        try { shell.openUrl(v.slice(4)); } catch (e) { toast('Couldn\'t open it. Copy the link instead.'); }
+        return;
+      }
       location.href = v;
     });
   }
