@@ -918,7 +918,6 @@ a.sectionTitle:hover { color: var(--accent); }
 <header class="skinHeader" id="header">
   <div class="headerTop">
     <div class="headerLeft">
-      <button class="headerButton" id="btnBack" title="Back" aria-label="Back"></button>
       <a class="hdrReturn" id="btnReturn" target="_top" title="Return to Animbus"><svg viewBox="0 0 9 13" aria-hidden="true"><path d="M8 0L9 1.4 3.3 6.5 9 11.6 8 13 .7 6.5z"/></svg><span class="long">Return to Animbus</span><span class="short">Animbus</span></a>
       <div class="pageTitle">Stream <span class="alpha">ALPHA</span></div>
     </div>
@@ -1180,7 +1179,6 @@ a.sectionTitle:hover { color: var(--accent); }
   }
 
   // ------------------------------------------------------------------ header
-  document.getElementById('btnBack').innerHTML = icon('back');
   var jfHome = BASE + '/web/#/home';
   document.getElementById('btnReturn').href = jfHome;
   document.getElementById('btnUser').href = jfHome;
@@ -1188,10 +1186,6 @@ a.sectionTitle:hover { color: var(--accent); }
   document.getElementById('hdrSearch').addEventListener('click', function () { openSearch(); });
   document.getElementById('hdrRandom').innerHTML = icon('dice');
   document.getElementById('hdrRandom').addEventListener('click', function () { randomPick(this); });
-  var navDepth = 0;
-  document.getElementById('btnBack').addEventListener('click', function () {
-    if (navDepth > 0) history.back(); else location.href = jfHome;
-  });
   window.addEventListener('scroll', function () {
     header.classList.toggle('solid', window.scrollY > 10 || !document.querySelector('.detailPage'));
   }, { passive: true });
@@ -1279,6 +1273,7 @@ a.sectionTitle:hover { color: var(--accent); }
   // ------------------------------------------------------------------ router
   var routeSeq = 0;
   var itemSeason = null;    // ?season= on an item: the season its episode list opens at
+  var itemFrom = null;      // ?from=&fs=: the IMDb show and season this title stands for (its progress moves here)
   var scrollMemo = {};
   var currentHash = '';
   function route() {
@@ -1300,13 +1295,17 @@ a.sectionTitle:hover { color: var(--accent); }
     };
     if (name === 'search') renderSearch(q.q || '', seq);
     else if (name === 'browse') renderBrowse(q, seq).then(restore);
-    else if (name === 'item') { itemSeason = /^\d+$/.test(q.season || '') ? +q.season : null; renderItem(q.type, q.id, seq); }
+    else if (name === 'item') {
+      itemSeason = /^\d+$/.test(q.season || '') ? +q.season : null;
+      itemFrom = /^tt\d+$/.test(q.from || '') && /^\d+$/.test(q.fs || '') ? { id: q.from, season: +q.fs } : null;
+      renderItem(q.type, q.id, seq);
+    }
     else if (name === 'continue') { renderContinue(); restore(); }
     else if (name === 'calendar' && CONFIG.calendar) renderCalendar();
     else { renderHome(seq, q); restore(); }
     document.title = 'Stream';
   }
-  window.addEventListener('hashchange', function () { navDepth++; route(); });
+  window.addEventListener('hashchange', route);
 
   function renderNotConfigured() {
     var admin = CONFIG && CONFIG.isAdmin;
@@ -2552,14 +2551,48 @@ a.sectionTitle:hover { color: var(--accent); }
     view.innerHTML = '<div class="detailPage"><div class="itemBackdrop" id="backdrop"></div><div class="detailPageContent" id="detail">' +
       (preview ? detailSkeleton(preview) : '<div></div><div class="centerSpinner"><div class="spinner"></div></div>') + '</div></div>';
     header.classList.remove('solid');
+    var from = itemFrom;
     loadMeta(type, id).then(function (meta) {
       if (seq !== routeSeq) return;
-      document.title = meta.name + ' - Stream';
-      fillDetail(meta, seq);
+      var show = function () {
+        if (from) moveWatch(meta, from.id, from.season);
+        document.title = meta.name + ' - Stream';
+        fillDetail(meta, seq);
+      };
+      // An IMDb show the metadata has as one season, opened at another (from Continue Watching): that season is
+      // a title of its own there, so open that one, with the progress of the IMDb one.
+      var own = [];
+      episodesOf(meta).forEach(function (v) { if (own.indexOf(v.season || 0) < 0) own.push(v.season || 0); });
+      if (!/^tt\d+$/.test(id) || !(itemSeason > 0) || own.length > 1 || own.indexOf(itemSeason) >= 0) return show();
+      var season = itemSeason;
+      relatedSeasons(id, type, season).then(function (items) {
+        if (seq !== routeSeq) return;
+        var cur = items.filter(function (r) { return r.current; })[0];
+        if (!cur || cur.id === id) return show();
+        history.replaceState(null, '', '#/item?' + qs({ type: cur.type, id: cur.id, from: id, fs: season }));
+        route();
+      });
     }, function (err) {
       if (seq !== routeSeq) return;
       view.innerHTML = '<div class="message"><h2>Couldn\'t load this title</h2><div>' + esc(err.message) + '</div></div>';
     });
+  }
+  /** Moves the progress of an IMDb show's season onto the title that season is in the metadata (same episode numbers). */
+  function moveWatch(meta, fromId, season) {
+    var w = loadWatch(), eps = episodesOf(meta).filter(function (v) { return v.season > 0; }), moved = false;
+    Object.keys(w).forEach(function (k) {
+      var e = w[k], n = e.metaId === fromId && epNumbers(e);
+      if (!n || n.season !== season) return;
+      var v = eps.filter(function (x) { return x.episode === n.episode; })[0];
+      if (!v) return;
+      var key = meta.type + '|' + meta.id + '|' + v.id;
+      if (!w[key] || (w[key].at || 0) < (e.at || 0)) {
+        w[key] = Object.assign({}, e, { type: meta.type, metaId: meta.id, videoId: v.id, name: meta.name, epLabel: epLabel(v), epTitle: epTitle(v), poster: safeUrl(meta.poster) || e.poster });
+      }
+      delete w[k];
+      moved = true;
+    });
+    if (moved) saveWatch(w);
   }
   function detailSkeleton(m) {
     return '<div class="detailImageContainer">' + posterCard(m) + '</div><div><h1 class="itemName">' + esc(m.name || '') + '</h1>' +
