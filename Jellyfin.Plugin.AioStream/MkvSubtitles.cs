@@ -1,0 +1,1216 @@
+using System.Buffers.Binary;
+using System.Collections.Concurrent;
+using System.IO.Compression;
+using System.Text;
+using Microsoft.Extensions.Logging;
+
+namespace Jellyfin.Plugin.AioStream;
+
+/// <summary>
+/// A Matroska file's text subtitles, read straight from where its index says each line is.
+/// </summary>
+/// <remarks>
+/// mkvmerge (which muxes nearly every MKV release) indexes every subtitle block in the Cues, with the
+/// block's cluster and its place inside it. So a track's lines cost a few small range requests each,
+/// near the playhead first, instead of ffmpeg reading through the whole file (video and all) to reach
+/// them. Files without that index fall back to ffmpeg (see <see cref="MediaTools.ExtractSubtitleAsync"/>).
+/// </remarks>
+public sealed class MkvSubtitles
+{
+    private const uint EbmlId = 0x1A45DFA3, SegmentId = 0x18538067, SeekHeadId = 0x114D9B74, InfoId = 0x1549A966, TracksId = 0x1654AE6B;
+    private const uint CuesId = 0x1C53BB6B, AttachmentsId = 0x1941A469, ClusterId = 0x1F43B675;
+    private const int HeadBytes = 512 * 1024;
+    private const int MaxElement = 64 * 1024 * 1024;
+    private const int MaxAttachments = 160 * 1024 * 1024;
+
+    /// <summary>Bytes read after a block's start: a line of text, with room for typesetting.</summary>
+    private const int BlockRead = 4096;
+
+    /// <summary>Blocks of one cluster closer than this are read together.</summary>
+    private const int MergeGap = 96 * 1024;
+
+    /// <summary>Longest single read of nearby blocks.</summary>
+    private const int MergeSpan = 768 * 1024;
+
+    private const int MaxFiles = 4;
+
+    private readonly SourceCache _cache;
+    private readonly ILogger<MkvSubtitles> _log;
+    private readonly ConcurrentDictionary<string, Opened> _files = new();
+
+    public MkvSubtitles(SourceCache cache, ILogger<MkvSubtitles> log)
+    {
+        _cache = cache;
+        _log = log;
+    }
+
+    /// <summary>
+    /// The file's subtitle track number <paramref name="index"/> (counted among subtitle tracks, as ffprobe
+    /// lists them), or null when it can't be read this way: not Matroska, no index of its lines, or a
+    /// codec that isn't text.
+    /// </summary>
+    public async Task<SubTrack?> TrackAsync(StreamTicket ticket, int index, string? probedCodec, CancellationToken ct)
+    {
+        MkvFile? file = await FileAsync(ticket, ct).ConfigureAwait(false);
+        if (file == null || index < 0 || index >= file.Subtitles.Count)
+        {
+            return null;
+        }
+
+        SubTrack track = file.Subtitles[index];
+        if (track.Kind == null || track.Encrypted || track.CompAlgo is not (-1 or 0 or 3))
+        {
+            return null;
+        }
+
+        // ffprobe's order should match the file's; if a track was skipped somewhere, don't show the wrong one.
+        if (probedCodec != null && !CodecMatches(track.Kind, probedCodec))
+        {
+            _log.LogInformation("AIO Stream: subtitle track {Index} is {Codec} in the file but {Probed} to ffprobe; reading it with ffmpeg", index, track.Codec, probedCodec);
+            return null;
+        }
+
+        // Without the place of each block inside its cluster, the whole cluster (mostly video) would be read.
+        int placed = track.Cues.Count(c => c.Rel >= 0);
+        if (track.Cues.Count == 0 || placed < track.Cues.Count * 0.9)
+        {
+            return null;
+        }
+
+        return track;
+    }
+
+    /// <summary>The lines of <paramref name="track"/> that start from <paramref name="fromMs"/> up to <paramref name="toMs"/>.</summary>
+    /// <param name="background">Lines far from the playhead: read a few at a time, so lines the viewer is about to see don't wait behind them.</param>
+    /// <returns>The lines, and how many couldn't be read (worth asking again later).</returns>
+    public async Task<(List<SubLine> Lines, int Missing)> LinesAsync(StreamTicket ticket, SubTrack track, long fromMs, long toMs, bool background, CancellationToken ct)
+    {
+        MkvFile? file = await FileAsync(ticket, ct).ConfigureAwait(false);
+        if (file == null)
+        {
+            return ([], 0);
+        }
+
+        List<Cue> cues = track.Cues;
+        int lo = LowerBound(cues, fromMs);
+        var wanted = new List<Cue>();
+        for (int i = lo; i < cues.Count && cues[i].TimeMs < toMs; i++)
+        {
+            if (cues[i].Rel >= 0 && !track.Lines.ContainsKey(cues[i].Key))
+            {
+                wanted.Add(cues[i]);
+            }
+        }
+
+        if (wanted.Count > 0)
+        {
+            var runs = new List<List<Cue>>();
+            foreach (IGrouping<long, Cue> cluster in wanted.GroupBy(c => c.Cluster))
+            {
+                List<Cue>? run = null;
+                foreach (Cue cue in cluster.OrderBy(c => c.Rel))
+                {
+                    if (run == null || cue.Rel - run[^1].Rel > MergeGap || cue.Rel - run[0].Rel + BlockRead > MergeSpan)
+                    {
+                        run = [];
+                        runs.Add(run);
+                    }
+
+                    run.Add(cue);
+                }
+            }
+
+            SemaphoreSlim gate = background ? file.BackgroundReads : file.Reads;
+            await Task.WhenAll(runs.Select(run => ReadRunAsync(ticket, file, track, run, gate, ct))).ConfigureAwait(false);
+        }
+
+        var lines = new List<SubLine>();
+        int missing = 0;
+        for (int i = lo; i < cues.Count && cues[i].TimeMs < toMs; i++)
+        {
+            if (track.Lines.TryGetValue(cues[i].Key, out SubLine? line))
+            {
+                if (line != null)
+                {
+                    lines.Add(line);
+                }
+            }
+            else if (cues[i].Rel >= 0)
+            {
+                missing++;
+            }
+        }
+
+        return (lines, missing);
+    }
+
+    /// <summary>The fonts attached to the file (read once, all together: a few MB in one request).</summary>
+    public async Task<FontSet?> FontsAsync(StreamTicket ticket, CancellationToken ct)
+    {
+        MkvFile? file = await FileAsync(ticket, ct).ConfigureAwait(false);
+        if (file == null)
+        {
+            return null;
+        }
+
+        Task<FontSet?> task;
+        lock (file)
+        {
+            task = file.Fonts ??= ReadFontsAsync(ticket, file);
+        }
+
+        return await task.WaitAsync(ct).ConfigureAwait(false);
+    }
+
+    // ---------------------------------------------------------------- opening
+
+    private async Task<MkvFile?> FileAsync(StreamTicket ticket, CancellationToken ct)
+    {
+        Opened opened = _files.GetOrAdd(ticket.Id, _ => new Opened());
+        opened.Used = DateTime.UtcNow;
+        Task<MkvFile?> task;
+        lock (opened)
+        {
+            task = opened.File ??= OpenSafeAsync(ticket, opened);
+        }
+
+        if (_files.Count > MaxFiles)
+        {
+            foreach (var old in _files.OrderBy(kv => kv.Value.Used).Take(_files.Count - MaxFiles).ToList())
+            {
+                _files.TryRemove(old.Key, out _);
+            }
+        }
+
+        MkvFile? file = await task.WaitAsync(ct).ConfigureAwait(false);
+        if (file == null && opened.Failed && DateTime.UtcNow - opened.Created > TimeSpan.FromSeconds(15))
+        {
+            // A read that failed (not a file without an index) gets another go later.
+            _files.TryRemove(ticket.Id, out _);
+        }
+
+        return file;
+    }
+
+    private async Task<MkvFile?> OpenSafeAsync(StreamTicket ticket, Opened opened)
+    {
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        try
+        {
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+            MkvFile? file = await OpenAsync(ticket, cts.Token).ConfigureAwait(false);
+            if (file != null)
+            {
+                _log.LogInformation(
+                    "AIO Stream: read the subtitle index of {File} in {Seconds:0.0} s: {Tracks}",
+                    ticket.Filename ?? "the stream",
+                    clock.Elapsed.TotalSeconds,
+                    string.Join(", ", file.Subtitles.Select(t => $"{t.Codec} {t.Cues.Count} lines")));
+            }
+
+            return file;
+        }
+        catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException or IOException or InvalidDataException)
+        {
+            _log.LogInformation("AIO Stream: couldn't read the subtitle index: {Message}", ex.Message);
+            opened.Failed = true;
+
+            return null;
+        }
+    }
+
+    private async Task<MkvFile?> OpenAsync(StreamTicket ticket, CancellationToken ct)
+    {
+        byte[] head = await _cache.ReadAsync(ticket, 0, HeadBytes, ct).ConfigureAwait(false);
+        var reader = new Reader(this, ticket, head);
+        if (!Ebml.Header(head, 0, head.Length, out uint id, out long size, out int hl) || id != EbmlId || size < 0)
+        {
+            return null;
+        }
+
+        long pos = hl + size;
+        string? docType = null;
+        foreach (var el in Ebml.Children(head, hl, (int)Math.Min(pos, head.Length)))
+        {
+            if (el.Id == 0x4282)
+            {
+                docType = Ebml.Str(head, el.Data, el.End);
+            }
+        }
+
+        if (docType is not ("matroska" or "webm"))
+        {
+            return null;
+        }
+
+        var segment = await reader.HeaderAsync(pos, ct).ConfigureAwait(false);
+        if (segment == null || segment.Value.Id != SegmentId)
+        {
+            return null;
+        }
+
+        long segStart = segment.Value.Data;
+        long segEnd = segment.Value.Size < 0 ? long.MaxValue : segStart + segment.Value.Size;
+        var file = new MkvFile { SegmentStart = segStart };
+        var seeks = new Dictionary<uint, long>();
+        long? tracksAt = null, infoAt = null, cuesAt = null;
+        var seekHeads = new Queue<long>();
+        var visited = new HashSet<long>();
+
+        // The top level up to the first cluster: what's at the start is in the head already.
+        pos = segStart;
+        for (int n = 0; n < 256 && pos < segEnd; n++)
+        {
+            var el = await reader.HeaderAsync(pos, ct).ConfigureAwait(false);
+            if (el == null || el.Value.Id == ClusterId)
+            {
+                break;
+            }
+
+            (uint eid, long data, long esize) = el.Value;
+            switch (eid)
+            {
+                case SeekHeadId: seekHeads.Enqueue(pos - segStart); break;
+                case InfoId: infoAt ??= pos - segStart; break;
+                case TracksId: tracksAt ??= pos - segStart; break;
+                case CuesId: cuesAt ??= pos - segStart; break;
+                case AttachmentsId: file.AttachmentsAt = data; file.AttachmentsSize = esize; break;
+            }
+
+            if (esize < 0)
+            {
+                break;
+            }
+
+            pos = data + esize;
+        }
+
+        while (seekHeads.Count > 0)
+        {
+            long at = seekHeads.Dequeue();
+            if (!visited.Add(at))
+            {
+                continue;
+            }
+
+            byte[]? body = await reader.ElementAsync(segStart + at, SeekHeadId, 1024 * 1024, ct).ConfigureAwait(false);
+            if (body == null)
+            {
+                continue;
+            }
+
+            foreach (var seek in Ebml.Children(body, 0, body.Length).Where(c => c.Id == 0x4DBB))
+            {
+                uint sid = 0;
+                long spos = -1;
+                foreach (var f in Ebml.Children(body, seek.Data, seek.End))
+                {
+                    if (f.Id == 0x53AB)
+                    {
+                        sid = (uint)Ebml.UInt(body, f.Data, f.End);
+                    }
+                    else if (f.Id == 0x53AC)
+                    {
+                        spos = (long)Ebml.UInt(body, f.Data, f.End);
+                    }
+                }
+
+                if (spos < 0)
+                {
+                    continue;
+                }
+
+                if (sid == SeekHeadId)
+                {
+                    seekHeads.Enqueue(spos);
+                }
+                else
+                {
+                    seeks.TryAdd(sid, spos);
+                }
+            }
+        }
+
+        infoAt ??= seeks.TryGetValue(InfoId, out long i1) ? i1 : null;
+        tracksAt ??= seeks.TryGetValue(TracksId, out long t1) ? t1 : null;
+        cuesAt ??= seeks.TryGetValue(CuesId, out long c1) ? c1 : null;
+        if (file.AttachmentsAt < 0 && seeks.TryGetValue(AttachmentsId, out long a1)
+            && await reader.HeaderAsync(segStart + a1, ct).ConfigureAwait(false) is { Id: AttachmentsId } att && att.Size >= 0)
+        {
+            file.AttachmentsAt = att.Data;
+            file.AttachmentsSize = att.Size;
+        }
+
+        if (tracksAt == null || cuesAt == null)
+        {
+            return null;
+        }
+
+        double msPerTick = 1;
+        if (infoAt != null && await reader.ElementAsync(segStart + infoAt.Value, InfoId, 1024 * 1024, ct).ConfigureAwait(false) is byte[] info)
+        {
+            foreach (var f in Ebml.Children(info, 0, info.Length))
+            {
+                if (f.Id == 0x2AD7B1)
+                {
+                    ulong scale = Ebml.UInt(info, f.Data, f.End);
+                    if (scale > 0)
+                    {
+                        msPerTick = scale / 1_000_000.0;
+                    }
+                }
+            }
+        }
+
+        file.MsPerTick = msPerTick;
+        byte[]? tracks = await reader.ElementAsync(segStart + tracksAt.Value, TracksId, MaxElement, ct).ConfigureAwait(false);
+        if (tracks == null)
+        {
+            return null;
+        }
+
+        foreach (var entry in Ebml.Children(tracks, 0, tracks.Length).Where(c => c.Id == 0xAE))
+        {
+            if (ParseTrack(tracks, entry.Data, entry.End) is SubTrack track)
+            {
+                file.Subtitles.Add(track);
+            }
+        }
+
+        if (file.Subtitles.Count == 0)
+        {
+            return null;
+        }
+
+        byte[]? cues = await reader.ElementAsync(segStart + cuesAt.Value, CuesId, MaxElement, ct).ConfigureAwait(false);
+        if (cues == null)
+        {
+            return null;
+        }
+
+        var byNumber = file.Subtitles.ToDictionary(t => t.Number);
+        foreach (var point in Ebml.Children(cues, 0, cues.Length).Where(c => c.Id == 0xBB))
+        {
+            long time = -1;
+            foreach (var f in Ebml.Children(cues, point.Data, point.End))
+            {
+                if (f.Id == 0xB3)
+                {
+                    time = (long)Ebml.UInt(cues, f.Data, f.End);
+                }
+            }
+
+            foreach (var tp in Ebml.Children(cues, point.Data, point.End).Where(c => c.Id == 0xB7))
+            {
+                ulong number = 0;
+                long cluster = -1, rel = -1, duration = -1;
+                foreach (var f in Ebml.Children(cues, tp.Data, tp.End))
+                {
+                    switch (f.Id)
+                    {
+                        case 0xF7: number = Ebml.UInt(cues, f.Data, f.End); break;
+                        case 0xF1: cluster = (long)Ebml.UInt(cues, f.Data, f.End); break;
+                        case 0xF0: rel = (long)Ebml.UInt(cues, f.Data, f.End); break;
+                        case 0xB2: duration = (long)Ebml.UInt(cues, f.Data, f.End); break;
+                    }
+                }
+
+                if (time >= 0 && cluster >= 0 && byNumber.TryGetValue(number, out SubTrack? track))
+                {
+                    track.Cues.Add(new Cue(
+                        (long)Math.Round(time * msPerTick),
+                        segStart + cluster,
+                        rel,
+                        duration >= 0 ? (long)Math.Round(duration * msPerTick) : -1));
+                }
+            }
+        }
+
+        foreach (SubTrack track in file.Subtitles)
+        {
+            track.Cues.Sort((a, b) => a.TimeMs != b.TimeMs ? a.TimeMs.CompareTo(b.TimeMs) : a.Key.CompareTo(b.Key));
+            track.Cues = track.Cues.Where((c, i) => i == 0 || c.Key != track.Cues[i - 1].Key).ToList();
+            track.MsPerTick = msPerTick;
+        }
+
+        return file;
+    }
+
+    private static SubTrack? ParseTrack(byte[] b, int start, int end)
+    {
+        ulong number = 0, type = 0;
+        string codec = string.Empty, lang = "eng", name = string.Empty;
+        byte[]? priv = null;
+        int algo = -1;
+        byte[]? settings = null;
+        bool encrypted = false;
+        foreach (var f in Ebml.Children(b, start, end))
+        {
+            switch (f.Id)
+            {
+                case 0xD7: number = Ebml.UInt(b, f.Data, f.End); break;
+                case 0x83: type = Ebml.UInt(b, f.Data, f.End); break;
+                case 0x86: codec = Ebml.Str(b, f.Data, f.End); break;
+                case 0x63A2: priv = b[f.Data..f.End]; break;
+                case 0x22B59C: lang = Ebml.Str(b, f.Data, f.End); break;
+                case 0x536E: name = Ebml.Str(b, f.Data, f.End); break;
+                case 0x6D80:
+                    foreach (var enc in Ebml.Children(b, f.Data, f.End).Where(c => c.Id == 0x6240))
+                    {
+                        foreach (var g in Ebml.Children(b, enc.Data, enc.End))
+                        {
+                            if (g.Id == 0x5033 && Ebml.UInt(b, g.Data, g.End) != 0)
+                            {
+                                encrypted = true;
+                            }
+                            else if (g.Id == 0x5035)
+                            {
+                                encrypted = true;
+                            }
+                            else if (g.Id == 0x5034)
+                            {
+                                algo = 0;
+                                foreach (var h in Ebml.Children(b, g.Data, g.End))
+                                {
+                                    if (h.Id == 0x4254)
+                                    {
+                                        algo = (int)Ebml.UInt(b, h.Data, h.End);
+                                    }
+                                    else if (h.Id == 0x4255)
+                                    {
+                                        settings = b[h.Data..h.End];
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    break;
+            }
+        }
+
+        if (type != 0x11)
+        {
+            return null;
+        }
+
+        string? kind = codec switch
+        {
+            "S_TEXT/ASS" or "S_TEXT/SSA" or "S_ASS" or "S_SSA" => "ass",
+            "S_TEXT/UTF8" or "S_TEXT/ASCII" => "srt",
+            "S_TEXT/WEBVTT" => "vtt",
+            _ => null,
+        };
+
+        string? header = null;
+        if (priv != null && kind == "ass")
+        {
+            header = Encoding.UTF8.GetString(Decompress(priv, algo, settings, header: true) ?? priv).TrimEnd('\0');
+        }
+
+        return new SubTrack
+        {
+            Number = number,
+            Codec = codec,
+            Kind = kind,
+            Header = header,
+            Language = lang,
+            Name = name,
+            CompAlgo = algo,
+            CompSettings = settings,
+            Encrypted = encrypted,
+        };
+    }
+
+    private static bool CodecMatches(string kind, string probed) => kind switch
+    {
+        "ass" => probed is "ass" or "ssa",
+        "srt" => probed is "subrip" or "srt" or "text",
+        "vtt" => probed is "webvtt",
+        _ => false,
+    };
+
+    // ---------------------------------------------------------------- lines
+
+    private async Task ReadRunAsync(StreamTicket ticket, MkvFile file, SubTrack track, List<Cue> run, SemaphoreSlim gate, CancellationToken ct)
+    {
+        long cluster = run[0].Cluster;
+        bool known = file.ClusterHeads.TryGetValue(cluster, out int head);
+        long first = run[0].Rel, last = run[^1].Rel;
+
+        // The block's place counts from the end of the cluster's own header (4 bytes of id and 1 to 8 of size).
+        // Unless that's known already, read from the earliest it can be, and from the cluster's start when near.
+        bool fromCluster = !known && first < MergeGap;
+        long from = fromCluster ? cluster : cluster + (known ? head : 5) + first;
+        long to = cluster + (known ? head : 12) + last + BlockRead;
+        byte[] bytes;
+        await gate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            bytes = await _cache.ReadAsync(ticket, from, (int)(to - from), ct).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or IOException)
+        {
+            _log.LogDebug("AIO Stream: subtitle read failed: {Message}", ex.Message);
+            return;
+        }
+        finally
+        {
+            gate.Release();
+        }
+
+        if (!known)
+        {
+            head = fromCluster ? ClusterHeaderLength(bytes) : FindHeaderLength(bytes, from, cluster, run[0], track);
+            if (head <= 0)
+            {
+                // Not where the index says: leave these lines out rather than ask again and again.
+                foreach (Cue cue in run)
+                {
+                    track.Lines.TryAdd(cue.Key, null);
+                }
+
+                return;
+            }
+
+            file.ClusterHeads[cluster] = head;
+        }
+
+        foreach (Cue cue in run)
+        {
+            long at = cluster + head + cue.Rel;
+            int offset = (int)(at - from);
+            BlockResult block = ParseBlock(bytes, offset, track.Number);
+            if (block.NeedEnd > 0)
+            {
+                // A long line (typesetting): read the whole block.
+                long blockEnd = from + block.NeedEnd;
+                if (blockEnd - at > 4 * 1024 * 1024)
+                {
+                    track.Lines.TryAdd(cue.Key, null);
+                    continue;
+                }
+
+                byte[] whole;
+                await gate.WaitAsync(ct).ConfigureAwait(false);
+                try
+                {
+                    whole = await _cache.ReadAsync(ticket, at, (int)(blockEnd - at), ct).ConfigureAwait(false);
+                }
+                catch (Exception ex) when (ex is HttpRequestException or IOException)
+                {
+                    continue;
+                }
+                finally
+                {
+                    gate.Release();
+                }
+
+                block = ParseBlock(whole, 0, track.Number);
+            }
+
+            track.Lines.TryAdd(cue.Key, block.Ok ? MakeLine(track, cue, block) : null);
+        }
+    }
+
+    private static SubLine? MakeLine(SubTrack track, Cue cue, BlockResult block)
+    {
+        byte[]? data = Decompress(block.Payload!, track.CompAlgo, track.CompSettings, header: false);
+        if (data == null)
+        {
+            return null;
+        }
+
+        string text = Encoding.UTF8.GetString(data).TrimEnd('\0', '\r', '\n', ' ');
+        if (text.Length == 0)
+        {
+            return null;
+        }
+
+        long duration = block.Duration >= 0 ? (long)Math.Round(block.Duration * track.MsPerTick) : cue.DurationMs >= 0 ? cue.DurationMs : 5000;
+        return new SubLine(cue.TimeMs, Math.Max(1, duration), text);
+    }
+
+    private static int ClusterHeaderLength(byte[] b)
+        => Ebml.Header(b, 0, b.Length, out uint id, out _, out int length) && id == ClusterId ? length : -1;
+
+    /// <summary>The cluster header length (5 to 12) that puts a block of this track where the index says.</summary>
+    private static int FindHeaderLength(byte[] b, long from, long cluster, Cue cue, SubTrack track)
+    {
+        for (int head = 5; head <= 12; head++)
+        {
+            long offset = cluster + head + cue.Rel - from;
+            if (offset >= 0 && offset < b.Length)
+            {
+                BlockResult r = ParseBlock(b, (int)offset, track.Number);
+                if (r.Ok || r.NeedEnd > 0)
+                {
+                    return head;
+                }
+            }
+        }
+
+        return -1;
+    }
+
+    private readonly record struct BlockResult(bool Ok, byte[]? Payload, long Duration, long NeedEnd);
+
+    /// <summary>A SimpleBlock or BlockGroup of track <paramref name="number"/> at <paramref name="offset"/>.</summary>
+    private static BlockResult ParseBlock(byte[] b, int offset, ulong number)
+    {
+        if (!Ebml.Header(b, offset, b.Length, out uint id, out long size, out int hl) || size < 4 || size > 16 * 1024 * 1024 || id is not (0xA0 or 0xA3))
+        {
+            return default;
+        }
+
+        long end = offset + hl + size;
+        if (end > b.Length)
+        {
+            // Check what can be checked before asking for the rest.
+            int blockAt = offset + hl;
+            if (id == 0xA0)
+            {
+                if (!Ebml.Header(b, blockAt, b.Length, out uint inner, out _, out int ihl) || inner != 0xA1)
+                {
+                    return default;
+                }
+
+                blockAt += ihl;
+            }
+
+            return Ebml.Vint(b, blockAt, b.Length, out long track, out _) && (ulong)track == number ? new BlockResult(false, null, -1, end) : default;
+        }
+
+        int blockStart, blockEnd;
+        long duration = -1;
+        if (id == 0xA3)
+        {
+            blockStart = offset + hl;
+            blockEnd = (int)end;
+        }
+        else
+        {
+            blockStart = -1;
+            blockEnd = -1;
+            foreach (var f in Ebml.Children(b, offset + hl, (int)end))
+            {
+                if (f.Id == 0xA1)
+                {
+                    blockStart = f.Data;
+                    blockEnd = f.End;
+                }
+                else if (f.Id == 0x9B)
+                {
+                    duration = (long)Ebml.UInt(b, f.Data, f.End);
+                }
+            }
+
+            if (blockStart < 0)
+            {
+                return default;
+            }
+        }
+
+        if (!Ebml.Vint(b, blockStart, blockEnd, out long trackNumber, out int tl) || (ulong)trackNumber != number || blockStart + tl + 3 > blockEnd)
+        {
+            return default;
+        }
+
+        byte flags = b[blockStart + tl + 2];
+        if ((flags & 0x06) != 0)
+        {
+            return default; // laced: never used for text
+        }
+
+        return new BlockResult(true, b[(blockStart + tl + 3)..blockEnd], duration, 0);
+    }
+
+    private static byte[]? Decompress(byte[] data, int algo, byte[]? settings, bool header)
+    {
+        switch (algo)
+        {
+            case -1:
+                return data;
+            case 0:
+                try
+                {
+                    using var input = new MemoryStream(data);
+                    using var z = new ZLibStream(input, CompressionMode.Decompress);
+                    using var output = new MemoryStream();
+                    z.CopyTo(output);
+                    return output.ToArray();
+                }
+                catch (InvalidDataException)
+                {
+                    return null;
+                }
+
+            case 3:
+                // Header stripping applies to frames only.
+                return header || settings == null ? data : [.. settings, .. data];
+            default:
+                return null;
+        }
+    }
+
+    private static int LowerBound(List<Cue> cues, long ms)
+    {
+        int lo = 0, hi = cues.Count;
+        while (lo < hi)
+        {
+            int mid = (lo + hi) >>> 1;
+            if (cues[mid].TimeMs < ms)
+            {
+                lo = mid + 1;
+            }
+            else
+            {
+                hi = mid;
+            }
+        }
+
+        return lo;
+    }
+
+    // ---------------------------------------------------------------- fonts
+
+    private async Task<FontSet?> ReadFontsAsync(StreamTicket ticket, MkvFile file)
+    {
+        var set = new FontSet();
+        if (file.AttachmentsAt < 0 || file.AttachmentsSize <= 0)
+        {
+            return set;
+        }
+
+        if (file.AttachmentsSize > MaxAttachments)
+        {
+            _log.LogInformation("AIO Stream: the file's fonts ({Size} MB) are too big to load", file.AttachmentsSize / 1024 / 1024);
+            return set;
+        }
+
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        byte[] b;
+        try
+        {
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(90));
+            b = await _cache.ReadAsync(ticket, file.AttachmentsAt, (int)file.AttachmentsSize, cts.Token).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException or IOException)
+        {
+            _log.LogInformation("AIO Stream: couldn't read the file's fonts: {Message}", ex.Message);
+            lock (file)
+            {
+                file.Fonts = null; // try again next time
+            }
+
+            return null;
+        }
+
+        foreach (var att in Ebml.Children(b, 0, b.Length).Where(c => c.Id == 0x61A7))
+        {
+            string fileName = string.Empty, mime = string.Empty;
+            int dataAt = -1, dataEnd = -1;
+            foreach (var f in Ebml.Children(b, att.Data, att.End))
+            {
+                switch (f.Id)
+                {
+                    case 0x466E: fileName = Ebml.Str(b, f.Data, f.End); break;
+                    case 0x4660: mime = Ebml.Str(b, f.Data, f.End); break;
+                    case 0x465C: dataAt = f.Data; dataEnd = f.End; break;
+                }
+            }
+
+            string ext = Path.GetExtension(fileName).ToLowerInvariant();
+            bool font = mime.Contains("font", StringComparison.OrdinalIgnoreCase) || mime.Contains("truetype", StringComparison.OrdinalIgnoreCase)
+                        || mime.Contains("opentype", StringComparison.OrdinalIgnoreCase) || ext is ".ttf" or ".otf" or ".ttc" or ".otc";
+            if (!font || dataAt < 0 || dataEnd <= dataAt)
+            {
+                continue;
+            }
+
+            byte[] data = b[dataAt..dataEnd];
+            foreach (FontNames.Face face in FontNames.Read(data))
+            {
+                set.Faces.Add(new FontFace(set.Data.Count, face.Family, face.Names, face.Weight, face.Italic));
+            }
+
+            set.Data.Add(data);
+        }
+
+        _log.LogInformation("AIO Stream: read {Count} attached fonts ({Size:0.0} MB) in {Seconds:0.0} s", set.Data.Count, b.Length / 1048576.0, clock.Elapsed.TotalSeconds);
+        return set;
+    }
+
+    // ---------------------------------------------------------------- types
+
+    private sealed class Opened
+    {
+        public Task<MkvFile?>? File { get; set; }
+
+        public DateTime Created { get; } = DateTime.UtcNow;
+
+        public DateTime Used { get; set; } = DateTime.UtcNow;
+
+        public bool Failed { get; set; }
+    }
+
+    /// <summary>Reads elements by their position in the file, from the head when it holds them.</summary>
+    private sealed class Reader
+    {
+        private readonly MkvSubtitles _owner;
+        private readonly StreamTicket _ticket;
+        private readonly byte[] _head;
+
+        public Reader(MkvSubtitles owner, StreamTicket ticket, byte[] head)
+        {
+            _owner = owner;
+            _ticket = ticket;
+            _head = head;
+        }
+
+        public async Task<(uint Id, long Data, long Size)?> HeaderAsync(long at, CancellationToken ct)
+        {
+            byte[] b;
+            int offset;
+            if (at + 12 <= _head.Length)
+            {
+                b = _head;
+                offset = (int)at;
+            }
+            else
+            {
+                b = await _owner._cache.ReadAsync(_ticket, at, 16, ct).ConfigureAwait(false);
+                offset = 0;
+            }
+
+            return Ebml.Header(b, offset, b.Length, out uint id, out long size, out int hl) ? (id, at + hl, size) : null;
+        }
+
+        /// <summary>The body of the element at <paramref name="at"/>, if it is a <paramref name="id"/>.</summary>
+        public async Task<byte[]?> ElementAsync(long at, uint id, int max, CancellationToken ct)
+        {
+            var h = await HeaderAsync(at, ct).ConfigureAwait(false);
+            if (h == null || h.Value.Id != id || h.Value.Size < 0 || h.Value.Size > max)
+            {
+                return null;
+            }
+
+            long data = h.Value.Data, size = h.Value.Size;
+            if (data + size <= _head.Length)
+            {
+                return _head[(int)data..(int)(data + size)];
+            }
+
+            byte[] body = await _owner._cache.ReadAsync(_ticket, data, (int)size, ct).ConfigureAwait(false);
+            return body.Length == size ? body : null;
+        }
+    }
+}
+
+/// <summary>A subtitle track of a Matroska file and what's been read of it.</summary>
+public sealed class SubTrack
+{
+    public ulong Number { get; init; }
+
+    public required string Codec { get; init; }
+
+    /// <summary>"ass", "srt" or "vtt"; null for picture subtitles.</summary>
+    public string? Kind { get; init; }
+
+    /// <summary>The ASS script's header (script info and styles).</summary>
+    public string? Header { get; init; }
+
+    public string Language { get; init; } = string.Empty;
+
+    public string Name { get; init; } = string.Empty;
+
+    public int CompAlgo { get; init; } = -1;
+
+    public byte[]? CompSettings { get; init; }
+
+    public bool Encrypted { get; init; }
+
+    internal double MsPerTick { get; set; } = 1;
+
+    internal List<Cue> Cues { get; set; } = [];
+
+    /// <summary>By the block's place in the file; null for a block that couldn't be used.</summary>
+    internal ConcurrentDictionary<long, SubLine?> Lines { get; } = new();
+
+    public long LastMs => Cues.Count > 0 ? Cues[^1].TimeMs + Math.Max(0, Cues[^1].DurationMs) : 0;
+
+    public int Count => Cues.Count;
+}
+
+/// <summary>A line as Matroska stores it: for ASS "ReadOrder,Layer,Style,Name,MarginL,MarginR,MarginV,Effect,Text".</summary>
+public sealed record SubLine(long StartMs, long DurationMs, string Text);
+
+/// <summary>Where the index says a subtitle block is.</summary>
+internal readonly record struct Cue(long TimeMs, long Cluster, long Rel, long DurationMs)
+{
+    public long Key => Cluster + Math.Max(0, Rel);
+}
+
+internal sealed class MkvFile
+{
+    public long SegmentStart { get; set; }
+
+    public double MsPerTick { get; set; } = 1;
+
+    public List<SubTrack> Subtitles { get; } = [];
+
+    public long AttachmentsAt { get; set; } = -1;
+
+    public long AttachmentsSize { get; set; }
+
+    /// <summary>Reads at once beside the video, so the source doesn't slow the picture down.</summary>
+    public SemaphoreSlim Reads { get; } = new(6, 6);
+
+    /// <summary>Reads at once for lines far from the playhead.</summary>
+    public SemaphoreSlim BackgroundReads { get; } = new(2, 2);
+
+    /// <summary>The header length of each cluster read so far, by its place in the file.</summary>
+    public ConcurrentDictionary<long, int> ClusterHeads { get; } = new();
+
+    public Task<FontSet?>? Fonts { get; set; }
+}
+
+public sealed class FontSet
+{
+    public List<byte[]> Data { get; } = [];
+
+    public List<FontFace> Faces { get; } = [];
+}
+
+/// <summary>A face of attached font file <paramref name="File"/>, by the names libass may ask for.</summary>
+public sealed record FontFace(int File, string Family, IReadOnlyList<string> Names, int Weight, bool Italic);
+
+/// <summary>Minimal EBML reading over a byte array.</summary>
+internal static class Ebml
+{
+    public static bool Id(byte[] b, int pos, int end, out uint id, out int length)
+    {
+        id = 0;
+        length = 0;
+        if (pos < 0 || pos >= end)
+        {
+            return false;
+        }
+
+        byte first = b[pos];
+        length = first >= 0x80 ? 1 : first >= 0x40 ? 2 : first >= 0x20 ? 3 : first >= 0x10 ? 4 : 0;
+        if (length == 0 || pos + length > end)
+        {
+            return false;
+        }
+
+        for (int i = 0; i < length; i++)
+        {
+            id = (id << 8) | b[pos + i];
+        }
+
+        return true;
+    }
+
+    /// <summary>A variable-size integer (element sizes, block track numbers). All ones means unknown (-1).</summary>
+    public static bool Vint(byte[] b, int pos, int end, out long value, out int length)
+    {
+        value = 0;
+        length = 0;
+        if (pos < 0 || pos >= end)
+        {
+            return false;
+        }
+
+        byte first = b[pos];
+        int mask = 0x80;
+        length = 1;
+        while (length <= 8 && (first & mask) == 0)
+        {
+            length++;
+            mask >>= 1;
+        }
+
+        if (length > 8 || pos + length > end)
+        {
+            return false;
+        }
+
+        value = first & (mask - 1);
+        bool ones = value == mask - 1;
+        for (int i = 1; i < length; i++)
+        {
+            value = (value << 8) | b[pos + i];
+            ones &= b[pos + i] == 0xFF;
+        }
+
+        if (ones)
+        {
+            value = -1;
+        }
+
+        return true;
+    }
+
+    public static bool Header(byte[] b, int pos, int end, out uint id, out long size, out int length)
+    {
+        size = 0;
+        length = 0;
+        if (!Id(b, pos, end, out id, out int il) || !Vint(b, pos + il, end, out size, out int sl))
+        {
+            return false;
+        }
+
+        length = il + sl;
+        return true;
+    }
+
+    public static IEnumerable<(uint Id, int Data, int End)> Children(byte[] b, int start, int end)
+    {
+        int pos = start;
+        end = Math.Min(end, b.Length);
+        while (pos < end)
+        {
+            if (!Header(b, pos, end, out uint id, out long size, out int hl))
+            {
+                yield break;
+            }
+
+            int data = pos + hl;
+            if (size < 0 || data + size > end)
+            {
+                yield return (id, data, end);
+                yield break;
+            }
+
+            yield return (id, data, (int)(data + size));
+            pos = (int)(data + size);
+        }
+    }
+
+    public static ulong UInt(byte[] b, int start, int end)
+    {
+        ulong v = 0;
+        for (int i = start; i < end && i - start < 8; i++)
+        {
+            v = (v << 8) | b[i];
+        }
+
+        return v;
+    }
+
+    public static string Str(byte[] b, int start, int end) => Encoding.UTF8.GetString(b, start, end - start).TrimEnd('\0');
+}
+
+/// <summary>The names a font file answers to, from its name table.</summary>
+internal static class FontNames
+{
+    public sealed record Face(string Family, List<string> Names, int Weight, bool Italic);
+
+    public static List<Face> Read(byte[] data)
+    {
+        var faces = new List<Face>();
+        try
+        {
+            if (data.Length >= 12 && data[0] == 't' && data[1] == 't' && data[2] == 'c' && data[3] == 'f')
+            {
+                int count = (int)Math.Min(BinaryPrimitives.ReadUInt32BigEndian(data.AsSpan(8)), 64);
+                for (int i = 0; i < count; i++)
+                {
+                    int offset = (int)BinaryPrimitives.ReadUInt32BigEndian(data.AsSpan(12 + (4 * i)));
+                    if (ReadFace(data, offset) is Face face)
+                    {
+                        faces.Add(face);
+                    }
+                }
+            }
+            else if (ReadFace(data, 0) is Face face)
+            {
+                faces.Add(face);
+            }
+        }
+        catch (ArgumentOutOfRangeException)
+        {
+            // A damaged font: whatever was read is kept.
+        }
+
+        return faces;
+    }
+
+    private static Face? ReadFace(byte[] d, int at)
+    {
+        int tables = BinaryPrimitives.ReadUInt16BigEndian(d.AsSpan(at + 4));
+        int nameAt = -1, os2At = -1;
+        for (int i = 0; i < tables; i++)
+        {
+            int rec = at + 12 + (16 * i);
+            string tag = Encoding.ASCII.GetString(d, rec, 4);
+            int offset = (int)BinaryPrimitives.ReadUInt32BigEndian(d.AsSpan(rec + 8));
+            if (tag == "name")
+            {
+                nameAt = offset;
+            }
+            else if (tag == "OS/2")
+            {
+                os2At = offset;
+            }
+        }
+
+        if (nameAt < 0)
+        {
+            return null;
+        }
+
+        int weight = 400;
+        bool italic = false;
+        if (os2At >= 0 && os2At + 64 <= d.Length)
+        {
+            weight = BinaryPrimitives.ReadUInt16BigEndian(d.AsSpan(os2At + 4));
+            italic = (BinaryPrimitives.ReadUInt16BigEndian(d.AsSpan(os2At + 62)) & 1) != 0;
+        }
+
+        int count = BinaryPrimitives.ReadUInt16BigEndian(d.AsSpan(nameAt + 2));
+        int strings = nameAt + BinaryPrimitives.ReadUInt16BigEndian(d.AsSpan(nameAt + 4));
+        var names = new List<string>();
+        string? family = null, typoFamily = null;
+        for (int i = 0; i < count; i++)
+        {
+            int rec = nameAt + 6 + (12 * i);
+            int platform = BinaryPrimitives.ReadUInt16BigEndian(d.AsSpan(rec));
+            int nameId = BinaryPrimitives.ReadUInt16BigEndian(d.AsSpan(rec + 6));
+            int length = BinaryPrimitives.ReadUInt16BigEndian(d.AsSpan(rec + 8));
+            int offset = BinaryPrimitives.ReadUInt16BigEndian(d.AsSpan(rec + 10));
+            if (nameId is not (1 or 4 or 6 or 16) || strings + offset + length > d.Length)
+            {
+                continue;
+            }
+
+            string value = platform is 0 or 3
+                ? Encoding.BigEndianUnicode.GetString(d, strings + offset, length)
+                : platform == 1 ? Encoding.Latin1.GetString(d, strings + offset, length) : string.Empty;
+            value = value.Trim().TrimEnd('\0');
+            if (value.Length == 0)
+            {
+                continue;
+            }
+
+            if (nameId == 1 && (family == null || platform == 3))
+            {
+                family = value;
+            }
+            else if (nameId == 16 && (typoFamily == null || platform == 3))
+            {
+                typoFamily = value;
+            }
+
+            string key = value.ToLowerInvariant();
+            if (!names.Contains(key))
+            {
+                names.Add(key);
+            }
+        }
+
+        family ??= typoFamily;
+        return family == null ? null : new Face(family.ToLowerInvariant(), names, weight, italic);
+    }
+}

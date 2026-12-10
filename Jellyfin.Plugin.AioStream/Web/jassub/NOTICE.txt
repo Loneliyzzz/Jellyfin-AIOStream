@@ -1,0 +1,7 @@
+JASSUB 2.5.38 (https://github.com/ThaUnknown/jassub), bundled unmodified with esbuild by
+tools/build-jassub.sh. JASSUB is MIT licensed (LICENSE.txt). Its WebAssembly build contains
+libass (ISC), FreeType (FTL or GPL-2.0-or-later), HarfBuzz (MIT), FriBidi (LGPL-2.1-or-later),
+Brotli (MIT), Expat (MIT) and Emscripten's runtime (MIT / NCSA); the npm package lists them as
+"LGPL-2.1-or-later AND (FTL OR GPL-2.0-or-later) AND MIT AND MIT-Modern-Variant AND ISC AND NTP
+AND Zlib AND BSL-1.0". Source for all of them is available from the JASSUB repository.
+default.woff2 is Liberation Sans (SIL Open Font License 1.1).

@@ -20,6 +20,7 @@
     <EmbeddedResource Include="Configuration\configPage.html" />
     <EmbeddedResource Include="Configuration\streamPage.html" />
     <EmbeddedResource Include="Configuration\button.js" />
+    <EmbeddedResource Include="Web\jassub\*" LogicalName="jassub/%(Filename)%(Extension)" />
   </ItemGroup>
 
 </Project>

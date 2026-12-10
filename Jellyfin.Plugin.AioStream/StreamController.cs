@@ -30,10 +30,12 @@ public class StreamController : ControllerBase
     private readonly MediaTools _media;
     private readonly SourceCache _cache;
     private readonly IServerSettings _server;
+    private readonly MkvSubtitles _mkv;
     private readonly ILogger<StreamController> _log;
 
-    public StreamController(AioClient aio, TicketStore tickets, MediaTools media, SourceCache cache, IServerSettings server, ILogger<StreamController> log)
+    public StreamController(AioClient aio, TicketStore tickets, MediaTools media, SourceCache cache, IServerSettings server, MkvSubtitles mkv, ILogger<StreamController> log)
     {
+        _mkv = mkv;
         _cache = cache;
         _server = server;
         _aio = aio;
@@ -115,6 +117,8 @@ public class StreamController : ControllerBase
             ["maxBitrate"] = BitrateLimit(),
             ["hardware"] = c.UseHardwareEncoding ? _server.Hardware?.Type : null,
             ["calendar"] = CalendarPath(),
+            ["subIndex"] = true,
+            ["jassub"] = JassubVersion,
         };
         if (result["configured"]!.GetValue<bool>() == false)
         {
@@ -477,6 +481,146 @@ public class StreamController : ControllerBase
         catch (OperationCanceledException)
         {
             // The page closed or moved on.
+        }
+    }
+
+    // ---------------------------------------------------------------- subtitles read from the file's index
+
+    /// <summary>
+    /// Subtitle track <paramref name="s"/> of a Matroska file, when its lines can be read straight from the
+    /// file's index (see <see cref="MkvSubtitles"/>): its kind, ASS header and length. Otherwise
+    /// <c>{"indexed":false}</c>, and the page reads it with ffmpeg (<see cref="EmbeddedSubtitle"/>).
+    /// </summary>
+    [HttpGet("SubTrack/{ticket}")]
+    [AllowAnonymous]
+    [Produces(MediaTypeNames.Application.Json)]
+    public async Task<ActionResult> SubTrack([FromRoute] string ticket, [FromQuery] int s, CancellationToken ct)
+    {
+        StreamTicket? st = _tickets.Get(ticket);
+        if (st == null || st.IsSubtitle)
+        {
+            return NotFound();
+        }
+
+        SubTrack? track = await _mkv.TrackAsync(st, s, ProbedSubtitleCodec(st, s), ct).ConfigureAwait(false);
+        Response.Headers.CacheControl = "no-store";
+        if (track == null)
+        {
+            return Content("{\"indexed\":false}", MediaTypeNames.Application.Json);
+        }
+
+        return Content(
+            JsonSerializer.Serialize(new { indexed = true, kind = track.Kind, header = track.Header, count = track.Count, end = track.LastMs }),
+            MediaTypeNames.Application.Json);
+    }
+
+    /// <summary>The lines of subtitle track <paramref name="s"/> that start between <paramref name="from"/> and <paramref name="to"/> (ms).</summary>
+    [HttpGet("SubLines/{ticket}")]
+    [AllowAnonymous]
+    [Produces(MediaTypeNames.Application.Json)]
+    public async Task<ActionResult> SubLines([FromRoute] string ticket, [FromQuery] int s, [FromQuery] long from, [FromQuery] long to, [FromQuery] int bg, CancellationToken ct)
+    {
+        StreamTicket? st = _tickets.Get(ticket);
+        if (st == null || st.IsSubtitle)
+        {
+            return NotFound();
+        }
+
+        from = Math.Max(0, from);
+        to = Math.Clamp(to, from, from + (15 * 60 * 1000));
+        SubTrack? track = await _mkv.TrackAsync(st, s, null, ct).ConfigureAwait(false);
+        if (track == null)
+        {
+            return NotFound();
+        }
+
+        (List<SubLine> lines, int missing) = await _mkv.LinesAsync(st, track, from, to, bg == 1, ct).ConfigureAwait(false);
+        Response.Headers.CacheControl = "no-store";
+        return Content(
+            JsonSerializer.Serialize(new { lines = lines.Select(l => new object[] { l.StartMs, l.DurationMs, l.Text }), missing }),
+            MediaTypeNames.Application.Json);
+    }
+
+    /// <summary>The fonts attached to the file, by the names an ASS script may ask for.</summary>
+    [HttpGet("SubFonts/{ticket}")]
+    [AllowAnonymous]
+    [Produces(MediaTypeNames.Application.Json)]
+    public async Task<ActionResult> SubFonts([FromRoute] string ticket, CancellationToken ct)
+    {
+        StreamTicket? st = _tickets.Get(ticket);
+        if (st == null || st.IsSubtitle)
+        {
+            return NotFound();
+        }
+
+        FontSet? fonts = await _mkv.FontsAsync(st, ct).ConfigureAwait(false);
+        Response.Headers.CacheControl = "no-store";
+        return Content(
+            JsonSerializer.Serialize(new { faces = (fonts?.Faces ?? []).Select(f => new { file = f.File, family = f.Family, names = f.Names, weight = f.Weight, italic = f.Italic }) }),
+            MediaTypeNames.Application.Json);
+    }
+
+    [HttpGet("SubFont/{ticket}/{file}")]
+    [AllowAnonymous]
+    public async Task<ActionResult> SubFont([FromRoute] string ticket, [FromRoute] int file, CancellationToken ct)
+    {
+        StreamTicket? st = _tickets.Get(ticket);
+        if (st == null || st.IsSubtitle)
+        {
+            return NotFound();
+        }
+
+        FontSet? fonts = await _mkv.FontsAsync(st, ct).ConfigureAwait(false);
+        if (fonts == null || file < 0 || file >= fonts.Data.Count)
+        {
+            return NotFound();
+        }
+
+        Response.Headers.CacheControl = "private, max-age=3600";
+        return File(fonts.Data[file], "font/ttf");
+    }
+
+    /// <summary>The bundled ASS renderer (JASSUB: libass for the browser), see Web/jassub.</summary>
+    [HttpGet("Jassub/{name}")]
+    [AllowAnonymous]
+    public ActionResult Jassub([FromRoute] string name)
+    {
+        string? type = name switch
+        {
+            "jassub.js" or "jassub-worker.js" or "jassub-wasm.js" => "text/javascript; charset=utf-8",
+            "jassub-worker.wasm" => "application/wasm",
+            "default.woff2" => "font/woff2",
+            _ => null,
+        };
+        Stream? stream = type == null ? null : typeof(StreamController).Assembly.GetManifestResourceStream("jassub/" + name);
+        if (stream == null)
+        {
+            return NotFound();
+        }
+
+        // Addressed with the version (?v=), so it can be kept.
+        Response.Headers.CacheControl = "public, max-age=31536000, immutable";
+        return File(stream, type!);
+    }
+
+    /// <summary>The bundled JASSUB version: the page asks for its files with it, so an update isn't served from cache.</summary>
+    private const string JassubVersion = "2.5.38";
+
+    private static string? ProbedSubtitleCodec(StreamTicket st, int index)
+    {
+        if (st.Probe == null)
+        {
+            return null;
+        }
+
+        try
+        {
+            return (JsonNode.Parse(st.Probe)?["subs"] as JsonArray)?.OfType<JsonObject>()
+                .FirstOrDefault(x => x["index"]?.GetValue<int>() == index)?["codec"]?.GetValue<string>();
+        }
+        catch (JsonException)
+        {
+            return null;
         }
     }
 

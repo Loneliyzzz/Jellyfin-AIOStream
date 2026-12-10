@@ -14,6 +14,7 @@ public class PluginServiceRegistrator : IPluginServiceRegistrator
         serviceCollection.AddSingleton<IServerSettings, JellyfinServerSettings>();
         serviceCollection.AddSingleton<SourceCache>();
         serviceCollection.AddSingleton<MediaTools>();
+        serviceCollection.AddSingleton<MkvSubtitles>();
         serviceCollection.AddHostedService<WebInjectionService>();
     }
 }

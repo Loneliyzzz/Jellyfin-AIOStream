@@ -366,6 +366,35 @@ public sealed class SourceCache : IDisposable
     /// <summary>Why the source couldn't be read last time, if it couldn't.</summary>
     public string? ErrorFor(StreamTicket ticket) => _entries.TryGetValue(ticket.Id, out Entry? e) ? e.Error : null;
 
+    /// <summary>The file's size once any read has learned it, else -1.</summary>
+    public long SizeOf(StreamTicket ticket) => _entries.TryGetValue(ticket.Id, out Entry? e) ? Volatile.Read(ref e.Size) : -1;
+
+    /// <summary>
+    /// Bytes <paramref name="start"/> to <paramref name="start"/> + <paramref name="length"/> (fewer at the end of
+    /// the file, none past it), through the cache: the start and end of the file usually cost no request.
+    /// </summary>
+    public async Task<byte[]> ReadAsync(StreamTicket ticket, long start, int length, CancellationToken ct)
+    {
+        if (length <= 0)
+        {
+            return [];
+        }
+
+        using var buffer = new MemoryStream(Math.Min(length, 4 * 1024 * 1024));
+        int status = await SendAsync(ticket, start, start + length - 1, false, NoHeaders, buffer, ct).ConfigureAwait(false);
+        if (status == 416)
+        {
+            return [];
+        }
+
+        if (status != 0)
+        {
+            throw new HttpRequestException(ErrorFor(ticket) ?? "The stream couldn't be read.");
+        }
+
+        return buffer.ToArray();
+    }
+
     /// <summary>Requests bytes from <paramref name="from"/> of the source; null if it can't be reached.</summary>
     /// <remarks>
     /// The first request follows AIOStreams' redirects itself and remembers where they end (debrid links

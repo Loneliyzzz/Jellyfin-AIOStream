@@ -19,6 +19,8 @@ What the page has:
 - A player with an audio and subtitle panel (file and addon subtitles, language search, subtitle size
   and style), speed, picture-in-picture, keyboard shortcuts, Up Next, playback info and an
   "open in external player" option
+- ASS/SSA subtitles drawn as the release made them (fonts, colours, positions, signs) by libass in the
+  browser, with the fonts attached to the file; a **Look: Original / Plain** switch in the subtitle panel
 
 Playback picks the lightest method that works in the browser:
 1. **Direct**: the file is relayed as is.
@@ -80,7 +82,8 @@ The page itself is at `https://<your-jellyfin>/AioStream/Watch` if you'd rather 
   transcoded HDR files look washed out.
 - The bitrate limit is checked against the file's average bitrate. Below 2.5 Mbps the output is
   scaled to 720p, below 1.2 Mbps to 480p.
-- Picture subtitles (PGS/VobSub) can't be shown. ASS/SSA subtitles show as plain text, without styling.
+- Picture subtitles (PGS/VobSub) can't be shown. ASS/SSA subtitles are styled only in MKV files whose
+  index lists their lines (see below); otherwise they show as plain text.
 - Watch progress and watched marks are stored in each browser, not on the server, and don't
   appear in Jellyfin's own Continue Watching.
 - Only the web client (and apps that wrap it) shows the button. Native TV and mobile apps don't.
@@ -89,6 +92,11 @@ The page itself is at `https://<your-jellyfin>/AioStream/Watch` if you'd rather 
   traffic also passes through Cloudflare, whose plan terms limit serving large amounts of video.
 - Anyone signed in to Jellyfin can use it unless **Admins only** is on. Playback links are
   random, unguessable and expire after 12 hours idle.
+
+## Third-party code
+The ASS renderer is [JASSUB](https://github.com/ThaUnknown/jassub) 2.5.38 (MIT), bundled unmodified in
+`Jellyfin.Plugin.AioStream/Web/jassub` by `tools/build-jassub.sh`. Its WebAssembly build contains libass,
+FreeType, HarfBuzz, FriBidi and others under their own licences; see `Web/jassub/NOTICE.txt`.
 
 ## Troubleshooting playback
 Open the browser console on the Stream page and filter for `[AIO Stream]`. Each step is logged: number of
@@ -109,7 +117,16 @@ to download faster than the file's bitrate. When it can't, the page says so: sub
 ahead of the picture (some lines are missed), and another audio track falls back to the original one
 instead of pausing again and again.
 
-Subtitles from the file are streamed to the page line by line. Some reverse proxies hold a streamed
+**Subtitles from MKV files** are read from the file's index when it lists each subtitle line (mkvmerge,
+which muxes nearly every release, does by default, and so does ffmpeg): the server reads just those few
+bytes from the debrid server, nearest the playhead first and the rest of the file in the background, so a
+track's lines arrive within a second or two of starting or seeking instead of as fast as ffmpeg reads
+through the whole file. ASS tracks are then drawn by libass in the browser (JASSUB, bundled in the plugin);
+the fonts attached to the file are downloaded once, together. The console says `subtitles: reading track
+<n> … from the file's index` and `libass drawing`; the server log has `read the subtitle index of <file>`.
+Files without such an index (and MP4) fall back to ffmpeg, described next.
+
+Subtitles from the file are otherwise streamed to the page line by line by ffmpeg. Some reverse proxies hold a streamed
 response back until a buffer fills, which for subtitles can take many minutes (nginx's default
 buffering, Cloudflare). The plugin asks proxies not to (`X-Accel-Buffering: no`,
 `Cache-Control: no-transform`). If nothing arrives anyway, the page loads subtitles in one-minute pieces
