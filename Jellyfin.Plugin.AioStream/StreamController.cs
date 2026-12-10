@@ -565,28 +565,59 @@ public class StreamController : ControllerBase
         HlsStream? hls = _media.Hls(id);
         if (hls == null)
         {
+            LogHlsRequest(id, file + " of a stream that has stopped");
             return NotFound();
         }
 
         if (file == "index.m3u8")
         {
             Response.Headers.CacheControl = "no-cache, no-store";
-            return Content(hls.Playlist(), "application/vnd.apple.mpegurl");
+            string playlist = hls.Playlist();
+            if (hls.PlaylistRequests == 1)
+            {
+                LogHlsRequest(id, "the playlist");
+            }
+
+            return Content(playlist, "application/vnd.apple.mpegurl");
         }
 
         if (file == "init.mp4")
         {
-            return hls.Init is byte[] init ? File(init, "video/mp4") : NotFound();
+            byte[]? init = hls.Init;
+            if (hls.InitRequests == 1)
+            {
+                LogHlsRequest(id, "the init segment" + (init == null ? " (not there)" : $" ({init.Length} bytes)"));
+            }
+
+            return init != null ? File(init, "video/mp4", enableRangeProcessing: true) : NotFound();
         }
 
         if (file.EndsWith(".m4s", StringComparison.Ordinal)
-            && int.TryParse(file.AsSpan(0, file.Length - 4), NumberStyles.None, CultureInfo.InvariantCulture, out int n)
-            && hls.SegmentPath(n) is string path)
+            && int.TryParse(file.AsSpan(0, file.Length - 4), NumberStyles.None, CultureInfo.InvariantCulture, out int n))
         {
-            return PhysicalFile(path, "video/mp4", enableRangeProcessing: true);
+            string? path = hls.SegmentPath(n);
+            if (hls.SegmentRequests == 1 || path == null)
+            {
+                LogHlsRequest(id, "segment " + file + (path == null ? " (not there)" : string.Empty));
+            }
+
+            return path != null ? PhysicalFile(path, "video/mp4", enableRangeProcessing: true) : NotFound();
         }
 
+        LogHlsRequest(id, "an unknown file " + file);
         return NotFound();
+    }
+
+    /// <summary>Logs the player's first requests of an HLS stream, and failed ones: what it asks for, and as what.</summary>
+    private void LogHlsRequest(string id, string what)
+    {
+        string range = Request.Headers.Range.ToString();
+        _log.LogInformation(
+            "AIO Stream: HLS {Id} player asked for {What}{Range} ({Agent})",
+            id.Length > 6 ? id[..6] : id,
+            what,
+            range.Length > 0 ? ", " + range : string.Empty,
+            Request.Headers.UserAgent.ToString());
     }
 
     /// <summary>Stops an HLS stream: the page moved on or closed the player.</summary>

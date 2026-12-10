@@ -3152,7 +3152,7 @@ a.sectionTitle:hover { color: var(--accent); }
     var line = args.slice(1).map(function (a) { try { return typeof a === 'string' ? a : JSON.stringify(a); } catch (e) { return String(a); } }).join(' ');
     // Links to debrid services carry the account's token: only their host is kept.
     LOGS.push(new Date().toTimeString().slice(0, 8) + ' ' + line.replace(/(https?:\/\/[^\/\s]+)\/\S*/g, '$1/…'));
-    if (LOGS.length > 40) LOGS.shift();
+    if (LOGS.length > 100) LOGS.shift();
   }
   function setStatus(text, spinning) {
     $('pstatus').textContent = text || '';
@@ -3378,9 +3378,13 @@ a.sectionTitle:hover { color: var(--accent); }
     P.progressed = false;
     P.logged = false;
     P.gotMeta = false;
+    P.seen = {};
     video.src = url; // setting src starts loading; an extra load() would abort it and start ffmpeg twice
     var pr = video.play();
-    if (pr && pr.catch) pr.catch(function (e) { if (e && e.name === 'NotAllowedError') showBigPlay(true); });
+    if (pr && pr.catch) pr.catch(function (e) {
+      if (P && P.hls) log('play() was refused: ' + ((e && e.name) || 'error') + ' ' + ((e && e.message) || ''));
+      if (e && e.name === 'NotAllowedError') showBigPlay(true);
+    });
     // A remux writes the subtitles itself, so each new one needs a new subtitle request; and a request that
     // read a remux's subtitles ends with it, so going back to direct play needs a new one too.
     if (P.subSel && P.subSel.kind === 'embedded') ensureExtraction(absTimeAfter(seekTo), mode !== 'direct' || previousMode !== 'direct');
@@ -3409,12 +3413,31 @@ a.sectionTitle:hover { color: var(--accent); }
       if (!P || P.seq !== my || P.loadStarted !== started || P.gotData) return;
       var waited = Date.now() - started;
       if (direct && P.gotMeta && waited < 45000) { watchdog = setTimeout(check, 45000 - waited); return; }
-      var b = video.buffered, ranges = [];
-      for (var i = 0; i < b.length; i++) ranges.push(b.start(i).toFixed(1) + '-' + b.end(i).toFixed(1));
-      log('no playback after ' + (waited / 1000).toFixed(0) + ' s: readyState ' + video.readyState + ', networkState ' + video.networkState + ', buffered ' + (ranges.join(' ') || 'nothing'));
+      log('no playback after ' + (waited / 1000).toFixed(0) + ' s: ' + mediaState());
       onMediaError('The source didn\'t start in time.');
-    }, direct ? 20000 : P.switchedFrom ? 45000 : 75000);
+      // An HLS stream is handed over once the server has enough of it to play: a player that hasn't started
+      // 30 s later won't.
+    }, direct ? 20000 : P.hls ? 30000 : P.switchedFrom ? 45000 : 75000);
   }
+  function mediaState() {
+    function ranges(r) {
+      var out = [];
+      for (var i = 0; r && i < r.length; i++) out.push(r.start(i).toFixed(1) + '-' + r.end(i).toFixed(1));
+      return out.join(' ') || 'nothing';
+    }
+    return 'readyState ' + video.readyState + ', networkState ' + video.networkState + ', time ' + video.currentTime.toFixed(1) +
+      ', duration ' + video.duration + ', ' + (video.paused ? 'paused' : 'not paused') + ', ' + video.videoWidth + 'x' + video.videoHeight +
+      ', buffered ' + ranges(video.buffered) + ', seekable ' + ranges(video.seekable) +
+      (video.error ? ', error ' + video.error.code + ' ' + (video.error.message || '') : '');
+  }
+  // What an HLS player does on the way to playing (once each per source): where it gets stuck, in the Details log.
+  ['loadstart', 'durationchange', 'loadedmetadata', 'loadeddata', 'canplay', 'playing', 'waiting', 'stalled', 'suspend', 'abort', 'emptied', 'error'].forEach(function (ev) {
+    video.addEventListener(ev, function () {
+      if (!P || !P.hls || !P.seen || P.seen[ev]) return;
+      P.seen[ev] = true;
+      log('video ' + ev + ' after ' + ((Date.now() - P.loadStarted) / 1000).toFixed(1) + ' s: ' + mediaState());
+    });
+  });
 
   /**
    * The file was playing as is, and another audio track needed the server, which then stalled or failed:

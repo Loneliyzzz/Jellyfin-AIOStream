@@ -50,6 +50,9 @@ public sealed class HlsStream : IDisposable
     private byte[]? _init;
     private bool _ended;
     private int _requested = -1;
+    private int _playlistRequests;
+    private int _initRequests;
+    private int _segmentRequests;
     private long _lastAccess = Environment.TickCount64;
 
     public HlsStream(string folder)
@@ -86,7 +89,64 @@ public sealed class HlsStream : IDisposable
             Touch();
             lock (_lock)
             {
+                _initRequests++;
                 return _init;
+            }
+        }
+    }
+
+    /// <summary>How many times the playlist has been asked for.</summary>
+    public int PlaylistRequests
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return _playlistRequests;
+            }
+        }
+    }
+
+    /// <summary>How many times the init segment has been asked for.</summary>
+    public int InitRequests
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return _initRequests;
+            }
+        }
+    }
+
+    /// <summary>How many times a segment has been asked for.</summary>
+    public int SegmentRequests
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return _segmentRequests;
+            }
+        }
+    }
+
+    /// <summary>What the player has asked for so far, for the log.</summary>
+    public string Requests
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return _playlistRequests == 0
+                    ? "the player never asked for the playlist"
+                    : string.Format(
+                        CultureInfo.InvariantCulture,
+                        "the player asked for the playlist {0} times, the init segment {1} times and segments {2} times (up to #{3})",
+                        _playlistRequests,
+                        _initRequests,
+                        _segmentRequests,
+                        _requested);
             }
         }
     }
@@ -101,6 +161,7 @@ public sealed class HlsStream : IDisposable
         var sb = new StringBuilder(4096);
         lock (_lock)
         {
+            _playlistRequests++;
             double longest = _segments.Count == 0 ? 0 : _segments.Max(s => s.Duration);
             sb.Append("#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:")
                 .Append(Math.Max(MinTargetDuration, (int)Math.Round(longest, MidpointRounding.AwayFromZero)).ToString(CultureInfo.InvariantCulture))
@@ -127,6 +188,7 @@ public sealed class HlsStream : IDisposable
         Touch();
         lock (_lock)
         {
+            _segmentRequests++;
             if (index < 0 || index >= _segments.Count || _segments[index].Deleted)
             {
                 return null;

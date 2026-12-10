@@ -369,7 +369,8 @@ public sealed class MediaTools
     {
         var clock = Stopwatch.StartNew();
         string name = ticket.Filename ?? "stream";
-        _log.LogInformation("AIO Stream: {Kind} (HLS) started for {File} at {Start:0.#} s", kind, name, start);
+        string id = Path.GetFileName(hls.Folder).Replace("hls-", string.Empty, StringComparison.Ordinal);
+        _log.LogInformation("AIO Stream: {Kind} (HLS {Id}) started for {File} at {Start:0.#} s", kind, id.Length > 6 ? id[..6] : id, name, start);
         using Process process = Start(exe, args, redirectInput: false);
         var stderr = new StringBuilder();
         Task drain = DrainAsync(process.StandardError, stderr);
@@ -400,12 +401,13 @@ public sealed class MediaTools
         int made = hls.Count;
         string error = Tail(stderr.ToString());
         _log.LogInformation(
-            "AIO Stream: {Kind} (HLS) of {File} {Ending} after {Seconds:0} s, {Segments} segments{Error}",
+            "AIO Stream: {Kind} (HLS) of {File} {Ending} after {Seconds:0} s, {Segments} segments; {Requests}{Error}",
             kind,
             name,
             ending,
             clock.Elapsed.TotalSeconds,
             made,
+            hls.Requests,
             error.Length > 0 ? ": " + error : string.Empty);
         if (made == 0 && !ct.IsCancellationRequested)
         {
