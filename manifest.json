@@ -8,6 +8,14 @@
     "category": "General",
     "versions": [
       {
+        "version": "2.0.9.0",
+        "changelog": "Release",
+        "targetAbi": "12.0.0.0",
+        "sourceUrl": "https://github.com/Loneliyzzz/Jellyfin-AIOStream/releases/download/v2.0.9.0/Jellyfin.Plugin.AioStream_2.0.9.0.zip",
+        "checksum": "D2E3C27445D64D9C8FE14297EABA061E",
+        "timestamp": "2026-12-10T14:29:09Z"
+      },
+      {
         "version": "2.0.8.0",
         "changelog": "Release",
         "targetAbi": "12.0.0.0",
