@@ -1,0 +1,612 @@
+using System.Globalization;
+using System.Numerics;
+using System.Text;
+
+namespace Jellyfin.Plugin.AioStream;
+
+/// <summary>
+/// A repackaged (or converted) stream as HLS, for Apple's players: Safari, every browser on iOS and the Jellyfin
+/// iOS app play MP4 only when they can ask for byte ranges, which a stream ffmpeg is still writing can't offer.
+/// ffmpeg writes fragmented MP4 to a pipe as it does for other browsers, a new fragment at each video keyframe
+/// (frag_keyframe), and this cuts that into segments between fragments, listed in a playlist that grows as they
+/// are made. The pipe is read only while the stream is less than <see cref="Lookahead"/> seconds ahead of the
+/// segment the player asked for last: like a browser that stops reading, that makes ffmpeg wait for the viewer
+/// instead of downloading the whole file to disk.
+/// </summary>
+public sealed class HlsStream : IDisposable
+{
+    /// <summary>The first segment is short so playback starts soon; later ones are a few seconds each.</summary>
+    private const double FirstSegmentSeconds = 2;
+
+    private const double SegmentSeconds = 6;
+
+    /// <summary>A fragment that would make a segment longer than this starts the next one (one fragment can still be longer).</summary>
+    private const double MaxSegmentSeconds = 10;
+
+    /// <summary>
+    /// The playlist's target duration, at least: players take it to be fixed, so it should never have to grow. 12 s
+    /// covers x264's default keyframe interval (250 frames, 10.4 s at 23.976 fps), the longest fragment copied video has.
+    /// </summary>
+    private const int MinTargetDuration = 12;
+
+    /// <summary>How far ahead of the player the stream is made, in seconds.</summary>
+    private const double Lookahead = 120;
+
+    /// <summary>
+    /// Segments further behind the player than this are deleted, which keeps a 4K stream's temporary files to a few
+    /// GB. The page only seeks within what the player has buffered; further back restarts ffmpeg, as any far seek does.
+    /// </summary>
+    private const double KeepBehind = 180;
+
+    /// <summary>
+    /// Segments listed before the playlist is handed out. A playlist without an end is a live one to players, and
+    /// they won't start one too close to its end: Apple's rule is three target durations; Chrome fails on one segment.
+    /// </summary>
+    private const int ReadyAfter = 3;
+
+    private readonly object _lock = new();
+    private readonly List<Segment> _segments = new();
+    private readonly TaskCompletionSource<bool> _ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private byte[]? _init;
+    private bool _ended;
+    private int _requested = -1;
+    private long _lastAccess = Environment.TickCount64;
+
+    public HlsStream(string folder)
+    {
+        Folder = folder;
+    }
+
+    /// <summary>Where the segments are written.</summary>
+    public string Folder { get; }
+
+    /// <summary>True once the playlist can be played (<see cref="ReadyAfter"/> segments, or all of a short file); false if it never will be.</summary>
+    public Task<bool> Ready => _ready.Task;
+
+    /// <summary>How many segments have been made.</summary>
+    public int Count
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return _segments.Count;
+            }
+        }
+    }
+
+    /// <summary>How long since the player last asked for the playlist or a segment.</summary>
+    public TimeSpan Idle => TimeSpan.FromMilliseconds(Environment.TickCount64 - Interlocked.Read(ref _lastAccess));
+
+    /// <summary>The init segment (ftyp + moov), once ffmpeg has written it.</summary>
+    public byte[]? Init
+    {
+        get
+        {
+            Touch();
+            lock (_lock)
+            {
+                return _init;
+            }
+        }
+    }
+
+    /// <summary>
+    /// The media playlist. EVENT: segments are only added, and #EXT-X-ENDLIST follows once ffmpeg has finished.
+    /// EXT-X-START makes players begin at the start, not at the newest segment as they would for a live stream.
+    /// </summary>
+    public string Playlist()
+    {
+        Touch();
+        var sb = new StringBuilder(4096);
+        lock (_lock)
+        {
+            double longest = _segments.Count == 0 ? 0 : _segments.Max(s => s.Duration);
+            sb.Append("#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:")
+                .Append(Math.Max(MinTargetDuration, (int)Math.Round(longest, MidpointRounding.AwayFromZero)).ToString(CultureInfo.InvariantCulture))
+                .Append("\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-PLAYLIST-TYPE:EVENT\n#EXT-X-START:TIME-OFFSET=0,PRECISE=YES\n")
+                .Append("#EXT-X-INDEPENDENT-SEGMENTS\n#EXT-X-MAP:URI=\"init.mp4\"\n");
+            foreach (Segment s in _segments)
+            {
+                sb.Append("#EXTINF:").Append(s.Duration.ToString("0.000", CultureInfo.InvariantCulture)).Append(",\n")
+                    .Append(s.Index.ToString(CultureInfo.InvariantCulture)).Append(".m4s\n");
+            }
+
+            if (_ended)
+            {
+                sb.Append("#EXT-X-ENDLIST\n");
+            }
+        }
+
+        return sb.ToString();
+    }
+
+    /// <summary>The file of segment <paramref name="index"/>, or null when it isn't there (not made yet, or deleted).</summary>
+    public string? SegmentPath(int index)
+    {
+        Touch();
+        lock (_lock)
+        {
+            if (index < 0 || index >= _segments.Count || _segments[index].Deleted)
+            {
+                return null;
+            }
+
+            if (index > _requested)
+            {
+                _requested = index;
+                Trim();
+            }
+
+            return PathOf(index);
+        }
+    }
+
+    /// <summary>
+    /// Reads ffmpeg's fragmented MP4 until it ends and returns how many segments it made (<paramref name="ready"/>
+    /// is called once there are enough to play). Throws <see cref="OperationCanceledException"/> once the player has
+    /// asked for nothing for <paramref name="idleLimit"/>.
+    /// </summary>
+    public async Task<int> SegmentAsync(Stream input, TimeSpan idleLimit, Action? ready, CancellationToken ct)
+    {
+        Directory.CreateDirectory(Folder);
+        byte[] head = new byte[16];
+        var initParts = new List<byte[]>();
+        Mp4.Track? video = null;
+        FileStream? file = null;
+        int index = 0, made = 0;
+        double start = 0, length = 0; // the segment being written: where it starts, how long it is so far
+        try
+        {
+            while (true)
+            {
+                await WaitForPlayerAsync(start + length, idleLimit, ct).ConfigureAwait(false);
+                if (!await FillAsync(input, head, 0, 8, ct).ConfigureAwait(false))
+                {
+                    break;
+                }
+
+                long size = Mp4.U32(head, 0);
+                string type = Encoding.ASCII.GetString(head, 4, 4);
+                int headLength = 8;
+                if (size == 1)
+                {
+                    if (!await FillAsync(input, head, 8, 8, ct).ConfigureAwait(false))
+                    {
+                        break;
+                    }
+
+                    size = (long)Mp4.U64(head, 8);
+                    headLength = 16;
+                }
+
+                if (size < headLength)
+                {
+                    throw new InvalidDataException("ffmpeg wrote an MP4 box of an unexpected size.");
+                }
+
+                long body = size - headLength;
+                if (type == "mdat")
+                {
+                    // The fragment's samples, straight to the segment file: a 4K fragment can be 100 MB.
+                    if (file == null)
+                    {
+                        throw new InvalidDataException("ffmpeg wrote media data before a fragment header.");
+                    }
+
+                    await file.WriteAsync(head.AsMemory(0, headLength), ct).ConfigureAwait(false);
+                    if (!await CopyAsync(input, file, body, ct).ConfigureAwait(false))
+                    {
+                        break;
+                    }
+
+                    // Each fragment starts at a keyframe, so a segment can end after any of them.
+                    if (length >= (index == 0 ? FirstSegmentSeconds : SegmentSeconds))
+                    {
+                        await EndSegmentAsync().ConfigureAwait(false);
+                    }
+
+                    continue;
+                }
+
+                if (body > 64 << 20)
+                {
+                    throw new InvalidDataException($"ffmpeg wrote an unexpectedly large '{type}' box.");
+                }
+
+                byte[] box = new byte[size];
+                Buffer.BlockCopy(head, 0, box, 0, headLength);
+                if (!await FillAsync(input, box, headLength, (int)body, ct).ConfigureAwait(false))
+                {
+                    break;
+                }
+
+                switch (type)
+                {
+                    case "ftyp":
+                        initParts.Add(box);
+                        break;
+                    case "moov":
+                        initParts.Add(box);
+                        video = Mp4.VideoTrack(box) ?? throw new InvalidDataException("ffmpeg's output has no video track.");
+                        lock (_lock)
+                        {
+                            _init = initParts.SelectMany(b => b).ToArray();
+                        }
+
+                        break;
+                    case "moof":
+                        if (video == null)
+                        {
+                            throw new InvalidDataException("ffmpeg wrote a fragment before the movie header.");
+                        }
+
+                        // Its length is in its header, before its samples: one that would make the segment
+                        // too long starts the next instead.
+                        double seconds = Mp4.VideoSeconds(box, video);
+                        if (file != null && length > 0 && length + seconds > MaxSegmentSeconds)
+                        {
+                            await EndSegmentAsync().ConfigureAwait(false);
+                        }
+
+                        file ??= new FileStream(PathOf(index), FileMode.Create, FileAccess.Write, FileShare.Read | FileShare.Delete);
+                        await file.WriteAsync(box, ct).ConfigureAwait(false);
+                        length += seconds;
+                        break;
+                    default:
+                        // An mfra index at the end and the like: players don't need them.
+                        break;
+                }
+            }
+
+            if (file != null && length > 0)
+            {
+                await EndSegmentAsync().ConfigureAwait(false);
+            }
+        }
+        finally
+        {
+            if (file != null)
+            {
+                await file.DisposeAsync().ConfigureAwait(false);
+            }
+        }
+
+        return made;
+
+        // The segment being written is complete: list it and start the next.
+        async Task EndSegmentAsync()
+        {
+            await file!.DisposeAsync().ConfigureAwait(false);
+            file = null;
+            Publish(index, start, length);
+            if (++made == ReadyAfter)
+            {
+                ready?.Invoke();
+            }
+
+            index++;
+            start += length;
+            length = 0;
+        }
+    }
+
+    /// <summary>Forgets an attempt that made no segment, before the next one (without hardware encoding...).</summary>
+    public void Reset()
+    {
+        lock (_lock)
+        {
+            _segments.Clear();
+            _init = null;
+            _requested = -1;
+        }
+
+        try
+        {
+            if (Directory.Exists(Folder))
+            {
+                Directory.Delete(Folder, recursive: true);
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+        }
+    }
+
+    /// <summary>ffmpeg is done: <paramref name="complete"/> when it reached the end of the file (the playlist then ends).</summary>
+    public void Finish(bool complete)
+    {
+        bool any;
+        lock (_lock)
+        {
+            any = _segments.Count > 0;
+            _ended = complete && any;
+        }
+
+        _ready.TrySetResult(any);
+    }
+
+    public void Dispose()
+    {
+        Finish(false);
+        Reset();
+    }
+
+    private void Touch() => Interlocked.Exchange(ref _lastAccess, Environment.TickCount64);
+
+    private string PathOf(int index) => Path.Combine(Folder, index.ToString(CultureInfo.InvariantCulture) + ".m4s");
+
+    private void Publish(int index, double start, double length)
+    {
+        int count;
+        lock (_lock)
+        {
+            _segments.Add(new Segment(index, start, length));
+            count = _segments.Count;
+            Trim();
+        }
+
+        if (count >= ReadyAfter)
+        {
+            _ready.TrySetResult(true);
+        }
+    }
+
+    /// <summary>Deletes segments long behind the player. Called with the lock held.</summary>
+    private void Trim()
+    {
+        if (_requested < 0 || _requested >= _segments.Count)
+        {
+            return;
+        }
+
+        double keepFrom = _segments[_requested].Start - KeepBehind;
+        foreach (Segment s in _segments)
+        {
+            if (s.Start + s.Duration >= keepFrom)
+            {
+                break;
+            }
+
+            if (!s.Deleted)
+            {
+                s.Deleted = true;
+                try
+                {
+                    File.Delete(PathOf(s.Index));
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                }
+            }
+        }
+    }
+
+    /// <summary>Holds ffmpeg back while the stream is far enough ahead of the player.</summary>
+    private async Task WaitForPlayerAsync(double made, TimeSpan idleLimit, CancellationToken ct)
+    {
+        while (true)
+        {
+            if (Idle > idleLimit)
+            {
+                throw new OperationCanceledException("The player stopped asking for the stream.");
+            }
+
+            double asked;
+            lock (_lock)
+            {
+                asked = _requested >= 0 && _requested < _segments.Count ? _segments[_requested].Start : 0;
+            }
+
+            if (made - asked < Lookahead)
+            {
+                return;
+            }
+
+            await Task.Delay(400, ct).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>Reads exactly <paramref name="count"/> bytes; false at the end of the stream.</summary>
+    private static async Task<bool> FillAsync(Stream input, byte[] buffer, int offset, int count, CancellationToken ct)
+    {
+        while (count > 0)
+        {
+            int read = await input.ReadAsync(buffer.AsMemory(offset, count), ct).ConfigureAwait(false);
+            if (read == 0)
+            {
+                return false;
+            }
+
+            offset += read;
+            count -= read;
+        }
+
+        return true;
+    }
+
+    private static async Task<bool> CopyAsync(Stream input, Stream output, long count, CancellationToken ct)
+    {
+        byte[] buffer = new byte[81920];
+        while (count > 0)
+        {
+            int read = await input.ReadAsync(buffer.AsMemory(0, (int)Math.Min(buffer.Length, count)), ct).ConfigureAwait(false);
+            if (read == 0)
+            {
+                return false;
+            }
+
+            await output.WriteAsync(buffer.AsMemory(0, read), ct).ConfigureAwait(false);
+            count -= read;
+        }
+
+        return true;
+    }
+
+    private sealed class Segment
+    {
+        public Segment(int index, double start, double duration)
+        {
+            Index = index;
+            Start = start;
+            Duration = duration;
+        }
+
+        public int Index { get; }
+
+        public double Start { get; }
+
+        public double Duration { get; }
+
+        public bool Deleted { get; set; }
+    }
+}
+
+/// <summary>Just enough ISO BMFF (MP4) reading to cut ffmpeg's fragmented output into timed segments.</summary>
+internal static class Mp4
+{
+    /// <summary>The video track: its id, timescale and default sample duration (trex).</summary>
+    internal sealed record Track(uint Id, uint Timescale, uint DefaultDuration);
+
+    /// <summary>The video track described by a moov box.</summary>
+    public static Track? VideoTrack(byte[] moov)
+    {
+        var trex = new Dictionary<uint, uint>();
+        foreach ((int Start, int End) mvex in Children(moov, 8, moov.Length, "mvex"))
+        {
+            foreach ((int Start, int End) t in Children(moov, mvex.Start, mvex.End, "trex"))
+            {
+                trex[U32(moov, t.Start + 4)] = U32(moov, t.Start + 12);
+            }
+        }
+
+        foreach ((int Start, int End) trak in Children(moov, 8, moov.Length, "trak"))
+        {
+            uint id = 0, timescale = 0;
+            bool isVideo = false;
+            foreach ((int Start, int End) tkhd in Children(moov, trak.Start, trak.End, "tkhd"))
+            {
+                id = U32(moov, tkhd.Start + (moov[tkhd.Start] == 1 ? 20 : 12));
+            }
+
+            foreach ((int Start, int End) mdia in Children(moov, trak.Start, trak.End, "mdia"))
+            {
+                foreach ((int Start, int End) hdlr in Children(moov, mdia.Start, mdia.End, "hdlr"))
+                {
+                    isVideo = hdlr.End - hdlr.Start >= 12 && Encoding.ASCII.GetString(moov, hdlr.Start + 8, 4) == "vide";
+                }
+
+                foreach ((int Start, int End) mdhd in Children(moov, mdia.Start, mdia.End, "mdhd"))
+                {
+                    timescale = U32(moov, mdhd.Start + (moov[mdhd.Start] == 1 ? 20 : 12));
+                }
+            }
+
+            if (isVideo && id != 0 && timescale != 0)
+            {
+                return new Track(id, timescale, trex.GetValueOrDefault(id));
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>How many seconds of video a moof box (one fragment) holds: its samples' durations added up.</summary>
+    public static double VideoSeconds(byte[] moof, Track video)
+    {
+        ulong total = 0;
+        foreach ((int Start, int End) traf in Children(moof, 8, moof.Length, "traf"))
+        {
+            uint id = 0, duration = video.DefaultDuration;
+            foreach ((int Start, int End) tfhd in Children(moof, traf.Start, traf.End, "tfhd"))
+            {
+                uint flags = U32(moof, tfhd.Start) & 0xFFFFFF;
+                id = U32(moof, tfhd.Start + 4);
+                int p = tfhd.Start + 8;
+                p += (flags & 0x1) != 0 ? 8 : 0; // base data offset
+                p += (flags & 0x2) != 0 ? 4 : 0; // sample description index
+                if ((flags & 0x8) != 0)
+                {
+                    duration = U32(moof, p);
+                }
+            }
+
+            if (id != video.Id)
+            {
+                continue;
+            }
+
+            foreach ((int Start, int End) trun in Children(moof, traf.Start, traf.End, "trun"))
+            {
+                uint flags = U32(moof, trun.Start) & 0xFFFFFF;
+                uint count = U32(moof, trun.Start + 4);
+                int p = trun.Start + 8;
+                p += (flags & 0x1) != 0 ? 4 : 0; // data offset
+                p += (flags & 0x4) != 0 ? 4 : 0; // first sample flags
+                if ((flags & 0x100) == 0)
+                {
+                    total += (ulong)count * duration;
+                    continue;
+                }
+
+                // Per sample: duration, then size, flags and composition offset when present.
+                int stride = 4 * BitOperations.PopCount(flags & 0xF00);
+                for (uint i = 0; i < count; i++, p += stride)
+                {
+                    total += U32(moof, p);
+                }
+            }
+        }
+
+        return (double)total / video.Timescale;
+    }
+
+    public static uint U32(byte[] b, int offset)
+    {
+        if (offset < 0 || offset > b.Length - 4)
+        {
+            throw new InvalidDataException("An MP4 box ended early.");
+        }
+
+        return (uint)(b[offset] << 24 | b[offset + 1] << 16 | b[offset + 2] << 8 | b[offset + 3]);
+    }
+
+    public static ulong U64(byte[] b, int offset) => (ulong)U32(b, offset) << 32 | U32(b, offset + 4);
+
+    /// <summary>The boxes of one type directly inside bytes <paramref name="start"/> to <paramref name="end"/>, as their contents' bounds.</summary>
+    private static IEnumerable<(int Start, int End)> Children(byte[] b, int start, int end, string type)
+    {
+        int p = start;
+        while (p <= end - 8)
+        {
+            long size = U32(b, p);
+            int head = 8;
+            if (size == 1)
+            {
+                if (p > end - 16)
+                {
+                    yield break;
+                }
+
+                size = (long)U64(b, p + 8);
+                head = 16;
+            }
+            else if (size == 0)
+            {
+                size = end - p;
+            }
+
+            if (size < head || size > end - p)
+            {
+                yield break;
+            }
+
+            if (b[p + 4] == type[0] && b[p + 5] == type[1] && b[p + 6] == type[2] && b[p + 7] == type[3])
+            {
+                yield return (p + head, p + (int)size);
+            }
+
+            p += (int)size;
+        }
+    }
+}

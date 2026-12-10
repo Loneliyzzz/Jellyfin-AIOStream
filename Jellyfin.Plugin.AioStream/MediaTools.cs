@@ -210,8 +210,218 @@ public sealed class MediaTools
     public async Task RemuxAsync(StreamTicket ticket, HttpResponse response, double start, int audio, bool transcodeVideo, string? player, long maxBitrate, CancellationToken ct)
     {
         string ffmpeg = _paths.Ffmpeg ?? throw new InvalidOperationException("Jellyfin's ffmpeg wasn't found.");
-        string url = _cache.LocalUrl(ticket);
+        NoBuffering(response, "video/mp4");
+        response.Headers["Accept-Ranges"] = "none";
 
+        PlaybackSession? session = string.IsNullOrEmpty(player) ? null : new PlaybackSession(ticket.Id, start, CancellationTokenSource.CreateLinkedTokenSource(ct));
+        CancellationToken token = session?.Token ?? ct;
+        List<string> subtitleArgs = session == null ? [] : SubtitleArgs(ticket, session);
+        if (session != null)
+        {
+            CancelPrevious(_sessions, player!, session);
+        }
+
+        try
+        {
+            var attempts = Attempts(transcodeVideo, subtitleArgs.Count > 0);
+            for (int i = 0; i < attempts.Count && !token.IsCancellationRequested; i++)
+            {
+                (HardwareChoice? hw, bool subs) = attempts[i];
+                if (i > 0)
+                {
+                    response.StatusCode = StatusCodes.Status200OK;
+                    if (!subs)
+                    {
+                        session?.SubtitleFiles.Clear();
+                    }
+                }
+
+                List<string> args = RemuxArgs(ticket, start, audio, transcodeVideo, maxBitrate, hw, hls: false, out string kind);
+                if (await PipeAsync(ffmpeg, subs ? [.. args, .. subtitleArgs] : args, response, kind, ticket, start, token).ConfigureAwait(false))
+                {
+                    return;
+                }
+
+                if (token.IsCancellationRequested)
+                {
+                    return;
+                }
+
+                AttemptFailed(attempts, i);
+            }
+        }
+        finally
+        {
+            if (session != null)
+            {
+                session.Done = true;
+                _sessions.TryRemove(new KeyValuePair<string, PlaybackSession>(player!, session));
+                session.Dispose();
+                _ = DeleteLaterAsync(session.SubtitleFiles.Values.ToList());
+            }
+        }
+    }
+
+    /// <summary>An HLS stream that has had no request for this long is stopped and its segments deleted.</summary>
+    private static readonly TimeSpan HlsIdleLimit = TimeSpan.FromMinutes(10);
+
+    /// <summary>The running HLS streams, by id.</summary>
+    private readonly ConcurrentDictionary<string, PlaybackSession> _hls = new();
+
+    /// <summary>A running HLS stream, by the id <see cref="StartHlsAsync"/> gave out.</summary>
+    public HlsStream? Hls(string id) => _hls.TryGetValue(id, out PlaybackSession? s) ? s.Hls : null;
+
+    /// <summary>Stops an HLS stream (the page moved on or closed the player).</summary>
+    public void StopHls(string id)
+    {
+        if (_hls.TryGetValue(id, out PlaybackSession? s))
+        {
+            s.Cancel();
+        }
+    }
+
+    /// <summary>
+    /// Like <see cref="RemuxAsync"/>, as HLS for Apple's players (see <see cref="HlsStream"/>). ffmpeg runs in the
+    /// background, not as part of this request: the player fetches the segments separately. Returns the stream's
+    /// id once it has enough segments to play, or null when ffmpeg couldn't make any. It replaces the page's previous
+    /// stream, whose subtitle requests then follow this one (<see cref="WaitForSessionAsync"/>).
+    /// </summary>
+    public async Task<string?> StartHlsAsync(StreamTicket ticket, double start, int audio, bool transcodeVideo, string player, long maxBitrate, CancellationToken ct)
+    {
+        string ffmpeg = _paths.Ffmpeg ?? throw new InvalidOperationException("Jellyfin's ffmpeg wasn't found.");
+        var session = new PlaybackSession(ticket.Id, start, new CancellationTokenSource());
+        var hls = new HlsStream(Path.Combine(SubtitleDir, "hls-" + session.Id));
+        session.Hls = hls;
+        List<string> subtitleArgs = SubtitleArgs(ticket, session);
+        CancelPrevious(_sessions, player, session);
+        _hls[session.Id] = session;
+        _ = Task.Run(() => RunHlsAsync(ffmpeg, session, player, ticket, start, audio, transcodeVideo, maxBitrate, subtitleArgs));
+
+        // The page gave up waiting: nobody will play it.
+        using (ct.Register(() =>
+        {
+            if (!hls.Ready.IsCompleted)
+            {
+                session.Cancel();
+            }
+        }))
+        {
+            return await hls.Ready.WaitAsync(ct).ConfigureAwait(false) ? session.Id : null;
+        }
+    }
+
+    private async Task RunHlsAsync(string ffmpeg, PlaybackSession session, string player, StreamTicket ticket, double start, int audio, bool transcodeVideo, long maxBitrate, List<string> subtitleArgs)
+    {
+        HlsStream hls = session.Hls!;
+        CancellationToken token = session.Token;
+        try
+        {
+            var attempts = Attempts(transcodeVideo, subtitleArgs.Count > 0);
+            int made = 0;
+            for (int i = 0; i < attempts.Count && !token.IsCancellationRequested; i++)
+            {
+                (HardwareChoice? hw, bool subs) = attempts[i];
+                if (i > 0 && !subs)
+                {
+                    session.SubtitleFiles.Clear();
+                }
+
+                List<string> args = RemuxArgs(ticket, start, audio, transcodeVideo, maxBitrate, hw, hls: true, out string kind);
+                made = await SegmentAsync(ffmpeg, subs ? [.. args, .. subtitleArgs] : args, hls, kind, ticket, start, token).ConfigureAwait(false);
+                if (made > 0 || token.IsCancellationRequested)
+                {
+                    break;
+                }
+
+                hls.Reset();
+                AttemptFailed(attempts, i);
+            }
+
+            hls.Finish(made > 0 && !token.IsCancellationRequested && hls.Idle < HlsIdleLimit);
+            session.Done = true;
+
+            // Kept for seeking back and for a player still reading, until it goes quiet or the page moves on.
+            while (!token.IsCancellationRequested && hls.Idle < HlsIdleLimit)
+            {
+                await Task.Delay(5000, token).ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception ex)
+        {
+            _log.LogWarning(ex, "AIO Stream: HLS stream of {File} failed", ticket.Filename ?? "stream");
+        }
+        finally
+        {
+            session.Done = true;
+            _hls.TryRemove(session.Id, out _);
+            _sessions.TryRemove(new KeyValuePair<string, PlaybackSession>(player, session));
+            hls.Dispose();
+            session.Dispose();
+            _ = DeleteLaterAsync(session.SubtitleFiles.Values.ToList());
+        }
+    }
+
+    /// <summary>Runs ffmpeg and cuts its output into the HLS stream's segments; returns how many it made.</summary>
+    private async Task<int> SegmentAsync(string exe, List<string> args, HlsStream hls, string kind, StreamTicket ticket, double start, CancellationToken ct)
+    {
+        var clock = Stopwatch.StartNew();
+        string name = ticket.Filename ?? "stream";
+        _log.LogInformation("AIO Stream: {Kind} (HLS) started for {File} at {Start:0.#} s", kind, name, start);
+        using Process process = Start(exe, args, redirectInput: false);
+        var stderr = new StringBuilder();
+        Task drain = DrainAsync(process.StandardError, stderr);
+        string ending = "finished";
+        try
+        {
+            await hls.SegmentAsync(
+                process.StandardOutput.BaseStream,
+                HlsIdleLimit,
+                () => _log.LogInformation("AIO Stream: {Kind} (HLS) of {File} was ready to play after {Seconds:0.0} s", kind, name, clock.Elapsed.TotalSeconds),
+                ct).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is OperationCanceledException or IOException)
+        {
+            ending = ct.IsCancellationRequested ? "stopped by the page" : "stopped: the player went quiet";
+        }
+        catch (InvalidDataException ex)
+        {
+            ending = "failed (" + ex.Message + ")";
+        }
+        finally
+        {
+            Kill(process);
+            await drain.ConfigureAwait(false);
+        }
+
+        // Counted by the stream: one that stopped part way (the player went quiet) still made its segments.
+        int made = hls.Count;
+        string error = Tail(stderr.ToString());
+        _log.LogInformation(
+            "AIO Stream: {Kind} (HLS) of {File} {Ending} after {Seconds:0} s, {Segments} segments{Error}",
+            kind,
+            name,
+            ending,
+            clock.Elapsed.TotalSeconds,
+            made,
+            error.Length > 0 ? ": " + error : string.Empty);
+        if (made == 0 && !ct.IsCancellationRequested)
+        {
+            _log.LogWarning("AIO Stream: ffmpeg produced no output for {File}: {Error}", name, error);
+        }
+
+        return made;
+    }
+
+    /// <summary>
+    /// ffmpeg's arguments for a remux: video copied (or converted), the chosen audio track (as AAC unless it's
+    /// stereo AAC already), as fragmented MP4 on stdout whose time 0 is source time <paramref name="start"/>.
+    /// For HLS, fragments start only at keyframes, so that segments can be cut between any two of them.
+    /// </summary>
+    private List<string> RemuxArgs(StreamTicket ticket, double start, int audio, bool transcodeVideo, long maxBitrate, HardwareChoice? hw, bool hls, out string kind)
+    {
         JsonObject? probe = ticket.Probe == null ? null : JsonNode.Parse(ticket.Probe) as JsonObject;
         string videoCodec = probe?["video"]?["codec"]?.GetValue<string>() ?? string.Empty;
         JsonNode? audioTrack = (probe?["audio"] as JsonArray)?.FirstOrDefault(a => a?["index"]?.GetValue<int>() == audio);
@@ -227,82 +437,91 @@ public sealed class MediaTools
         // timestamps (-copyts), shifted by exactly the keyframe time, makes output 0 = that keyframe.
         double seek = start > 0 && !transcodeVideo ? start + 0.25 : start;
 
-        List<string> Build(HardwareChoice? hw, out string encoder)
+        var args = new List<string> { "-hide_banner", "-loglevel", "error", "-nostdin", "-copyts" };
+        string encoder = "copy";
+        List<string>? video = null;
+        if (transcodeVideo)
         {
-            var args = new List<string> { "-hide_banner", "-loglevel", "error", "-nostdin", "-copyts" };
-            encoder = "copy";
-            List<string>? video = null;
-            if (transcodeVideo)
-            {
-                var built = VideoEncoders.Build(hw, height, videoBitrate);
-                args.AddRange(built.Global);
-                video = built.Output;
-                encoder = built.Name;
-            }
-
-            AddInput(args, url, seek);
-            args.AddRange(["-map", "0:v:0", "-map", "0:a:" + Math.Max(0, audio).ToString(CultureInfo.InvariantCulture) + "?"]);
-            if (video != null)
-            {
-                args.AddRange(video);
-            }
-            else
-            {
-                args.AddRange(["-c:v", "copy"]);
-                if (videoCodec is "hevc" or "h265")
-                {
-                    args.AddRange(["-tag:v", "hvc1"]);
-                }
-            }
-
-            // Copied audio would start at the demuxer's position rather than the seek point, so it's only
-            // copied alongside copied video (both start at the keyframe).
-            if (!transcodeVideo && audioCodec == "aac" && channels is > 0 and <= 2)
-            {
-                args.AddRange(["-c:a", "copy"]);
-            }
-            else
-            {
-                args.AddRange(["-c:a", "aac", "-ac", "2", "-b:a", "192k"]);
-            }
-
-            args.AddRange([
-                "-sn", "-dn", "-map_metadata", "-1", "-map_chapters", "-1", "-max_muxing_queue_size", "2048",
-                "-output_ts_offset", (-start).ToString("0.###", CultureInfo.InvariantCulture),
-                "-f", "mp4", "-movflags", "frag_keyframe+empty_moov+default_base_moof", "-frag_duration", "2000000",
-                "pipe:1",
-            ]);
-            return args;
+            var built = VideoEncoders.Build(hw, height, videoBitrate);
+            args.AddRange(built.Global);
+            video = built.Output;
+            encoder = built.Name;
         }
 
-        NoBuffering(response, "video/mp4");
-        response.Headers["Accept-Ranges"] = "none";
+        AddInput(args, _cache.LocalUrl(ticket), seek);
+        args.AddRange(["-map", "0:v:0", "-map", "0:a:" + Math.Max(0, audio).ToString(CultureInfo.InvariantCulture) + "?"]);
+        if (video != null)
+        {
+            args.AddRange(video);
+        }
+        else
+        {
+            args.AddRange(["-c:v", "copy"]);
+            if (videoCodec is "hevc" or "h265")
+            {
+                args.AddRange(["-tag:v", "hvc1"]);
+            }
+        }
 
+        // Copied audio would start at the demuxer's position rather than the seek point, so it's only
+        // copied alongside copied video (both start at the keyframe).
+        if (!transcodeVideo && audioCodec == "aac" && channels is > 0 and <= 2)
+        {
+            args.AddRange(["-c:a", "copy"]);
+        }
+        else
+        {
+            args.AddRange(["-c:a", "aac", "-ac", "2", "-b:a", "192k"]);
+        }
+
+        args.AddRange([
+            "-sn", "-dn", "-map_metadata", "-1", "-map_chapters", "-1", "-max_muxing_queue_size", "2048",
+            "-output_ts_offset", (-start).ToString("0.###", CultureInfo.InvariantCulture),
+            "-f", "mp4", "-movflags", "frag_keyframe+empty_moov+default_base_moof",
+        ]);
+        if (!hls)
+        {
+            // Browsers playing the stream as it comes get data sooner with short fragments.
+            args.AddRange(["-frag_duration", "2000000"]);
+        }
+
+        args.Add("pipe:1");
+        kind = transcodeVideo ? $"transcode ({encoder}{(videoBitrate > 0 ? ", " + (maxBitrate / 1_000_000.0).ToString("0.#", CultureInfo.InvariantCulture) + " Mbps" : string.Empty)})" : "remux";
+        return args;
+    }
+
+    /// <summary>A second ffmpeg output per text subtitle track, written to the session's temporary files.</summary>
+    private static List<string> SubtitleArgs(StreamTicket ticket, PlaybackSession session)
+    {
+        JsonObject? probe = ticket.Probe == null ? null : JsonNode.Parse(ticket.Probe) as JsonObject;
+        var args = new List<string>();
+        foreach (JsonNode? sub in (probe?["subs"] as JsonArray ?? []).Take(16))
+        {
+            if (sub?["text"]?.GetValue<bool>() == true && sub["index"] is JsonNode idx)
+            {
+                int track = idx.GetValue<int>();
+                string path = Path.Combine(SubtitleDir, $"{session.Id}-{track}.vtt");
+                session.SubtitleFiles[track] = path;
+                args.AddRange(["-map", "0:s:" + track.ToString(CultureInfo.InvariantCulture), "-c:s", "webvtt", "-flush_packets", "1", "-f", "webvtt", path]);
+            }
+        }
+
+        if (args.Count > 0)
+        {
+            Directory.CreateDirectory(SubtitleDir);
+        }
+
+        return args;
+    }
+
+    /// <summary>Ways to run a remux, most capable first; each later one drops what may have made ffmpeg fail to start.</summary>
+    private List<(HardwareChoice? Hw, bool Subs)> Attempts(bool transcodeVideo, bool subtitles)
+    {
         HardwareChoice? hardware = transcodeVideo && Plugin.Settings.UseHardwareEncoding && DateTime.UtcNow >= _hardwareOffUntil ? _server.Hardware : null;
-        PlaybackSession? session = string.IsNullOrEmpty(player) ? null : new PlaybackSession(ticket.Id, start, CancellationTokenSource.CreateLinkedTokenSource(ct));
-        CancellationToken token = session?.Token ?? ct;
-        var subtitleArgs = new List<string>();
-        if (session != null)
-        {
-            foreach (JsonNode? sub in (probe?["subs"] as JsonArray ?? []).Take(16))
-            {
-                if (sub?["text"]?.GetValue<bool>() == true && sub["index"] is JsonNode idx)
-                {
-                    int track = idx.GetValue<int>();
-                    string path = Path.Combine(SubtitleDir, $"{session.Id}-{track}.vtt");
-                    session.SubtitleFiles[track] = path;
-                    subtitleArgs.AddRange(["-map", "0:s:" + track.ToString(CultureInfo.InvariantCulture), "-c:s", "webvtt", "-flush_packets", "1", "-f", "webvtt", path]);
-                }
-            }
-
-            CancelPrevious(_sessions, player!, session);
-        }
-
-        // Most capable first; each later attempt drops what may have made ffmpeg fail to start.
         var attempts = new List<(HardwareChoice? Hw, bool Subs)>();
         foreach (HardwareChoice? hw in hardware != null ? new[] { hardware, null } : new HardwareChoice?[] { null })
         {
-            if (subtitleArgs.Count > 0)
+            if (subtitles)
             {
                 attempts.Add((hw, true));
             }
@@ -310,58 +529,21 @@ public sealed class MediaTools
             attempts.Add((hw, false));
         }
 
-        try
+        return attempts;
+    }
+
+    private void AttemptFailed(List<(HardwareChoice? Hw, bool Subs)> attempts, int i)
+    {
+        (HardwareChoice? hw, bool subs) = attempts[i];
+        if (hw != null && (i + 1 >= attempts.Count || attempts[i + 1].Hw == null))
         {
-            if (subtitleArgs.Count > 0)
-            {
-                Directory.CreateDirectory(SubtitleDir);
-            }
-
-            for (int i = 0; i < attempts.Count && !token.IsCancellationRequested; i++)
-            {
-                (HardwareChoice? hw, bool subs) = attempts[i];
-                if (i > 0)
-                {
-                    response.StatusCode = StatusCodes.Status200OK;
-                    if (!subs)
-                    {
-                        session?.SubtitleFiles.Clear();
-                    }
-                }
-
-                List<string> args = Build(hw, out string encoder);
-                string kind = transcodeVideo ? $"transcode ({encoder}{(videoBitrate > 0 ? ", " + (maxBitrate / 1_000_000.0).ToString("0.#", CultureInfo.InvariantCulture) + " Mbps" : string.Empty)})" : "remux";
-                if (await PipeAsync(ffmpeg, subs ? [.. args, .. subtitleArgs] : args, response, kind, ticket, start, token).ConfigureAwait(false))
-                {
-                    return;
-                }
-
-                if (token.IsCancellationRequested)
-                {
-                    return;
-                }
-
-                if (hw != null && (i + 1 >= attempts.Count || attempts[i + 1].Hw == null))
-                {
-                    // The hardware encoder doesn't work here (no device access, driver...): use the CPU for a while.
-                    _hardwareOffUntil = DateTime.UtcNow.AddMinutes(30);
-                    _log.LogWarning("AIO Stream: hardware encoding ({Type}) failed; converting on the CPU for the next 30 minutes", hw.Type);
-                }
-                else if (subs)
-                {
-                    _log.LogInformation("AIO Stream: retrying without subtitle tracks");
-                }
-            }
+            // The hardware encoder doesn't work here (no device access, driver...): use the CPU for a while.
+            _hardwareOffUntil = DateTime.UtcNow.AddMinutes(30);
+            _log.LogWarning("AIO Stream: hardware encoding ({Type}) failed; converting on the CPU for the next 30 minutes", hw.Type);
         }
-        finally
+        else if (subs)
         {
-            if (session != null)
-            {
-                session.Done = true;
-                _sessions.TryRemove(new KeyValuePair<string, PlaybackSession>(player!, session));
-                session.Dispose();
-                _ = DeleteLaterAsync(session.SubtitleFiles.Values.ToList());
-            }
+            _log.LogInformation("AIO Stream: retrying without subtitle tracks");
         }
     }
 
@@ -1119,6 +1301,9 @@ public sealed class PlaybackSession : IDisposable
     public CancellationToken Token { get; }
 
     public ConcurrentDictionary<int, string> SubtitleFiles { get; } = new();
+
+    /// <summary>The segments, when this remux is played as HLS.</summary>
+    public HlsStream? Hls { get; set; }
 
     private volatile bool _done;
 

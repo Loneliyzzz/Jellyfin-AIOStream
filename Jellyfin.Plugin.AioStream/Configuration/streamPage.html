@@ -901,11 +901,23 @@ a.sectionTitle:hover { color: var(--accent); }
 .upNext .actions { display: flex; gap: .6em; }
 .errorPanel {
   position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); z-index: 6; width: min(30em, calc(100vw - 2em)); background: #151f2e; border-radius: .35em;
-  padding: 1.4em; box-shadow: 0 .6em 2.4em rgba(0, 0, 0, .6);
+  padding: 1.4em; box-shadow: 0 .6em 2.4em rgba(0, 0, 0, .6); max-height: calc(100% - 2em); overflow-y: auto;
 }
 .errorPanel h2 { margin: 0 0 .5em; font-weight: 400; font-size: 1.25em; }
 .errorPanel p { color: rgba(255, 255, 255, .75); line-height: 1.55; margin: 0 0 1em; }
 .errorPanel .actions { display: flex; flex-wrap: wrap; gap: .6em; }
+.logSheet {
+  position: fixed; z-index: 400; left: 1em; right: 1em; top: max(1em, env(safe-area-inset-top)); bottom: max(1em, env(safe-area-inset-bottom));
+  max-width: 50em; margin: 0 auto; display: flex; flex-direction: column; background: #151f2e; border-radius: .4em; padding: 1em;
+  box-shadow: 0 .6em 2.4em rgba(0, 0, 0, .7);
+}
+.logHead { display: flex; align-items: center; flex-wrap: wrap; gap: .6em; }
+.logHead h2 { flex: 1; margin: 0; font-weight: 400; font-size: 1.15em; }
+.errorLog {
+  flex: 1; margin: .9em 0 0; padding: .7em .8em; overflow: auto; background: rgba(0, 0, 0, .35); border-radius: .3em;
+  font: .75em/1.5 ui-monospace, Menlo, Consolas, monospace; color: rgba(255, 255, 255, .82); white-space: pre-wrap; word-break: break-word;
+  -webkit-user-select: text; user-select: text;
+}
 .trailerFrame { position: fixed; z-index: 260; left: 50%; top: 50%; transform: translate(-50%, -50%); width: min(70em, 94vw); aspect-ratio: 16 / 9; background: #000; border-radius: .3em; overflow: hidden; box-shadow: 0 .6em 2.4em rgba(0, 0, 0, .7); }
 .trailerFrame iframe { width: 100%; height: 100%; border: 0; }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation-duration: .01ms !important; } }
@@ -3020,6 +3032,13 @@ a.sectionTitle:hover { color: var(--accent); }
     flac: canPlay('audio/mp4; codecs="flac"') || canPlay('audio/flac'),
     opus: canPlay('audio/webm; codecs="opus"') || canPlay('audio/mp4; codecs="opus"')
   };
+  // Apple's players (Safari, every browser on iOS, the Jellyfin iOS app) play MP4 only when they can request it by
+  // byte range, which a stream the server is still writing can't offer: they get repackaged streams as HLS.
+  // localStorage aioStream.hls = 1 or 0 turns that on or off whatever the browser.
+  var HLS = (function () {
+    try { var o = localStorage.getItem('aioStream.hls'); if (o === '1' || o === '0') return o === '1'; } catch (e) { /* ignore */ }
+    return /Apple/.test(navigator.vendor || '') && canPlay('application/vnd.apple.mpegurl');
+  })();
   function videoOk(v) {
     if (!v) return true;
     if (v.codec === 'h264') return (v.bitDepth || 8) <= 8 && !/10|4:4:4|4:2:2/.test(v.profile || '');
@@ -3120,12 +3139,20 @@ a.sectionTitle:hover { color: var(--accent); }
   var video = document.getElementById('video');
   var $ = function (id) { return document.getElementById(id); };
 
-  /** Playback steps in the browser console, for troubleshooting ("[AIO Stream] …"). Tickets are cut short. */
+  /**
+   * Playback steps in the browser console, for troubleshooting ("[AIO Stream] …"). Tickets are cut short. The last
+   * few are also kept for the error panel's Details, for devices without a console to read (phones, TV apps).
+   */
+  var LOGS = [];
   function log() {
     var args = ['[AIO Stream]'].concat([].slice.call(arguments).map(function (a) {
-      return typeof a === 'string' ? a.replace(/(Play|Remux|Probe|Keyframe|EmbeddedSub|Sub)\/([\w-]{6})[\w-]+/g, '$1/$2…') : a;
+      return typeof a === 'string' ? a.replace(/(Play|Remux|HlsStart|Hls|Probe|Keyframe|EmbeddedSub|Sub)\/([\w-]{6})[\w-]+/g, '$1/$2…') : a;
     }));
     try { console.info.apply(console, args); } catch (e) { /* ignore */ }
+    var line = args.slice(1).map(function (a) { try { return typeof a === 'string' ? a : JSON.stringify(a); } catch (e) { return String(a); } }).join(' ');
+    // Links to debrid services carry the account's token: only their host is kept.
+    LOGS.push(new Date().toTimeString().slice(0, 8) + ' ' + line.replace(/(https?:\/\/[^\/\s]+)\/\S*/g, '$1/…'));
+    if (LOGS.length > 40) LOGS.shift();
   }
   function setStatus(text, spinning) {
     $('pstatus').textContent = text || '';
@@ -3215,6 +3242,7 @@ a.sectionTitle:hover { color: var(--accent); }
     P.stream = s;
     markSource();
     P.tries = {};
+    P.hlsRestarts = 0;
     P.switchedFrom = null;
     if (!keepTracks) { P.audioIndex = null; P.subSel = null; P.cues = []; renderSubs(true); stopExtraction(); stopIndexed(); }
     removeOverlays();
@@ -3222,7 +3250,8 @@ a.sectionTitle:hover { color: var(--accent); }
     if (!CONFIG.proxy && !s.url && !CONFIG.remux) return fail('This source can\'t be played directly.');
     // Not playing through the server: the browser starts loading the file from the debrid service right away
     // while the server reads its details; most files just keep playing, others switch once the details are in.
-    var early = !CONFIG.proxy && !!s.url && !s.__probe;
+    // Not MKV in a browser that can't open it at all (Safari, iOS): that only fails, after a while.
+    var early = !CONFIG.proxy && !!s.url && !s.__probe && !(/\.mkv$/i.test(s.filename || '') && !canPlay('video/x-matroska'));
     log('source ' + i + ':', s.filename || s.name);
     var probeStarted = Date.now();
     // Resuming: look up the start keyframe while the file is probed (each costs seconds on remote files).
@@ -3266,6 +3295,7 @@ a.sectionTitle:hover { color: var(--accent); }
     if (plan.mode === 'transcode' && !CONFIG.transcode) plan = { mode: 'remux', risky: true };
     if (plan.mode === 'direct' && !CONFIG.proxy && !P.stream.url) plan = { mode: 'remux' };
     P.plan = plan;
+    P.hlsGo = null;
     var ticket = encodeURIComponent(P.stream.ticket);
     if (plan.mode === 'direct') {
       setStatus('Starting stream…', true);
@@ -3278,10 +3308,46 @@ a.sectionTitle:hover { color: var(--accent); }
     P.kf = null;
     var kf = vt || start < 1 ? Promise.resolve(start) : early || keyframeAt(P.stream.ticket, start);
     setStatus(vt ? 'Converting for your browser…' : 'Starting stream…', true);
+    var mode = vt ? 'transcode' : 'remux';
+    // Each start replaces the one before (a seek while one is starting): only the newest gets played.
+    var go = P.hlsGo = HLS ? { pending: true } : null;
     kf.then(function (k) {
-      if (!P || P.seq !== my) return;
-      setSource(BASE + '/AioStream/Remux/' + ticket + '?' + qs({ t: k.toFixed(3), a: P.audioIndex || 0, vt: vt, p: PLAYER_ID, b: bitrateLimit() || null }), vt ? 'transcode' : 'remux', k, 0);
+      if (!P || P.seq !== my || P.hlsGo !== go) return;
+      var q = { t: k.toFixed(3), a: P.audioIndex || 0, vt: vt, p: PLAYER_ID, b: bitrateLimit() || null };
+      if (!go) return setSource(BASE + '/AioStream/Remux/' + ticket + '?' + qs(q), mode, k, 0);
+      // HLS: the server answers once the stream has enough segments to play (the player then fetches them itself).
+      fetchWithin(BASE + '/AioStream/HlsStart/' + ticket + '?' + qs(q), 90000).then(function (r) {
+        return r.json().catch(function () { return {}; }).then(function (j) {
+          if (!r.ok || !j.id) throw new Error(j.detail || j.title || 'HTTP ' + r.status);
+          return j;
+        });
+      }).then(function (j) {
+        go.pending = false;
+        if (!P || P.seq !== my || P.hlsGo !== go) return stopHls(j.id);
+        setSource(BASE + '/AioStream/Hls/' + j.id + '/index.m3u8', mode, k, 0, j.id);
+      }, function (e) {
+        go.pending = false;
+        if (!P || P.seq !== my || P.hlsGo !== go) return;
+        log('HLS start failed:', e && e.name === 'AbortError' ? 'timed out' : (e && e.message) || String(e));
+        onMediaError(e && e.name !== 'AbortError' && e.message ? e.message : 'The server didn\'t start the stream in time.');
+      });
     });
+  }
+  /**
+   * An HLS stream the server no longer has (stopped after a long pause, or the server restarted): players just wait
+   * for more, so ask, and start a new one from the same spot at once rather than after the stall timeout.
+   */
+  function checkHls(id) {
+    fetch(BASE + '/AioStream/Hls/' + encodeURIComponent(id) + '/index.m3u8', { cache: 'no-store' }).then(function (r) {
+      if (r.status !== 404 || !P || P.hls !== id || (P.hlsGo && P.hlsGo.pending)) return;
+      if ((P.hlsRestarts = (P.hlsRestarts || 0) + 1) > 3) return;
+      log('HLS stream ' + id.slice(0, 6) + '… is gone at ' + absTime().toFixed(1) + ' s; starting a new one');
+      begin(absTime(), P.plan);
+    }, function () { /* offline: the stall timer deals with it */ });
+  }
+  /** Tells the server an HLS stream is no longer needed (it also stops by itself once nothing asks for it). */
+  function stopHls(id) {
+    if (id) fetch(BASE + '/AioStream/Hls/' + encodeURIComponent(id) + '/Stop', { method: 'POST', keepalive: true }).catch(function () { /* ignore */ });
   }
   /** The keyframe at or before a time, where a repackaged stream can start exactly. */
   function keyframeAt(ticket, at) {
@@ -3295,8 +3361,12 @@ a.sectionTitle:hover { color: var(--accent); }
     return fetch(url, { cache: 'no-store', signal: ctl ? ctl.signal : undefined })
       .then(function (r) { clearTimeout(timer); return r; }, function (e) { clearTimeout(timer); throw e; });
   }
-  function setSource(url, mode, offset, seekTo) {
-    log('play as ' + mode + (seekTo > 0 ? ' from ' + seekTo.toFixed(1) + ' s' : offset ? ' from ' + offset.toFixed(1) + ' s' : '') + ':', url.replace(BASE, ''));
+  function setSource(url, mode, offset, seekTo, hlsId) {
+    log('play as ' + mode + (hlsId ? ' (HLS)' : '') + (seekTo > 0 ? ' from ' + seekTo.toFixed(1) + ' s' : offset ? ' from ' + offset.toFixed(1) + ' s' : '') + ':', url.replace(BASE, ''));
+    // Any other source replaces the HLS stream playing, and one still starting.
+    if (!hlsId) P.hlsGo = null;
+    if (P.hls && P.hls !== hlsId) stopHls(P.hls);
+    P.hls = hlsId || null;
     P.stallRetries = P.stallRetries || 0;
     var previousMode = P.mode;
     P.mode = mode;
@@ -3305,6 +3375,7 @@ a.sectionTitle:hover { color: var(--accent); }
     P.loadStarted = Date.now();
     P.rebuffers = [];
     P.gotData = false;
+    P.progressed = false;
     P.logged = false;
     P.gotMeta = false;
     video.src = url; // setting src starts loading; an extra load() would abort it and start ffmpeg twice
@@ -3323,6 +3394,7 @@ a.sectionTitle:hover { color: var(--accent); }
     stopExtraction();
     stopIndexed();
     clearTimeout(watchdog);
+    if (P) { stopHls(P.hls); P.hls = null; P.hlsGo = null; }
     video.removeAttribute('src');
     try { video.load(); } catch (e) { /* ignore */ }
   }
@@ -3379,7 +3451,16 @@ a.sectionTitle:hover { color: var(--accent); }
   }
   video.addEventListener('error', function () {
     if (!P || !video.getAttribute('src')) return;
+    // The server stops the HLS stream playing as soon as its replacement starts (a seek): its errors don't count.
+    if (P.hlsGo && P.hlsGo.pending) return;
     var code = video.error ? video.error.code : 0;
+    // An HLS stream that played and then went away (stopped after a long pause, the server restarted): a new one
+    // from the same spot. Not more than a few times, in case the picture or sound itself is the problem. (Played:
+    // time moved on. Some players report "playing" before they've read anything.)
+    if (P.hls && P.progressed && (P.hlsRestarts = (P.hlsRestarts || 0) + 1) <= 3) {
+      log('HLS stream lost at ' + absTime().toFixed(1) + ' s (' + (video.error ? 'code ' + code + ' ' + (video.error.message || '') : 'error') + '); starting a new one');
+      return begin(absTime(), P.plan);
+    }
     // The sound device failed (headphones unplugged, output switched): the file is fine, so reload it where it was.
     if (/AUDIO_RENDERER/.test((video.error && video.error.message) || '') && P.gotData && (P.audioResets = (P.audioResets || 0) + 1) <= 3) {
       var at = absTime();
@@ -3392,6 +3473,8 @@ a.sectionTitle:hover { color: var(--accent); }
     if (!P) return;
     if (!P.gotMeta) { P.gotMeta = true; log('file info reached the browser after ' + ((Date.now() - P.loadStarted) / 1000).toFixed(1) + ' s'); }
     if (P.pendingSeek && P.mode === 'direct') { try { video.currentTime = P.pendingSeek; } catch (e) { /* ignore */ } }
+    // A playlist still growing can look live, and live streams start at their newest part: this one starts at 0.
+    if (P.hls && !P.gotData && video.currentTime > 1) { log('HLS opened at ' + video.currentTime.toFixed(1) + ' s; back to its start'); try { video.currentTime = 0; } catch (e) { /* ignore */ } }
     // Audio-only playback means the browser couldn't decode the picture.
     if (P.probe && P.probe.video && video.videoWidth === 0 && P.mode === 'direct') {
       setTimeout(function () { if (P && video.videoWidth === 0 && P.mode === 'direct') onMediaError('Your browser can\'t decode this video.'); }, 1500);
@@ -3414,6 +3497,7 @@ a.sectionTitle:hover { color: var(--accent); }
   video.addEventListener('waiting', function () {
     if (!P) return;
     setStatus(P.gotData ? '' : $('pstatus').textContent, true);
+    if (P.hls && P.progressed) checkHls(P.hls);
     // Another audio track through the server that keeps pausing to load: the server can't keep up.
     if (P.switchedFrom && P.gotData && P.mode !== 'direct') {
       var now = Date.now();
@@ -3424,7 +3508,7 @@ a.sectionTitle:hover { color: var(--accent); }
     var my = P.seq, started = P.loadStarted, at = absTime(), wait = P.switchedFrom ? 10000 : 25000;
     stallTimer = setTimeout(function () {
       stallTimer = null;
-      if (!P || P.seq !== my || P.loadStarted !== started || !video.paused && video.readyState >= 3) return;
+      if (!P || P.seq !== my || P.loadStarted !== started || !video.paused && video.readyState >= 3 || P.hlsGo && P.hlsGo.pending) return;
       log('stalled for ' + wait / 1000 + ' s at ' + at.toFixed(1) + ' s (' + P.mode + ')');
       if (P.mode === 'direct') return onMediaError('The source stopped sending data.');
       if (backToDirect('stalled')) return;
@@ -3439,6 +3523,7 @@ a.sectionTitle:hover { color: var(--accent); }
   var lastSave = 0;
   video.addEventListener('timeupdate', function () {
     if (!P) return;
+    if (!P.progressed && !video.paused && video.currentTime > 1) P.progressed = true;
     if (!P.pendingSeek) updateSlider();
     if (Date.now() - lastSave > 10000) { lastSave = Date.now(); saveProgress(); }
     checkSubtitles();
@@ -4080,6 +4165,7 @@ a.sectionTitle:hover { color: var(--accent); }
     P = null;
     closeSheet();
     removeOverlays();
+    document.querySelectorAll('.logSheet').forEach(function (n) { n.remove(); });
     watchEl.classList.add('hide');
     document.body.classList.remove('playerOpen');
     if (document.fullscreenElement) document.exitFullscreen().catch(function () { /* ignore */ });
@@ -4108,6 +4194,7 @@ a.sectionTitle:hover { color: var(--accent); }
     panel.innerHTML = '<h2>' + (opts.noSources ? 'Nothing to play' : 'Playback error') + '</h2><p>' + esc(message) + '</p><div class="actions">' +
       (others ? '<button class="raisedButton primary" data-a="source">' + icon('list') + 'Try another source</button>' : '') +
       (P && P.stream && !opts.noSources ? '<button class="raisedButton" data-a="external">' + icon('external') + 'Other player</button>' : '') +
+      (LOGS.length ? '<button class="raisedButton" data-a="details">Details</button>' : '') +
       '<button class="raisedButton" data-a="close">Close</button></div>';
     panel.addEventListener('click', function (e) {
       var a = e.target.closest('[data-a]');
@@ -4115,10 +4202,37 @@ a.sectionTitle:hover { color: var(--accent); }
       var act = a.getAttribute('data-a');
       if (act === 'close') return closePlayer();
       if (act === 'external') return externalSheet();
+      if (act === 'details') return showDetails();
       sourceSheet(Promise.resolve({ streams: P.streams }), P.streamIndex, function (i) { panel.remove(); startStream(i, P.pendingSeek || absTime() || P.startAt); });
     });
     playerEl.appendChild(panel);
     showOsd(true);
+  }
+  /** What was tried and how it went, over the page (a phone's player is too small): phones and TVs have no console. */
+  function showDetails() {
+    document.querySelectorAll('.logSheet').forEach(function (n) { n.remove(); });
+    var text = 'Browser: ' + navigator.userAgent + '\nHLS: ' + (HLS ? 'yes' : 'no') + ', MKV: ' + (canPlay('video/x-matroska') ? 'yes' : 'no') +
+      ', HEVC: ' + (SUPPORT.hevc ? 'yes' : 'no') + '\n\n' + LOGS.join('\n');
+    var box = document.createElement('div');
+    box.className = 'logSheet';
+    box.setAttribute('role', 'dialog');
+    box.innerHTML = '<div class="logHead"><h2>Playback details</h2><button class="raisedButton" data-a="copy">' + icon('copy') + 'Copy</button>' +
+      '<button class="raisedButton" data-a="close">Close</button></div><pre class="errorLog"></pre>';
+    var pre = box.querySelector('pre');
+    pre.textContent = text;
+    box.addEventListener('click', function (e) {
+      var a = e.target.closest('[data-a]');
+      if (!a) return;
+      if (a.getAttribute('data-a') === 'close') return box.remove();
+      (navigator.clipboard ? navigator.clipboard.writeText(text) : Promise.reject()).then(function () { toast('Copied.'); }, function () {
+        // No clipboard access (a page served over plain http): select it for the device's own Copy.
+        var r = document.createRange(); r.selectNodeContents(pre);
+        var sel = window.getSelection(); sel.removeAllRanges(); sel.addRange(r);
+        toast('Selected: use your device\'s Copy.');
+      });
+    });
+    (isFullscreen() ? playerEl : document.body).appendChild(box);
+    pre.scrollTop = pre.scrollHeight;
   }
   function streamLink() {
     if (!P || !P.stream) return '';
@@ -4192,7 +4306,7 @@ a.sectionTitle:hover { color: var(--accent); }
     playerEl.querySelectorAll('.playbackInfo').forEach(function (n) { n.remove(); });
     if (!infoOn || !P || !P.stream) return;
     var p = P.probe || {}, v = p.video || {}, a = (p.audio || []).filter(function (x) { return x.index === P.audioIndex; })[0] || {};
-    var method = { direct: 'Direct playing', remux: 'Direct streaming (repackaged)', transcode: 'Transcoding' }[P.mode] || '-';
+    var method = ({ direct: 'Direct playing', remux: 'Direct streaming (repackaged)', transcode: 'Transcoding' }[P.mode] || '-') + (P.hls ? ' as HLS' : '');
     var rows = [
       ['Play method', method],
       ['Container', p.container || '-'],
@@ -4724,7 +4838,8 @@ a.sectionTitle:hover { color: var(--accent); }
   window.aioStreamState = function () {
     return P ? {
       mode: P.mode, offset: P.offset, time: absTime(), duration: totalDuration(), audio: P.audioIndex,
-      subtitle: P.subSel, cues: P.cues.length, index: ix ? { state: ix.state, lines: ix.all.length, libass: !!ix.layerReady, libassTime: ix.layer && ix.layer._lastDemandTime ? +(ix.layer._lastDemandTime.mediaTime + ix.layer.timeOffset).toFixed(2) : null } : null, stream: P.stream && P.stream.filename, plan: P.plan, paused: video.paused
+      subtitle: P.subSel, cues: P.cues.length, index: ix ? { state: ix.state, lines: ix.all.length, libass: !!ix.layerReady, libassTime: ix.layer && ix.layer._lastDemandTime ? +(ix.layer._lastDemandTime.mediaTime + ix.layer.timeOffset).toFixed(2) : null } : null, stream: P.stream && P.stream.filename, plan: P.plan, paused: video.paused,
+      hls: P.hls
     } : null;
   };
 

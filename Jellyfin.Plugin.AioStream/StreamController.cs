@@ -498,14 +498,7 @@ public class StreamController : ControllerBase
                 await _media.ProbeAsync(st, ct).ConfigureAwait(false);
             }
 
-            // The page may ask for less (a user's own limit), never for more than this connection allows.
-            long limit = BitrateLimit();
-            if (b is > 0 && (limit == 0 || b < limit))
-            {
-                limit = Math.Max(300_000, b.Value);
-            }
-
-            await _media.RemuxAsync(st, Response, Math.Max(0, t), a, transcode, PlayerId(p), limit, ct).ConfigureAwait(false);
+            await _media.RemuxAsync(st, Response, Math.Max(0, t), a, transcode, PlayerId(p), RemuxBitrate(b), ct).ConfigureAwait(false);
         }
         catch (HttpRequestException ex)
         {
@@ -515,6 +508,106 @@ public class StreamController : ControllerBase
                 Response.StatusCode = StatusCodes.Status502BadGateway;
             }
         }
+    }
+
+    /// <summary>
+    /// Like <see cref="Remux"/>, as HLS: Apple's players (Safari, every browser on iOS, the Jellyfin iOS app) can't
+    /// play a stream of MP4 that has no byte ranges. Answers <c>{"id":"…"}</c> once the first segment is ready;
+    /// the playlist is then at <c>Hls/{id}/index.m3u8</c>.
+    /// </summary>
+    [HttpGet("HlsStart/{ticket}")]
+    [AllowAnonymous]
+    [Produces(MediaTypeNames.Application.Json)]
+    public async Task<ActionResult> HlsStart([FromRoute] string ticket, [FromQuery] double t, [FromQuery] int a, [FromQuery] int vt, [FromQuery] string? p, [FromQuery] long? b, CancellationToken ct)
+    {
+        PluginConfiguration c = Plugin.Settings;
+        StreamTicket? st = _tickets.Get(ticket);
+        string? player = PlayerId(p);
+        if (st == null || st.IsSubtitle || !c.AllowRemux || !_media.HasFfmpeg || player == null)
+        {
+            return NotFound();
+        }
+
+        bool transcode = vt == 1 && c.AllowVideoTranscode;
+        t = double.IsFinite(t) ? Math.Max(0, t) : 0;
+        try
+        {
+            if (st.Probe == null)
+            {
+                await _media.ProbeAsync(st, ct).ConfigureAwait(false);
+            }
+
+            string? id = await _media.StartHlsAsync(st, t, a, transcode, player, RemuxBitrate(b), ct).ConfigureAwait(false);
+            return id == null
+                ? Problem("The server's ffmpeg couldn't " + (transcode ? "convert" : "repackage") + " this source.", statusCode: StatusCodes.Status502BadGateway)
+                : Content(new JsonObject { ["id"] = id }.ToJsonString(), MediaTypeNames.Application.Json);
+        }
+        catch (HttpRequestException ex)
+        {
+            _log.LogWarning("AIO Stream: HLS stream failed to open the source: {Message}", ex.Message);
+            return Problem(ex.Message, statusCode: StatusCodes.Status502BadGateway);
+        }
+        catch (OperationCanceledException)
+        {
+            // The page gave up waiting or moved on (the stream was stopped with it).
+            return new EmptyResult();
+        }
+    }
+
+    /// <summary>
+    /// An HLS stream's playlist, init segment or a segment. The stream's random id grants access, as a ticket does:
+    /// the player's requests carry no token.
+    /// </summary>
+    [HttpGet("Hls/{id}/{file}")]
+    [AllowAnonymous]
+    public ActionResult Hls([FromRoute] string id, [FromRoute] string file)
+    {
+        HlsStream? hls = _media.Hls(id);
+        if (hls == null)
+        {
+            return NotFound();
+        }
+
+        if (file == "index.m3u8")
+        {
+            Response.Headers.CacheControl = "no-cache, no-store";
+            return Content(hls.Playlist(), "application/vnd.apple.mpegurl");
+        }
+
+        if (file == "init.mp4")
+        {
+            return hls.Init is byte[] init ? File(init, "video/mp4") : NotFound();
+        }
+
+        if (file.EndsWith(".m4s", StringComparison.Ordinal)
+            && int.TryParse(file.AsSpan(0, file.Length - 4), NumberStyles.None, CultureInfo.InvariantCulture, out int n)
+            && hls.SegmentPath(n) is string path)
+        {
+            return PhysicalFile(path, "video/mp4", enableRangeProcessing: true);
+        }
+
+        return NotFound();
+    }
+
+    /// <summary>Stops an HLS stream: the page moved on or closed the player.</summary>
+    [HttpPost("Hls/{id}/Stop")]
+    [AllowAnonymous]
+    public ActionResult HlsStop([FromRoute] string id)
+    {
+        _media.StopHls(id);
+        return NoContent();
+    }
+
+    /// <summary>The bitrate limit for a remux: the page may ask for less (a user's own limit), never for more than this connection allows.</summary>
+    private long RemuxBitrate(long? asked)
+    {
+        long limit = BitrateLimit();
+        if (asked is > 0 && (limit == 0 || asked < limit))
+        {
+            limit = Math.Max(300_000, asked.Value);
+        }
+
+        return limit;
     }
 
     /// <summary>
