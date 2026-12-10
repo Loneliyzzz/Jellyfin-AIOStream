@@ -500,14 +500,17 @@ public sealed class MediaTools
         {
             args.AddRange(["-f", "mpegts"]);
         }
+        else if (hls)
+        {
+            // As ffmpeg's own HLS muxer writes it, which is what Apple's players are known to take: the movie
+            // header after the first fragment, with edit lists for where each track starts, a sidx box before each
+            // fragment, and one fragment (from a keyframe, at least a segment long) per segment.
+            args.AddRange(["-f", "mp4", "-movflags", "frag_keyframe+dash+delay_moov", "-min_frag_duration", "6000000"]);
+        }
         else
         {
-            args.AddRange(["-f", "mp4", "-movflags", "frag_keyframe+empty_moov+default_base_moof"]);
-            if (!hls)
-            {
-                // Browsers playing the stream as it comes get data sooner with short fragments.
-                args.AddRange(["-frag_duration", "2000000"]);
-            }
+            // Browsers playing the stream as it comes get data sooner with short fragments.
+            args.AddRange(["-f", "mp4", "-movflags", "frag_keyframe+empty_moov+default_base_moof", "-frag_duration", "2000000"]);
         }
 
         args.Add("pipe:1");

@@ -3103,7 +3103,7 @@ body.pseudoFs .playerFrame { z-index: 1000; }
     var vOk = videoOk(probe.video);
     var direct = vOk && audioOk(audio) && containerOk(probe, filename) && (audioIndex === defaultAudio(probe) || (probe.audio || []).length <= 1);
     if (direct) return { mode: 'direct' };
-    if (vOk) return { mode: 'remux' };
+    if (vOk && remuxable(probe)) return { mode: 'remux' };
     return { mode: 'transcode' };
   }
 
@@ -3364,6 +3364,38 @@ body.pseudoFs .playerFrame { z-index: 1000; }
       begin(absTime(), P.plan);
     }, function () { /* offline: the stall timer deals with it */ });
   }
+  /**
+   * Apple's players ask again and again for a segment they can't play, and give up only minutes later. The server
+   * counts the requests, so a stream that won't start is replaced (converted instead) within seconds.
+   */
+  function watchHlsStart(id) {
+    var my = P.seq, polls = 0;
+    (function poll() {
+      setTimeout(function () {
+        if (!P || P.seq !== my || P.hls !== id || P.progressed) return;
+        fetch(BASE + '/AioStream/Hls/' + encodeURIComponent(id) + '/state', { cache: 'no-store' })
+          .then(function (r) { return r.ok ? r.json() : null; })
+          .then(function (j) {
+            if (!P || P.seq !== my || P.hls !== id || P.progressed) return;
+            if (j && j.repeats >= 10) {
+              log('the player asked for the same HLS segment ' + j.repeats + ' times in a row: it can\'t play this ' + (j.ts ? 'MPEG-TS' : 'MP4') + ' stream');
+              if (!j.ts && P.probe && P.probe.video && P.probe.video.codec === 'hevc') {
+                try { localStorage.setItem(HEVC_HLS_KEY, '1'); } catch (e) { /* ignore */ }
+              }
+              return onMediaError('Your device can\'t play this stream.');
+            }
+            if (++polls < 20) poll();
+          }, function () { if (++polls < 20) poll(); });
+      }, 1500);
+    })();
+  }
+  // HEVC repackaged as HLS that this device's player couldn't play: later ones are converted straight away. The key
+  // names the MP4 layout the server writes, so a new layout gets a new try.
+  var HEVC_HLS_KEY = 'aioStream.hevcHlsFails.2';
+  function remuxable(probe) {
+    if (!HLS || !probe || !probe.video || probe.video.codec !== 'hevc') return true;
+    try { return localStorage.getItem(HEVC_HLS_KEY) !== '1'; } catch (e) { return true; }
+  }
   /** Tells the server an HLS stream is no longer needed (it also stops by itself once nothing asks for it). */
   function stopHls(id) {
     if (id) fetch(BASE + '/AioStream/Hls/' + encodeURIComponent(id) + '/Stop', { method: 'POST', keepalive: true }).catch(function () { /* ignore */ });
@@ -3386,6 +3418,7 @@ body.pseudoFs .playerFrame { z-index: 1000; }
     if (!hlsId) P.hlsGo = null;
     if (P.hls && P.hls !== hlsId) stopHls(P.hls);
     P.hls = hlsId || null;
+    if (hlsId) watchHlsStart(hlsId);
     P.stallRetries = P.stallRetries || 0;
     var previousMode = P.mode;
     P.mode = mode;
@@ -3485,7 +3518,7 @@ body.pseudoFs .playerFrame { z-index: 1000; }
     var at = P.pendingSeek || absTime() || P.startAt || 0;
     var plan = P.plan || { mode: 'direct' };
     P.tries[plan.mode] = true;
-    if (CONFIG.remux && plan.mode === 'direct' && !P.tries.remux && (!P.probe || videoOk(P.probe.video))) return begin(at, { mode: 'remux' });
+    if (CONFIG.remux && plan.mode === 'direct' && !P.tries.remux && (!P.probe || videoOk(P.probe.video) && remuxable(P.probe))) return begin(at, { mode: 'remux' });
     if (CONFIG.transcode && !P.tries.transcode && plan.mode !== 'transcode') return begin(at, { mode: 'transcode' });
     // Converting only to fit the bitrate limit failed: playing the original beats not playing at all.
     if (plan.bitrate && CONFIG.remux && !P.tries.remux && P.probe && videoOk(P.probe.video)) return begin(at, { mode: 'remux' });

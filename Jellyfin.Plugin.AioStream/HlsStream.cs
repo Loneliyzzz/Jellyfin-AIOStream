@@ -8,7 +8,7 @@ namespace Jellyfin.Plugin.AioStream;
 /// A repackaged (or converted) stream as HLS, for Apple's players: Safari, every browser on iOS and the Jellyfin
 /// iOS app play MP4 only when they can ask for byte ranges, which a stream ffmpeg is still writing can't offer.
 /// ffmpeg writes MPEG-TS to a pipe (H.264: the format Apple's players handle best), or fragmented MP4 with a new
-/// fragment at each video keyframe (HEVC, which they take only in MP4), and this cuts it into segments at video
+/// fragment at a video keyframe every few seconds (HEVC, which they take only in MP4), and this cuts it into segments at video
 /// keyframes, listed in a playlist that grows as they are made. The pipe is read only while the stream is less than <see cref="Lookahead"/> seconds ahead of the
 /// segment the player asked for last: like a browser that stops reading, that makes ffmpeg wait for the viewer
 /// instead of downloading the whole file to disk.
@@ -382,15 +382,27 @@ public sealed class HlsStream : IDisposable
         }
     }
 
+    /// <summary>The styp box ffmpeg's HLS muxer starts its MP4 segments with (brand msdh, compatible msdh and msix).</summary>
+    private static readonly byte[] SegmentType =
+    [
+        0, 0, 0, 24, (byte)'s', (byte)'t', (byte)'y', (byte)'p', (byte)'m', (byte)'s', (byte)'d', (byte)'h',
+        0, 0, 0, 0, (byte)'m', (byte)'s', (byte)'d', (byte)'h', (byte)'m', (byte)'s', (byte)'i', (byte)'x',
+    ];
+
     private FileStream Create(int index) =>
         new(PathOf(index), FileMode.Create, FileAccess.Write, FileShare.Read | FileShare.Delete, 1 << 16);
 
-    /// <summary>Cuts fragmented MP4 between fragments (moof + mdat), each of which starts at a video keyframe.</summary>
+    /// <summary>
+    /// Cuts fragmented MP4 between fragments (sidx + moof + mdat), each of which starts at a video keyframe. Segments
+    /// are laid out as ffmpeg's own HLS muxer lays them out (Apple's players are fussy about fragmented MP4): a styp,
+    /// then the fragment's sidx boxes, its moof and its mdat.
+    /// </summary>
     private async Task<int> SegmentMp4Async(Stream input, TimeSpan idleLimit, Action? ready, CancellationToken ct)
     {
         Directory.CreateDirectory(Folder);
         byte[] head = new byte[16];
         var initParts = new List<byte[]>();
+        var indexes = new List<byte[]>(); // the next fragment's sidx boxes
         Mp4.Track? video = null;
         FileStream? file = null;
         int index = 0, made = 0;
@@ -474,6 +486,9 @@ public sealed class HlsStream : IDisposable
                         }
 
                         break;
+                    case "sidx":
+                        indexes.Add(box);
+                        break;
                     case "moof":
                         if (video == null)
                         {
@@ -488,7 +503,18 @@ public sealed class HlsStream : IDisposable
                             await EndSegmentAsync().ConfigureAwait(false);
                         }
 
-                        file ??= new FileStream(PathOf(index), FileMode.Create, FileAccess.Write, FileShare.Read | FileShare.Delete);
+                        if (file == null)
+                        {
+                            file = Create(index);
+                            await file.WriteAsync(SegmentType, ct).ConfigureAwait(false);
+                        }
+
+                        foreach (byte[] sidx in indexes)
+                        {
+                            await file.WriteAsync(sidx, ct).ConfigureAwait(false);
+                        }
+
+                        indexes.Clear();
                         await file.WriteAsync(box, ct).ConfigureAwait(false);
                         length += seconds;
                         break;

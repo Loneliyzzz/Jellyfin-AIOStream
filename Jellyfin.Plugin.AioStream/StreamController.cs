@@ -592,6 +592,14 @@ public class StreamController : ControllerBase
             return init != null ? File(init, "video/mp4", enableRangeProcessing: true) : NotFound();
         }
 
+        // For the page: a player that keeps asking for the same segment can't play the stream, and won't say so
+        // for a long time.
+        if (file == "state")
+        {
+            Response.Headers.CacheControl = "no-cache, no-store";
+            return Content(new JsonObject { ["repeats"] = hls.Repeats, ["ts"] = hls.Ts }.ToJsonString(), MediaTypeNames.Application.Json);
+        }
+
         string extension = hls.Extension;
         if (file.EndsWith(extension, StringComparison.Ordinal)
             && int.TryParse(file.AsSpan(0, file.Length - extension.Length), NumberStyles.None, CultureInfo.InvariantCulture, out int n))
