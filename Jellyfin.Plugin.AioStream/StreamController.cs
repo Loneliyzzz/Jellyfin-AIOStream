@@ -727,7 +727,8 @@ public class StreamController : ControllerBase
     }
 
     /// <summary>
-    /// One of the file's own text subtitle tracks, as WebVTT streamed from <paramref name="t"/>. With
+    /// One of the file's own subtitle tracks, as WebVTT streamed from <paramref name="t"/> (PGS as
+    /// "NOTE pgs" blocks, see <see cref="SupCues"/>). With
     /// <paramref name="d"/> the response ends instead of following playback: only <paramref name="d"/>
     /// seconds of the file, or for a remux what it has written so far. The page asks for that when
     /// something between it and the server holds streamed responses back.
@@ -844,9 +845,10 @@ public class StreamController : ControllerBase
             return new EmptyResult();
         }
 
+        // PGS display sets go as base64: the page decodes and draws their pictures itself.
         Response.Headers.CacheControl = "no-store";
         return Content(
-            JsonSerializer.Serialize(new { lines = lines.Select(l => new object[] { l.StartMs, l.DurationMs, l.Text }), missing }),
+            JsonSerializer.Serialize(new { lines = lines.Select(l => new object[] { l.StartMs, l.DurationMs, l.Data != null ? Convert.ToBase64String(l.Data) : l.Text }), missing }),
             MediaTypeNames.Application.Json);
     }
 

@@ -8,7 +8,8 @@ using Microsoft.Extensions.Logging;
 namespace Jellyfin.Plugin.AioStream;
 
 /// <summary>
-/// A Matroska file's text subtitles, read straight from where its index says each line is.
+/// A Matroska file's text and PGS (Blu-ray picture) subtitles, read straight from where its index says
+/// each line is.
 /// </summary>
 /// <remarks>
 /// mkvmerge (which muxes nearly every MKV release) indexes every subtitle block in the Cues, with the
@@ -29,6 +30,12 @@ public sealed class MkvSubtitles
 
     /// <summary>Bytes read after a block's start: a line of text, with room for typesetting.</summary>
     private const int BlockRead = 4096;
+
+    /// <summary>The same for PGS: one display set (its pictures, run-length coded) is mostly 5 to 40 KB.</summary>
+    private const int PictureBlockRead = 64 * 1024;
+
+    /// <summary>PGS kept in memory per track: past it, what lies far from the lines asked for goes.</summary>
+    private const long MaxPictureBytes = 48L * 1024 * 1024;
 
     /// <summary>Blocks of one cluster closer than this are read together.</summary>
     private const int MergeGap = 96 * 1024;
@@ -51,7 +58,7 @@ public sealed class MkvSubtitles
     /// <summary>
     /// The file's subtitle track number <paramref name="index"/> (counted among subtitle tracks, as ffprobe
     /// lists them), or null when it can't be read this way: not Matroska, no index of its lines, or a
-    /// codec that isn't text.
+    /// codec that is neither text nor PGS.
     /// </summary>
     public async Task<SubTrack?> TrackAsync(StreamTicket ticket, int index, string? probedCodec, CancellationToken ct)
     {
@@ -97,6 +104,7 @@ public sealed class MkvSubtitles
 
         List<Cue> cues = track.Cues;
         int lo = LowerBound(cues, fromMs);
+        int blockRead = track.Kind == "pgs" ? PictureBlockRead : BlockRead;
         var wanted = new List<Cue>();
         for (int i = lo; i < cues.Count && cues[i].TimeMs < toMs; i++)
         {
@@ -114,7 +122,7 @@ public sealed class MkvSubtitles
                 List<Cue>? run = null;
                 foreach (Cue cue in cluster.OrderBy(c => c.Rel))
                 {
-                    if (run == null || cue.Rel - run[^1].Rel > MergeGap || cue.Rel - run[0].Rel + BlockRead > MergeSpan)
+                    if (run == null || cue.Rel - run[^1].Rel > MergeGap || cue.Rel - run[0].Rel + blockRead > MergeSpan)
                     {
                         run = [];
                         runs.Add(run);
@@ -125,7 +133,11 @@ public sealed class MkvSubtitles
             }
 
             SemaphoreSlim gate = background ? file.BackgroundReads : file.Reads;
-            await Task.WhenAll(runs.Select(run => ReadRunAsync(ticket, file, track, run, gate, ct))).ConfigureAwait(false);
+            await Task.WhenAll(runs.Select(run => ReadRunAsync(ticket, file, track, run, blockRead, gate, ct))).ConfigureAwait(false);
+            if (track.PictureBytes > MaxPictureBytes)
+            {
+                ForgetFarPictures(track, fromMs, toMs);
+            }
         }
 
         var lines = new List<SubLine>();
@@ -146,6 +158,23 @@ public sealed class MkvSubtitles
         }
 
         return (lines, missing);
+    }
+
+    /// <summary>
+    /// Drops the PGS display sets more than ten minutes from the lines just asked for: a film's pictures run
+    /// to tens of MB, and the page asks only for those near the playhead. They are read again if needed.
+    /// </summary>
+    private static void ForgetFarPictures(SubTrack track, long fromMs, long toMs)
+    {
+        const long Keep = 10 * 60 * 1000;
+        foreach (var entry in track.Lines)
+        {
+            if (entry.Value?.Data is byte[] data && (entry.Value.StartMs < fromMs - Keep || entry.Value.StartMs > toMs + Keep)
+                && track.Lines.TryRemove(entry.Key, out _))
+            {
+                track.AddPictureBytes(-data.Length);
+            }
+        }
     }
 
     /// <summary>The fonts attached to the file (read once, all together: a few MB in one request).</summary>
@@ -565,6 +594,7 @@ public sealed class MkvSubtitles
             "S_TEXT/ASS" or "S_TEXT/SSA" or "S_ASS" or "S_SSA" => "ass",
             "S_TEXT/UTF8" or "S_TEXT/ASCII" => "srt",
             "S_TEXT/WEBVTT" => "vtt",
+            "S_HDMV/PGS" => "pgs",
             _ => null,
         };
 
@@ -593,12 +623,13 @@ public sealed class MkvSubtitles
         "ass" => probed is "ass" or "ssa",
         "srt" => probed is "subrip" or "srt" or "text",
         "vtt" => probed is "webvtt",
+        "pgs" => probed is "hdmv_pgs_subtitle",
         _ => false,
     };
 
     // ---------------------------------------------------------------- lines
 
-    private async Task ReadRunAsync(StreamTicket ticket, MkvFile file, SubTrack track, List<Cue> run, SemaphoreSlim gate, CancellationToken ct)
+    private async Task ReadRunAsync(StreamTicket ticket, MkvFile file, SubTrack track, List<Cue> run, int blockRead, SemaphoreSlim gate, CancellationToken ct)
     {
         long cluster = run[0].Cluster;
         bool known = file.ClusterHeads.TryGetValue(cluster, out int head);
@@ -608,7 +639,7 @@ public sealed class MkvSubtitles
         // Unless that's known already, read from the earliest it can be, and from the cluster's start when near.
         bool fromCluster = !known && first < MergeGap;
         long from = fromCluster ? cluster : cluster + (known ? head : 5) + first;
-        long to = cluster + (known ? head : 12) + last + BlockRead;
+        long to = cluster + (known ? head : 12) + last + blockRead;
         byte[] bytes;
         await gate.WaitAsync(ct).ConfigureAwait(false);
         try
@@ -675,7 +706,11 @@ public sealed class MkvSubtitles
                 block = ParseBlock(whole, 0, track.Number);
             }
 
-            track.Lines.TryAdd(cue.Key, block.Ok ? MakeLine(track, cue, block) : null);
+            SubLine? line = block.Ok ? MakeLine(track, cue, block) : null;
+            if (track.Lines.TryAdd(cue.Key, line) && line?.Data != null)
+            {
+                track.AddPictureBytes(line.Data.Length);
+            }
         }
     }
 
@@ -685,6 +720,14 @@ public sealed class MkvSubtitles
         if (data == null)
         {
             return null;
+        }
+
+        if (track.Kind == "pgs")
+        {
+            // A display set: what shows from its time until the next one (often one that clears the screen),
+            // so a duration is passed on only when the file gives one.
+            long length = block.Duration > 0 ? (long)Math.Round(block.Duration * track.MsPerTick) : cue.DurationMs > 0 ? cue.DurationMs : 0;
+            return data.Length >= 3 ? new SubLine(cue.TimeMs, length, string.Empty, data) : null;
         }
 
         string text = Encoding.UTF8.GetString(data).TrimEnd('\0', '\r', '\n', ' ');
@@ -1011,12 +1054,19 @@ public sealed class MkvSubtitles
 /// <summary>A subtitle track of a Matroska file and what's been read of it.</summary>
 public sealed class SubTrack
 {
+    private long _pictureBytes;
+
     public ulong Number { get; init; }
 
     public required string Codec { get; init; }
 
-    /// <summary>"ass", "srt" or "vtt"; null for picture subtitles.</summary>
+    /// <summary>"ass", "srt", "vtt" or "pgs"; null for other picture subtitles (DVD, DVB).</summary>
     public string? Kind { get; init; }
+
+    /// <summary>The bytes of the PGS display sets held in <see cref="Lines"/>.</summary>
+    internal long PictureBytes => Interlocked.Read(ref _pictureBytes);
+
+    internal void AddPictureBytes(long count) => Interlocked.Add(ref _pictureBytes, count);
 
     /// <summary>The ASS script's header (script info and styles).</summary>
     public string? Header { get; init; }
@@ -1043,8 +1093,11 @@ public sealed class SubTrack
     public int Count => Cues.Count;
 }
 
-/// <summary>A line as Matroska stores it: for ASS "ReadOrder,Layer,Style,Name,MarginL,MarginR,MarginV,Effect,Text".</summary>
-public sealed record SubLine(long StartMs, long DurationMs, string Text);
+/// <summary>
+/// A line as Matroska stores it: for ASS "ReadOrder,Layer,Style,Name,MarginL,MarginR,MarginV,Effect,Text". For
+/// PGS the block's segments (PCS, WDS, PDS, ODS, END) are <paramref name="Data"/> and the text is empty.
+/// </summary>
+public sealed record SubLine(long StartMs, long DurationMs, string Text, byte[]? Data = null);
 
 /// <summary>Where the index says a subtitle block is.</summary>
 internal readonly record struct Cue(long TimeMs, long Cluster, long Rel, long DurationMs)

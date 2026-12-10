@@ -892,8 +892,10 @@ body.pseudoFs .playerFrame { z-index: 1000; }
 #player:not(.hideOsd) .subtitles { bottom: calc(var(--osdH, 6rem) + .6rem); }
 /* ASS drawn by libass (JASSUB's canvas over the picture): while the controls show it shrinks toward the top so its
    bottom clears them (--assScale, set in script); moving it up instead would push signs at the top out of view. */
-#player canvas.JASSUB { transform-origin: 50% 0; transition: transform .3s ease; }
-#player:not(.hideOsd) canvas.JASSUB { transform: scale(var(--assScale, 1)); }
+#player canvas.JASSUB, #player canvas.pgsLayer { transform-origin: 50% 0; transition: transform .3s ease; }
+#player:not(.hideOsd) canvas.JASSUB, #player:not(.hideOsd) canvas.pgsLayer { transform: scale(var(--assScale, 1)); }
+/* PGS pictures (placed over the picture in script). */
+#player canvas.pgsLayer { position: absolute; z-index: 2; pointer-events: none; }
 .subtitles span {
   display: inline; padding: .05em .25em; color: #fff; white-space: pre-line;
   text-shadow: 0 0 .12em #000, 0 0 .12em #000, .06em .06em .1em #000, -.06em -.06em .1em #000, .06em -.06em .1em #000, -.06em .06em .1em #000;
@@ -4089,7 +4091,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     P.tries = {};
     P.hlsRestarts = 0;
     P.switchedFrom = null;
-    if (!keepTracks) { P.audioIndex = null; P.subSel = null; P.cues = []; renderSubs(true); stopExtraction(); stopIndexed(); }
+    if (!keepTracks) { P.audioIndex = null; P.subSel = null; P.cues = []; renderSubs(true); stopExtraction(); stopIndexed(); pgsStop(); }
     removeOverlays();
     setStatus('Opening ' + (s.resolution && s.resolution !== 'Unknown' ? s.resolution + ' ' : '') + 'source…', true);
     if (!CONFIG.proxy && !s.url && !CONFIG.remux) return fail('This source can\'t be played directly.');
@@ -4280,6 +4282,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     clearStall();
     stopExtraction();
     stopIndexed();
+    pgsStop(); // the next source (or nothing) has its own
     clearTimeout(watchdog);
     if (P) { stopHls(P.hls); P.hls = null; P.hlsGo = null; }
     video.removeAttribute('src');
@@ -4741,7 +4744,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
   }
   /** How much libass's canvas shrinks while the controls show: its bottom (the picture's, not the player's) just clears them. */
   function fitAss() {
-    var c = playerEl.querySelector('canvas.JASSUB');
+    var c = pgsCanvas && pgsCanvas.style.display !== 'none' && pgsCanvas.width ? pgsCanvas : playerEl.querySelector('canvas.JASSUB');
     if (!c || !osdBottomEl || !osdTimesEl) return;
     var ch = c.offsetHeight, gap = playerEl.clientHeight - (c.offsetTop + ch);
     var need = osdBottomEl.offsetHeight - osdTimesEl.offsetTop + 6 - gap;
@@ -4978,7 +4981,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
   }
   function pickSubtitle(sel) {
     if (!P || !P.stream) return;
-    if (sel && (sel.kind === 'unsupported' || sel.kind === 'none')) return toast(sel.kind === 'none' ? 'No subtitles for this source.' : 'Picture-based subtitles can\'t be shown yet.');
+    if (sel && (sel.kind === 'unsupported' || sel.kind === 'none')) return toast(sel.kind === 'none' ? 'No subtitles for this source.' : 'This subtitle format can\'t be shown yet.');
     setTrackPref(P.info.metaId, { sub: sel ? lang3(sel.lang) || 'on' : 'off' });
     selectSubtitle(sel);
   }
@@ -4990,13 +4993,13 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
   function subtitleRows() {
     var rows = [];
     ((P.probe && P.probe.subs) || []).forEach(function (s) {
-      var ok = s.text && CONFIG.embeddedSubs;
+      var ok = drawableSub(s) && CONFIG.embeddedSubs;
       var tags = [];
       if (s.isForced) tags.push({ t: 'Forced', hi: true });
       if (/\b(sdh|cc)\b/i.test(s.title || '')) tags.push({ t: 'CC' });
       tags.push({ t: subCodec(s.codec) });
       rows.push({
-        group: 'file', lang: langName(s.lang) || 'Track ' + (s.index + 1), note: !s.text ? 'Picture subtitles can\'t be shown yet' : !CONFIG.embeddedSubs ? 'Turned off in the plugin settings' : (s.title || ''),
+        group: 'file', lang: langName(s.lang) || 'Track ' + (s.index + 1), note: !drawableSub(s) ? 'This format can\'t be shown yet' : !CONFIG.embeddedSubs ? 'Turned off in the plugin settings' : (s.title || ''),
         tags: tags, dim: !ok, on: !!(P.subSel && P.subSel.kind === 'embedded' && P.subSel.index === s.index),
         value: ok ? { kind: 'embedded', index: s.index, lang: s.lang } : { kind: 'unsupported' }
       });
@@ -5123,7 +5126,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
       if (b.hasAttribute('data-sub')) {
         var k = b.getAttribute('data-sub');
         var row = k === 'off' ? null : panel.__rows.subs[+k];
-        if (row && row.value.kind === 'unsupported') return toast('Picture-based subtitles can\'t be shown yet.');
+        if (row && row.value.kind === 'unsupported') return toast('This subtitle format can\'t be shown yet.');
         closeSheet();
         return pickSubtitle(row ? row.value : null);
       }
@@ -5424,7 +5427,10 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
   var FULL_SUB = /\b(full|dialogue|complete)\b/i;
   var PARTIAL_SUB = /\b(signs?|songs?|forced|karaoke|s\s*&\s*s)\b|\bs\/s\b/i;
   function partialSub(s) { var t = s.title || ''; return !FULL_SUB.test(t) && (PARTIAL_SUB.test(t) || !!s.isForced); }
-  /** The tracks best for following the dialogue first: full, then plain, then for the hard of hearing, then partial. */
+  /**
+   * The tracks best for following the dialogue first: full, then plain, then for the hard of hearing, then partial.
+   * Of two alike, text goes before pictures (PGS), which can't be resized or restyled.
+   */
   function byFullness(list) {
     var rank = function (s) {
       var t = s.title || '';
@@ -5433,7 +5439,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
       return /\b(sdh|cc|closed captions?|hearing impaired)\b/i.test(t) ? 2 : 1;
     };
     return list.map(function (s, i) { return { s: s, r: rank(s), i: i }; })
-      .sort(function (a, b) { return a.r - b.r || (b.s.isDefault ? 1 : 0) - (a.s.isDefault ? 1 : 0) || a.i - b.i; })
+      .sort(function (a, b) { return a.r - b.r || (a.s.text ? 0 : 1) - (b.s.text ? 0 : 1) || (b.s.isDefault ? 1 : 0) - (a.s.isDefault ? 1 : 0) || a.i - b.i; })
       .map(function (x) { return x.s; });
   }
   function autoSubtitles() {
@@ -5444,7 +5450,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     var audio = ((P.probe && P.probe.audio) || []).filter(function (a) { return a.index === P.audioIndex; })[0];
     var audioLang = lang3(audio && audio.lang);
     var want = mine && mine !== 'on' ? mine : prefs.sub;
-    var embedded = ((P.probe && P.probe.subs) || []).filter(function (s) { return s.text && CONFIG.embeddedSubs; });
+    var embedded = ((P.probe && P.probe.subs) || []).filter(function (s) { return drawableSub(s) && CONFIG.embeddedSubs; });
     var pick = null;
     var byLang = function (list, lang) { return list.filter(function (s) { return lang3(s.lang) === lang; }); };
     if (prefs.mode === 'OnlyForced' && !mine) {
@@ -5482,6 +5488,8 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     if (!P) return;
     stopExtraction();
     stopIndexed();
+    // The same PGS track again (another look picked): what's been read of it stays.
+    if (!pictureSel(sel) || !pgs || pgs.key !== pgsKey(sel)) pgsStop();
     P.subSel = sel;
     P.cues = [];
     renderSubs(true);
@@ -5540,13 +5548,14 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
    */
   function fetchSubtitles(from, len) {
     stopExtraction();
-    var sel = P.subSel, my = P.seq, remux = P.mode !== 'direct';
+    // A remux writes only text tracks: PGS is read on its own, as when playing the file directly.
+    var sel = P.subSel, my = P.seq, store = pictureSel(sel) ? pgsStore(sel) : null, remux = P.mode !== 'direct' && !store;
     var ctrl = new AbortController();
     // read: how far the server has read the file ("NOTE read" blocks), which says whether it keeps up.
     // got: whether any bytes arrived at all (see subPieces).
     var ex = extraction = {
       ctrl: ctrl, index: sel.index, from: from, reached: from, read: null, started: Date.now(), got: false,
-      pieces: subPieces, remux: remux, end: from + len, done: false
+      pieces: subPieces, remux: remux, end: from + len, done: false, pgs: store
     };
     var q = remux
       ? { s: sel.index, t: from.toFixed(3), p: PLAYER_ID, r: P.offset.toFixed(3) } // read from the running remux
@@ -5566,10 +5575,19 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
               buf = buf.slice(cut + 2);
               var note = /NOTE read ([\d.]+)/g, m;
               while ((m = note.exec(chunk))) { ex.read = Math.max(ex.read || 0, +m[1]); ex.reached = Math.max(ex.reached, ex.read); }
-              var before = P.cues.length;
-              P.cues = parseVtt(chunk, P.cues);
-              if (P.cues.length > before) {
-                ex.reached = Math.max(ex.reached, P.cues[P.cues.length - 1].start);
+              var before = P.cues.length, pictures = 0;
+              if (store) {
+                var pg = /NOTE pgs ([\d.]+) ([\d.]+)\n([A-Za-z0-9+\/=]+)/g;
+                while ((m = pg.exec(chunk))) {
+                  if (pgsAdd(store, Math.round(+m[1] * 1000), Math.round(+m[2] * 1000), m[3])) pictures++;
+                  ex.reached = Math.max(ex.reached, +m[1]);
+                }
+                if (pictures) pgsTrim(store);
+              } else {
+                P.cues = parseVtt(chunk, P.cues);
+              }
+              if (P.cues.length > before || pictures) {
+                if (!pictures) ex.reached = Math.max(ex.reached, P.cues[P.cues.length - 1].start);
                 if (!P.subShownLogged) {
                   P.subShownLogged = true;
                   log('first subtitle lines ' + ((Date.now() - P.t0) / 1000).toFixed(1) + ' s after pressing play (subtitle request took ' + ((Date.now() - ex.started) / 1000).toFixed(1) + ' s)');
@@ -5665,7 +5683,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
   function indexable(sel) {
     var s = probedSub(sel.index);
     return !!(CONFIG.subIndex && !sel.noIndex && P.stream && P.probe && /matroska|webm/.test(P.probe.container || '') && s &&
-      /^(ass|ssa|subrip|srt|webvtt|text)$/.test(s.codec));
+      /^(ass|ssa|subrip|srt|webvtt|text|hdmv_pgs_subtitle)$/.test(s.codec));
   }
   function stopIndexed() {
     if (!ix) return;
@@ -5689,8 +5707,9 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
         x.info = info;
         x.state = 'ready';
         x.last = Math.max(0, Math.floor(info.end / 1000 / IX_SPAN));
-        log('subtitles: reading track ' + sel.index + ' (' + info.kind + ', ' + info.count + ' lines) from the file\'s index, ' + ((Date.now() - x.started) / 1000).toFixed(1) + ' s to open');
-        if (info.kind === 'ass' && info.header && assStyled() && canDrawAss()) startAssLayer(x);
+        log('subtitles: reading track ' + sel.index + ' (' + info.kind + ', ' + info.count + (info.kind === 'pgs' ? ' pictures' : ' lines') + ') from the file\'s index, ' + ((Date.now() - x.started) / 1000).toFixed(1) + ' s to open');
+        if (info.kind === 'pgs') x.pgs = pgsStore(sel);
+        else if (info.kind === 'ass' && info.header && assStyled() && canDrawAss()) startAssLayer(x);
         ixPump();
       })
       .catch(function (e) {
@@ -5720,6 +5739,8 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
       var best = -1, score = Infinity;
       for (var k = 0; k <= x.last; k++) {
         if (x.st[k] || (x.retry[k] && x.retry[k] > now)) continue;
+        // Pictures run to tens of MB a film: only the next three minutes, and a little behind.
+        if (x.pgs && (k < cur - 2 || k > cur + 18)) continue;
         var d = k >= cur ? k - cur : (cur - k) * 4;
         if (d < score) { best = k; score = d; }
       }
@@ -5745,7 +5766,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
         x.st[k] = j.missing && (x.tries[k] = (x.tries[k] || 0) + 1) < 5 ? 0 : 2;
         if (!x.st[k]) { x.retry[k] = Date.now() + 4000; setTimeout(ixPump, 4100); }
         ixAdd(x, j.lines || []);
-        if (!x.firstLogged && x.all.length) {
+        if (!x.firstLogged && (x.all.length || (x.pgs && x.pgs.sets.length))) {
           x.firstLogged = true;
           log('subtitles: first lines ' + ((Date.now() - P.t0) / 1000).toFixed(1) + ' s after pressing play, ' + ((Date.now() - x.started) / 1000).toFixed(1) + ' s after asking');
         }
@@ -5761,6 +5782,13 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
   }
   /** Lines as [start ms, duration ms, block text]; for ASS the text is "ReadOrder,Layer,Style,Name,MarginL,MarginR,MarginV,Effect,Text". */
   function ixAdd(x, lines) {
+    if (x.pgs) {
+      // PGS: [start ms, duration ms (0: until the next set), base64 of the display set].
+      var added = 0;
+      lines.forEach(function (l) { if (pgsAdd(x.pgs, l[0], l[1], l[2])) added++; });
+      if (added) pgsTrim(x.pgs);
+      return;
+    }
     var fresh = lines.filter(function (l) {
       var key = l[0] + '|' + l[2];
       if (x.seen[key]) return false;
@@ -5902,6 +5930,231 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     }).catch(fail);
   }
 
+  // ---- picture subtitles (PGS, as on Blu-ray)
+  /*
+   * A PGS track holds pictures, not text. Each display set (one block of the file) says what shows from its time
+   * on: pictures placed on the video's frame, coloured by a palette, or nothing. The server sends the sets as
+   * they are, read from the file's index (ix above) or by ffmpeg ("NOTE pgs" blocks among the WebVTT); they
+   * are decoded here when shown and drawn on a canvas over the picture. Only sets near the playhead are kept.
+   */
+  var PGS_KEEP = 40 * 1024 * 1024; // bytes of display sets kept before those far from the playhead go
+  var pgs = null, pgsCanvas = null;
+  function isPictureSub(s) { return !!s && s.codec === 'hdmv_pgs_subtitle'; }
+  function drawableSub(s) { return !!s && (!!s.text || isPictureSub(s)); }
+  function pictureSel(sel) { return !!sel && sel.kind === 'embedded' && isPictureSub(probedSub(sel.index)); }
+  function pgsKey(sel) { return P && P.stream && sel ? P.stream.ticket + '|' + sel.index : ''; }
+  /** The display sets of the selected PGS track of this source, kept while its reading restarts (seeks, remuxes). */
+  function pgsStore(sel) {
+    var key = pgsKey(sel);
+    if (!pgs || pgs.key !== key) {
+      pgsStop();
+      pgs = { key: key, sets: [], seen: {}, bytes: 0, version: 0, drawn: null, drawnVersion: -1, decoded: [] };
+    }
+    return pgs;
+  }
+  function pgsStop() {
+    pgs = null;
+    if (pgsCanvas) {
+      pgsCanvas.style.display = 'none';
+      pgsCanvas.width = pgsCanvas.height = 0;
+    }
+  }
+  function b64Bytes(s) {
+    var bin = atob(s), n = bin.length, out = new Uint8Array(n);
+    for (var i = 0; i < n; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  }
+  /** Adds a display set (base64 of its segments) at t ms; false when it was there already or isn't one. */
+  function pgsAdd(st, t, dur, b64) {
+    var key = t + '|' + b64.length;
+    if (st.seen[key]) return false;
+    st.seen[key] = 1;
+    var set = null;
+    try { set = pgsParse(b64Bytes(b64), t, dur); } catch (e) { /* not base64 */ }
+    if (!set) return false;
+    set.key = key;
+    var sets = st.sets, lo = 0, hi = sets.length;
+    while (lo < hi) { var mid = (lo + hi) >> 1; if (sets[mid].t <= t) lo = mid + 1; else hi = mid; }
+    sets.splice(lo, 0, set);
+    st.bytes += set.size;
+    st.version++;
+    return true;
+  }
+  /** Past PGS_KEEP: the sets well behind the playhead go (and far ahead, after a jump back), to be read again if needed. */
+  function pgsTrim(st) {
+    if (st.bytes <= PGS_KEEP) return;
+    var t = absTime() * 1000, from = t - 5 * 60000, to = t + 15 * 60000, again = {};
+    st.sets = st.sets.filter(function (s) {
+      if (s.t >= from && s.t <= to) return true;
+      st.bytes -= s.size;
+      delete st.seen[s.key];
+      again[Math.floor(s.t / 1000 / IX_SPAN)] = 1;
+      return false;
+    });
+    st.version++;
+    if (ix && ix.pgs === st) Object.keys(again).forEach(function (k) { if (ix.st[k] === 2) { ix.st[k] = 0; ix.tries[k] = 0; } });
+    if (extraction && extraction.pgs === st) extraction.from = Math.max(extraction.from, from / 1000);
+  }
+  /**
+   * A display set's segments: the composition (its video frame's size, whether it starts over, and which pictures
+   * show where), and the palettes and pictures it defines. A picture may come in several segments.
+   */
+  function pgsParse(b, t, dur) {
+    var set = { t: t, end: dur > 0 ? t + dur : Infinity, w: 0, h: 0, state: 0, palId: 0, comps: [], pals: {}, objs: {}, size: b.length };
+    var p = 0, pcs = false, u16 = function (i) { return (b[i] << 8) | b[i + 1]; };
+    while (p + 3 <= b.length) {
+      var type = b[p], s = p + 3, e = s + u16(p + 1);
+      if (e > b.length) break;
+      p = e;
+      if (type === 0x16 && e - s >= 11) { // presentation composition
+        pcs = true;
+        set.w = u16(s);
+        set.h = u16(s + 2);
+        set.state = b[s + 7] >> 6; // 0: changes what's there; otherwise everything it shows comes with it
+        set.palId = b[s + 9];
+        for (var n = b[s + 10], q = s + 11; n > 0 && q + 8 <= e; n--) {
+          var c = { obj: u16(q), x: u16(q + 4), y: u16(q + 6), crop: null }, cropped = b[q + 3] & 0x80; // 0x40: forced
+          q += 8;
+          if (cropped && q + 8 <= e) { c.crop = { x: u16(q), y: u16(q + 2), w: u16(q + 4), h: u16(q + 6) }; q += 8; }
+          set.comps.push(c);
+        }
+      } else if (type === 0x14 && e - s >= 2) { // palette: entries of id, Y, Cr, Cb, alpha
+        var pal = set.pals[b[s]] = set.pals[b[s]] || [];
+        for (var k = s + 2; k + 5 <= e; k += 5) pal.push(b[k], b[k + 1], b[k + 2], b[k + 3], b[k + 4]);
+      } else if (type === 0x15 && e - s >= 4) { // picture (object), run-length coded
+        var id = u16(s), o = set.objs[id];
+        if (b[s + 3] & 0x80) {
+          if (e - s >= 11) set.objs[id] = { w: u16(s + 7), h: u16(s + 9), parts: [b.subarray(s + 11, e)], idx: null };
+        } else if (o) {
+          o.parts.push(b.subarray(s + 4, e));
+        }
+      }
+    }
+    return pcs && set.w > 0 && set.h > 0 ? set : null;
+  }
+  /** A picture's pixels as palette indexes (kept for the last few pictures drawn). */
+  function pgsPixels(st, o) {
+    if (o.idx) return o.idx;
+    var d = o.parts[0];
+    if (o.parts.length > 1) {
+      var size = 0, at = 0;
+      o.parts.forEach(function (x) { size += x.length; });
+      d = new Uint8Array(size);
+      o.parts.forEach(function (x) { d.set(x, at); at += x.length; });
+    }
+    var w = o.w, h = o.h, out = new Uint8Array(w * h), p = 0, n = d.length, line = 0, x = 0;
+    while (p < n && line < h) {
+      var c = d[p++], run = 1;
+      if (c === 0) {
+        if (p >= n) break;
+        var f = d[p++];
+        run = f & 0x3f;
+        if (f & 0x40) run = (run << 8) | (p < n ? d[p++] : 0);
+        c = f & 0x80 ? (p < n ? d[p++] : 0) : 0;
+        if (!run) { line++; x = 0; continue; } // end of the line
+      }
+      if (c && x < w) out.fill(c, line * w + x, line * w + Math.min(w, x + run));
+      x += run;
+    }
+    o.idx = out;
+    st.decoded.push(o);
+    if (st.decoded.length > 12) st.decoded.shift().idx = null;
+    return out;
+  }
+  function pgsByte(v) { return v < 0 ? 0 : v > 255 ? 255 : Math.round(v); }
+  /**
+   * The palette as RGBA words (little-endian, as ImageData's bytes read): the entries the sets from first to last
+   * gave it, later ones winning. YCbCr in TV range, BT.709 for HD and BT.601 below, as ffmpeg does.
+   */
+  function pgsPalette(sets, first, last, id, hd) {
+    var pal = new Uint32Array(256);
+    for (var i = first; i <= last; i++) {
+      var e = sets[i].pals[id];
+      if (!e) continue;
+      for (var k = 0; k < e.length; k += 5) {
+        var y = 1.164 * (e[k + 1] - 16), cr = e[k + 2] - 128, cb = e[k + 3] - 128;
+        var r = y + (hd ? 1.793 : 1.596) * cr, g = y - (hd ? 0.213 : 0.392) * cb - (hd ? 0.533 : 0.813) * cr, bl = y + (hd ? 2.112 : 2.017) * cb;
+        pal[e[k]] = ((e[k + 4] << 24) | (pgsByte(bl) << 16) | (pgsByte(g) << 8) | pgsByte(r)) >>> 0;
+      }
+    }
+    return pal;
+  }
+  /** Whether the track's sets around t (ms) have been read: a set is shown for long only while what follows it is known. */
+  function pgsKnown(st, t) {
+    if (ix && ix.pgs === st) return ix.st[Math.floor(t / 1000 / IX_SPAN)] === 2;
+    var ex = extraction, s = t / 1000;
+    return !!ex && ex.pgs === st && s >= ex.from && s <= (ex.pieces && ex.done ? ex.end : ex.reached);
+  }
+  /** The index of the set showing at t (ms), or -1. */
+  function pgsAt(st, t) {
+    var sets = st.sets, lo = 0, hi = sets.length;
+    while (lo < hi) { var mid = (lo + hi) >> 1; if (sets[mid].t <= t) lo = mid + 1; else hi = mid; }
+    var set = sets[lo - 1];
+    if (!set || !set.comps.length || t >= set.end || (t - set.t > 5000 && !pgsKnown(st, t))) return -1;
+    return lo - 1;
+  }
+  function pgsPaint(st, i) {
+    var c = pgsCanvas, ctx = c.getContext('2d'), sets = st.sets, set = sets[i];
+    if (!set) { ctx.clearRect(0, 0, c.width, c.height); return; }
+    if (c.width !== set.w || c.height !== set.h) { c.width = set.w; c.height = set.h; c.__place = null; }
+    else ctx.clearRect(0, 0, c.width, c.height);
+    // Back to the start of its epoch (a set that starts over): sets since then may hold the palette and pictures it shows.
+    var first = i;
+    while (first > 0 && sets[first].state === 0 && i - first < 64) first--;
+    var pal = pgsPalette(sets, first, i, set.palId, set.h > 576);
+    set.comps.forEach(function (cmp) {
+      var o = null;
+      for (var k = i; k >= first && !o; k--) o = sets[k].objs[cmp.obj] || null;
+      if (!o || !o.w || !o.h) return;
+      var px = pgsPixels(st, o), img = ctx.createImageData(o.w, o.h), out = new Uint32Array(img.data.buffer);
+      for (var p = 0, n = px.length; p < n; p++) out[p] = pal[px[p]];
+      var cr = cmp.crop;
+      if (cr) ctx.putImageData(img, cmp.x - cr.x, cmp.y - cr.y, cr.x, cr.y, cr.w, cr.h);
+      else ctx.putImageData(img, cmp.x, cmp.y);
+    });
+  }
+  /**
+   * Lays the canvas over the picture: the subtitles' frame at the picture's scale and centred on it, so that a
+   * cropped encode's full-frame Blu-ray subtitles reach into the bars as they would on the disc; smaller when
+   * that would go past the player's edges.
+   */
+  function pgsPlace(c) {
+    var vw = video.videoWidth, vh = video.videoHeight, ew = playerEl.clientWidth, eh = playerEl.clientHeight, sw = c.width, sh = c.height;
+    if (!vw || !vh || !ew || !eh || !sw || !sh) return;
+    var s = Math.min(ew / vw, eh / vh);
+    var k = Math.min(Math.max(vw * s / sw, vh * s / sh), ew / sw, eh / sh);
+    var w = sw * k, h = sh * k, place = [(ew - w) / 2, (eh - h) / 2, w, h].map(Math.round);
+    if (c.__place === place.join()) return;
+    c.__place = place.join();
+    c.style.left = place[0] + 'px';
+    c.style.top = place[1] + 'px';
+    c.style.width = place[2] + 'px';
+    c.style.height = place[3] + 'px';
+    fitAss();
+  }
+  /** Called every frame while subtitles are on. */
+  function drawPgs() {
+    var st = pgs, c = pgsCanvas;
+    if (!st || !P || !pictureSel(P.subSel) || st.key !== pgsKey(P.subSel)) {
+      if (c && c.style.display !== 'none') c.style.display = 'none';
+      return;
+    }
+    if (!c) {
+      c = pgsCanvas = document.createElement('canvas');
+      c.className = 'pgsLayer';
+      c.width = c.height = 0;
+      playerEl.insertBefore(c, $('subs'));
+    }
+    if (c.style.display === 'none') { c.style.display = ''; st.drawnVersion = -1; }
+    var i = pgsAt(st, absTime() * 1000), set = st.sets[i] || null;
+    if (set !== st.drawn || st.version !== st.drawnVersion) {
+      pgsPaint(st, i);
+      st.drawn = set;
+      st.drawnVersion = st.version;
+    }
+    pgsPlace(c);
+  }
+
   function parseTs(s) {
     var m = /(?:(\d+):)?(\d{1,2}):(\d{2})[.,](\d{1,3})/.exec(s);
     if (!m) return NaN;
@@ -5952,6 +6205,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
   }
   (function loop() {
     if (playerOpen && P && P.subSel) { renderSubs(false); driveAss(); }
+    if (pgs || (pgsCanvas && pgsCanvas.style.display !== 'none')) drawPgs();
     requestAnimationFrame(loop);
   })();
 
@@ -5959,7 +6213,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
   window.aioStreamState = function () {
     return P ? {
       mode: P.mode, offset: P.offset, time: absTime(), duration: totalDuration(), audio: P.audioIndex,
-      subtitle: P.subSel, cues: P.cues.length, index: ix ? { state: ix.state, lines: ix.all.length, libass: !!ix.layerReady, libassTime: ix.layer && ix.layer._lastDemandTime ? +(ix.layer._lastDemandTime.mediaTime + ix.layer.timeOffset).toFixed(2) : null } : null, stream: P.stream && P.stream.filename, plan: P.plan, paused: video.paused,
+      subtitle: P.subSel, cues: P.cues.length, pictures: pgs ? { sets: pgs.sets.length, mb: +(pgs.bytes / 1048576).toFixed(1) } : null, index: ix ? { state: ix.state, lines: ix.all.length, libass: !!ix.layerReady, libassTime: ix.layer && ix.layer._lastDemandTime ? +(ix.layer._lastDemandTime.mediaTime + ix.layer.timeOffset).toFixed(2) : null } : null, stream: P.stream && P.stream.filename, plan: P.plan, paused: video.paused,
       hls: P.hls
     } : null;
   };

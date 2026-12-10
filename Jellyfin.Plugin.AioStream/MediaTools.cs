@@ -605,7 +605,8 @@ public sealed class MediaTools
     /// file, so the input is held to 1.5x real time after the first minute: unthrottled, ffmpeg would
     /// download a multi-GB file as fast as the connection allows and starve the video. Between cues go
     /// "NOTE read 123.4" blocks saying how far the file has been read, so the page can tell when the
-    /// server reads it slower than it plays.
+    /// server reads it slower than it plays. A PGS track comes the same way, its display sets as
+    /// "NOTE pgs" blocks among the notes (see <see cref="SupCues"/>).
     /// </summary>
     /// <param name="length">Only this many seconds, then the response ends (for proxies that hold back streamed responses).</param>
     public async Task ExtractSubtitleAsync(StreamTicket ticket, HttpResponse response, int track, double start, double? length, string? player, CancellationToken ct)
@@ -625,12 +626,20 @@ public sealed class MediaTools
             // default 5 s goes past that, costing one more wait on the debrid server before the first line.
             var args = new List<string> { "-hide_banner", "-loglevel", "error", "-nostdin", "-copyts", "-readrate", "1.5", "-readrate_initial_burst", "60", "-analyzeduration", "1000000" };
             AddInput(args, url, start);
-            args.AddRange(["-map", "0:s:" + Math.Max(0, track).ToString(CultureInfo.InvariantCulture), "-c:s", "webvtt", "-flush_packets", "1", "-f", "webvtt", "pipe:1"]);
+            JsonNode? probe = ticket.Probe != null ? JsonNode.Parse(ticket.Probe) : null;
+            string map = "0:s:" + Math.Max(0, track).ToString(CultureInfo.InvariantCulture);
+
+            // PGS has no text to convert: its display sets go as they are (a .sup stream), for the page to draw.
+            bool pictures = (probe?["subs"] as JsonArray)?.OfType<JsonObject>()
+                .FirstOrDefault(x => x["index"]?.GetValue<int>() == track)?["codec"]?.GetValue<string>() == "hdmv_pgs_subtitle";
+            args.AddRange(pictures
+                ? ["-map", map, "-c:s", "copy", "-flush_packets", "1", "-f", "sup", "pipe:1"]
+                : ["-map", map, "-c:s", "webvtt", "-flush_packets", "1", "-f", "webvtt", "pipe:1"]);
 
             // The audio's packets, one line each on stderr, show how far ffmpeg has read (subtitles are sparse).
             // A piece (length) ends once that passes its end; ffmpeg's own -t/-to don't stop a subtitle
             // stream, so it would read the rest of the file.
-            bool hasAudio = ticket.Probe != null && JsonNode.Parse(ticket.Probe)?["audio"] is JsonArray { Count: > 0 };
+            bool hasAudio = probe?["audio"] is JsonArray { Count: > 0 };
             var progress = hasAudio || length is > 0 ? new ReadProgress { StopAt = start + (length ?? double.PositiveInfinity) + 2 } : null;
             if (progress != null)
             {
@@ -638,7 +647,19 @@ public sealed class MediaTools
             }
 
             NoBuffering(response, CueStreamType);
-            await PipeAsync(ffmpeg, args, response, length is > 0 ? "subtitle window" : "subtitle extraction", ticket, start, cts.Token, progress).ConfigureAwait(false);
+            if (pictures && !response.HasStarted)
+            {
+                // ffmpeg's WebVTT starts with this; a stretch without pictures then still answers with a body.
+                await response.WriteAsync("WEBVTT\n\n", cts.Token).ConfigureAwait(false);
+            }
+
+            if (pictures && progress != null)
+            {
+                // Progress notes may go out before the first picture (only whole blocks are ever sent).
+                progress.AtCueBoundary = true;
+            }
+
+            await PipeAsync(ffmpeg, args, response, length is > 0 ? "subtitle window" : "subtitle extraction", ticket, start, cts.Token, progress, pictures ? new SupCues() : null).ConfigureAwait(false);
         }
         finally
         {
@@ -929,7 +950,8 @@ public sealed class MediaTools
         return string.Join(" > ", names);
     }
 
-    private async Task<bool> PipeAsync(string exe, List<string> args, HttpResponse response, string kind, StreamTicket ticket, double start, CancellationToken ct, ReadProgress? progress = null)
+    /// <param name="pictures">Turns ffmpeg's .sup output into text blocks before it is sent.</param>
+    private async Task<bool> PipeAsync(string exe, List<string> args, HttpResponse response, string kind, StreamTicket ticket, double start, CancellationToken ct, ReadProgress? progress = null, SupCues? pictures = null)
     {
         Unbuffer(response);
         var clock = Stopwatch.StartNew();
@@ -959,10 +981,25 @@ public sealed class MediaTools
             bool cues = response.ContentType == CueStreamType;
             while ((read = await output.ReadAsync(buffer, ct).ConfigureAwait(false)) > 0)
             {
-                if (cues && buffer[read - 1] == (byte)'\n' && read < buffer.Length)
+                ReadOnlyMemory<byte> chunk;
+                if (pictures != null)
                 {
-                    // See TailSubtitleAsync: end the cue now rather than when the next one is written.
-                    buffer[read++] = (byte)'\n';
+                    // Whole display sets only, so each block it sends is complete.
+                    chunk = pictures.Push(buffer.AsSpan(0, read));
+                    if (chunk.IsEmpty)
+                    {
+                        continue;
+                    }
+                }
+                else
+                {
+                    if (cues && buffer[read - 1] == (byte)'\n' && read < buffer.Length)
+                    {
+                        // See TailSubtitleAsync: end the cue now rather than when the next one is written.
+                        buffer[read++] = (byte)'\n';
+                    }
+
+                    chunk = buffer.AsMemory(0, read);
                 }
 
                 if (progress != null)
@@ -972,11 +1009,12 @@ public sealed class MediaTools
 
                 try
                 {
-                    await response.Body.WriteAsync(buffer.AsMemory(0, read), ct).ConfigureAwait(false);
+                    await response.Body.WriteAsync(chunk, ct).ConfigureAwait(false);
                     await response.Body.FlushAsync(ct).ConfigureAwait(false);
                     if (progress != null)
                     {
-                        progress.AtCueBoundary = buffer[read - 1] == (byte)'\n' && (read < 2 || buffer[read - 2] == (byte)'\n');
+                        ReadOnlySpan<byte> last = chunk.Span;
+                        progress.AtCueBoundary = last[^1] == (byte)'\n' && (last.Length < 2 || last[^2] == (byte)'\n');
                     }
                 }
                 finally
@@ -1018,7 +1056,8 @@ public sealed class MediaTools
             clock.Elapsed.TotalSeconds,
             sent / 1048576.0,
             error.Length > 0 ? ": " + error : string.Empty);
-        if (!wrote && !ct.IsCancellationRequested)
+        // A stretch of a PGS track can hold no pictures at all (the .sup format has no header): only an error counts.
+        if (!wrote && !ct.IsCancellationRequested && (pictures == null || error.Length > 0))
         {
             _log.LogWarning("AIO Stream: ffmpeg produced no output for {File}: {Error}", name, error);
             if (!response.HasStarted)
