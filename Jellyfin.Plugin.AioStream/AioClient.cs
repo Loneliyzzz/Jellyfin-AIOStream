@@ -97,8 +97,24 @@ public sealed class AioClient
             TimeSpan.FromMinutes(Math.Max(1, Plugin.Settings.CacheMinutes)),
             ct);
 
-    public Task<JsonObject?> GetStreamsAsync(string type, string id, CancellationToken ct)
-        => GetObjectAsync($"stream/{Segment(type)}/{Segment(id)}.json", TimeSpan.FromMinutes(5), ct);
+    public async Task<JsonObject?> GetStreamsAsync(string type, string id, CancellationToken ct)
+    {
+        string path = $"stream/{Segment(type)}/{Segment(id)}.json";
+        JsonObject? reply = await GetObjectAsync(path, TimeSpan.FromMinutes(5), ct).ConfigureAwait(false);
+
+        // A list with nothing playable (every addon failed, timed out or found nothing) isn't kept: trying
+        // again asks AIOStreams again, as an addon that was down a moment ago may answer now.
+        if (!HasPlayable(reply) && BaseUrl(Plugin.Settings.ManifestUrl) is { } baseUrl)
+        {
+            _cache.TryRemove(baseUrl + "/" + path, out _);
+        }
+
+        return reply;
+    }
+
+    private static bool HasPlayable(JsonObject? reply)
+        => (reply?["streams"] as JsonArray ?? []).OfType<JsonObject>()
+            .Any(s => s["streamData"]?["error"] == null && s["url"] is JsonValue v && v.TryGetValue(out string? url) && TicketStore.IsHttp(url));
 
     public Task<JsonObject?> GetSubtitlesAsync(string type, string id, CancellationToken ct)
         => GetObjectAsync($"subtitles/{Segment(type)}/{Segment(id)}.json", TimeSpan.FromMinutes(30), ct);

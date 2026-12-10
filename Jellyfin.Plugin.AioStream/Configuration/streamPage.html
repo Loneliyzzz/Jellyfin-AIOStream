@@ -2877,6 +2877,8 @@ a.sectionTitle:hover { color: var(--accent); }
     var p = api('/AioStream/Streams?' + qs({ type: type, id: id }), { timeout: 120000 }).then(function (r) {
       r.streams = r.streams || [];
       r.subtitles = r.subtitles || [];
+      // Nothing playable isn't kept: trying again asks AIOStreams again (an addon may have been down).
+      if (!r.streams.length && streamCache[key] && streamCache[key].p === p) delete streamCache[key];
       return r;
     });
     p.catch(function () { delete streamCache[key]; });
