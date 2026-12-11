@@ -750,10 +750,10 @@ body.pseudoFs .playerFrame { z-index: 1000; }
 .switch input:checked + .knob::after { transform: translateX(1em); }
 .switch input:focus-visible + .knob { outline: 2px solid var(--accent); outline-offset: 2px; }
 .watchInfo { padding: .9em 0 0; max-width: 62em; }
-/* Beside the episodes on wide screens (they stay in view down the side); after them on narrow ones. */
+/* Under the player and the episodes, across both, on wide screens; after the episodes on narrow ones. */
 .watchMain { grid-column: 1; grid-row: 1; }
-.watchSide { grid-column: 2; grid-row: 1 / span 2; }
-.watchMore { grid-column: 1; grid-row: 2; min-width: 0; }
+.watchSide { grid-column: 2; grid-row: 1; }
+.watchMore { grid-column: 1 / -1; grid-row: 2; min-width: 0; }
 .vh { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
 .wiKicker { color: var(--accent); font-weight: 600; font-size: .88em; }
 .wiKicker:hover { text-decoration: underline; }
@@ -761,7 +761,7 @@ body.pseudoFs .playerFrame { z-index: 1000; }
 .wiMeta { color: rgba(255, 255, 255, .6); font-size: .88em; display: flex; flex-wrap: wrap; gap: .3em 1em; }
 .wiOverview { color: rgba(255, 255, 255, .78); line-height: 1.6; margin: .7em 0 0; font-size: .95em; white-space: pre-line; }
 .animeCard {
-  display: grid; grid-template-columns: 11em 1fr; gap: 1.3em; margin: 1.4em 0 .5em; padding: 1.1em; max-width: 62em;
+  display: grid; grid-template-columns: 11em 1fr; gap: 1.3em; margin: .2em 0 .5em; padding: 1.1em;
   background: #101b29; border: 1px solid rgba(255, 255, 255, .06); border-radius: .9rem;
 }
 .acSide { display: grid; gap: .5em; align-content: start; }
@@ -789,7 +789,7 @@ body.pseudoFs .playerFrame { z-index: 1000; }
 .acFacts b { color: #fff; font-weight: 600; }
 .epCredit { color: var(--dim); font-size: .78em; padding: .8em .2em .2em; }
 .epCredit a { color: var(--accent); }
-.cmBox { margin: 1.2em 0 .5em; max-width: 62em; }
+.cmBox { margin: 1.2em 0 .5em; }
 .cmHead { display: flex; align-items: baseline; gap: .8em; padding-bottom: .7em; border-bottom: 1px solid rgba(255, 255, 255, .08); margin-bottom: .4em; }
 .cmHead h2 { font-size: 1.15em; font-weight: 700; margin: 0; }
 .cmHead .cmCount { color: var(--dim); font-size: .88em; }
@@ -832,7 +832,7 @@ body.pseudoFs .playerFrame { z-index: 1000; }
   .acFacts { grid-template-columns: 1fr; grid-template-rows: none; grid-auto-flow: row; }
 }
 .watchSide {
-  position: sticky; top: calc(3.7em + env(safe-area-inset-top)); height: calc(100vh - 4.6em - env(safe-area-inset-top)); min-height: 20em;
+  height: calc(100vh - 4.6em - env(safe-area-inset-top)); min-height: 20em;
   display: flex; flex-direction: column; background: #101b29; border: 1px solid rgba(255, 255, 255, .06); border-radius: .9rem; overflow: hidden;
 }
 .sideHead { padding: .8em .8em .65em; display: grid; gap: .6em; border-bottom: 1px solid rgba(255, 255, 255, .06); }

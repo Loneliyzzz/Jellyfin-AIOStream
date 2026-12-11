@@ -99,11 +99,49 @@
     b.setAttribute('aria-label', 'Stream (ALPHA)');
     b.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="' + ICON + '"/></svg><span>Stream</span><small>(ALPHA)</small>';
     b.addEventListener('click', function (e) { e.preventDefault(); e.stopPropagation(); open(); });
-    if (kind === 'row' || kind === 'pill') {
-      // Slide in after the row's own buttons, as they do.
+    if (kind === 'pill') {
       setTimeout(function () { requestAnimationFrame(function () { b.classList.add('in'); }); }, 250 + 90 * (b.parentNode ? b.parentNode.children.length : 2));
+    } else if (kind === 'row') {
+      // Hidden from the start, so it doesn't show before the row's own buttons have come in. Its class is the row's,
+      // so the row's own entrance would run on it too, undelayed (keyframes beat inline styles): it gets ours instead.
+      b.style.animation = 'none';
+      b.style.opacity = '0';
+      b.style.transform = 'translateX(80px)';
     }
     return b;
+  }
+  var REDUCED = window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches;
+  function settled(n) {
+    var cs = getComputedStyle(n);
+    return parseFloat(cs.opacity) > 0.98 && (cs.transform === 'none' || cs.transform === 'matrix(1, 0, 0, 1, 0, 0)');
+  }
+  /**
+   * In someone else's row: wait until its buttons have finished coming in (shown and still for a few frames,
+   * however that row animates them; at most 4 s), then slide in after them.
+   */
+  function enterAfterRow(b) {
+    var start = performance.now(), still = 0;
+    function show() {
+      b.style.transition = 'none';
+      b.style.opacity = '';
+      b.style.transform = '';
+      // The row's own styles may keep a button hidden until it gives it a class: then stay shown ourselves.
+      if (!settled(b)) { b.style.opacity = '1'; b.style.transform = 'none'; }
+      b.style.transition = '';
+    }
+    (function wait(now) {
+      if (!b.isConnected) return;
+      var others = [].filter.call(b.parentNode.children, function (n) { return n !== b && n.offsetParent !== null; });
+      still = others.length && others.every(settled) ? still + 1 : 0;
+      if (!REDUCED && still < 4 && now - start < 4000) { requestAnimationFrame(wait); return; }
+      if (REDUCED) { show(); return; }
+      b.style.transition = 'transform 500ms cubic-bezier(.22,.8,.3,1), opacity 500ms ease';
+      requestAnimationFrame(function () {
+        b.style.opacity = '1';
+        b.style.transform = 'none';
+        setTimeout(show, 550);
+      });
+    })(start);
   }
   function visible(el) { return !!el && el.offsetParent !== null; }
   function place(container, kind, before) {
@@ -116,6 +154,7 @@
     document.querySelectorAll('.aioStreamButton').forEach(function (n) { n.remove(); });
     var b = makeButton(kind);
     container.insertBefore(b, before || null);
+    if (kind === 'row') enterAfterRow(b);
     return b;
   }
 
