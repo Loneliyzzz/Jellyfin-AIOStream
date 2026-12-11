@@ -370,6 +370,20 @@ public class StreamController : ControllerBase
         return Content(result.ToJsonString(), MediaTypeNames.Application.Json);
     }
 
+    /// <summary>A title's episodes from TVmaze, for those its metadata has no details of yet.</summary>
+    [HttpGet("EpisodeGuide")]
+    [Produces(MediaTypeNames.Application.Json)]
+    public async Task<ActionResult> GetEpisodeGuide([FromQuery] string? id, [FromQuery] int? season, CancellationToken ct)
+    {
+        if (Forbidden())
+        {
+            return Forbid();
+        }
+
+        JsonObject result = await _anime.EpisodeGuideAsync(id ?? string.Empty, season, ct).ConfigureAwait(false);
+        return Content(result.ToJsonString(), MediaTypeNames.Application.Json);
+    }
+
     /// <summary>Other people's comments on an episode, from its discussion thread on AniList's forum.</summary>
     [HttpGet("Comments")]
     [Produces(MediaTypeNames.Application.Json)]

@@ -25,6 +25,7 @@ public sealed class AnimeSchedule
     private const string AniListUrl = "https://graphql.anilist.co";
     private const string ArmUrl = "https://arm.haglund.dev/api/v2/";
     private const string AniSkipUrl = "https://api.aniskip.com/v2/skip-times/";
+    private const string TvMazeUrl = "https://api.tvmaze.com/";
     private const int LatestDays = 7;
     private const int LatestMax = 30;
     private const int LatestMinPopularity = 1000;   // AniList users with the show on a list: hides the very obscure
@@ -75,6 +76,8 @@ public sealed class AnimeSchedule
     private static readonly TimeSpan DetailsFor = TimeSpan.FromHours(6);
     private static readonly TimeSpan DetailsFailedFor = TimeSpan.FromMinutes(5);
     private static readonly TimeSpan ThreadsFor = TimeSpan.FromMinutes(30);
+    private static readonly TimeSpan GuideFor = TimeSpan.FromHours(6);
+    private static readonly TimeSpan GuideFailedFor = TimeSpan.FromMinutes(10);
     private static readonly TimeSpan CommentsFor = TimeSpan.FromMinutes(10);
     private static readonly TimeSpan CommentsFailedFor = TimeSpan.FromMinutes(2);
 
@@ -115,6 +118,7 @@ public sealed class AnimeSchedule
     private readonly ConcurrentDictionary<int, Lookup<JsonObject?>> _details = new();
     private readonly ConcurrentDictionary<int, Lookup<Dictionary<int, (int Id, string Title, int Replies)>>> _threads = new();
     private readonly ConcurrentDictionary<int, Lookup<JsonObject?>> _comments = new();
+    private readonly ConcurrentDictionary<string, Lookup<JsonArray?>> _guides = new(StringComparer.Ordinal);
     private readonly SemaphoreSlim _armGate = new(4, 4);
     private readonly object _latestLock = new();
     private readonly ILogger<AnimeSchedule> _log;
@@ -717,6 +721,109 @@ public sealed class AnimeSchedule
     private static int CountReplies(JsonNode? children)
         => children is JsonArray list ? list.Sum(c => 1 + CountReplies(c?["childComments"])) : 0;
 
+    /// <summary>
+    /// A title's episodes from TVmaze, for those its metadata has no details of (a season that is new or airing):
+    /// { episodes: [{ season, number, at, title, overview, thumb }] } of the TVDB season the title is (for an IMDb
+    /// title, <paramref name="season"/>), found by the show's TVDB ID, else its IMDb ID. The page matches them by
+    /// air date, as the numbering can differ. {} when there's no match.
+    /// </summary>
+    public async Task<JsonObject> EpisodeGuideAsync(string id, int? season, CancellationToken ct)
+    {
+        string? key = LinkKey(id);
+        if (key == null)
+        {
+            return [];
+        }
+
+        IReadOnlyList<Link> links = await LinksAsync(key).WaitAsync(ct).ConfigureAwait(false);
+        bool imdb = key.StartsWith("imdb:", StringComparison.Ordinal);
+        Link? self = imdb ? links.FirstOrDefault(l => l.Tvdb != null && (season == null || l.Season == season)) ?? links.FirstOrDefault(l => l.Tvdb != null) : links.FirstOrDefault();
+        int? wanted = imdb ? season : self?.Season;
+        string? lookup = self?.Tvdb is int tvdb ? "thetvdb=" + tvdb.ToString(CultureInfo.InvariantCulture)
+            : (imdb ? key[5..] : self?.Imdb) is { } tt ? "imdb=" + Uri.EscapeDataString(tt) : null;
+        if (lookup == null)
+        {
+            return [];
+        }
+
+        if (!_guides.TryGetValue(lookup, out var cached) || !cached.Fresh(GuideFor, GuideFailedFor))
+        {
+            cached = new Lookup<JsonArray?>(DateTime.UtcNow, FetchGuideAsync(lookup));
+            _guides[lookup] = cached;
+            if (_guides.Count > 2000)
+            {
+                foreach (var kv in _guides.Where(kv => !kv.Value.Fresh(GuideFor, GuideFailedFor)).ToList())
+                {
+                    _guides.TryRemove(kv.Key, out _);
+                }
+            }
+        }
+
+        JsonArray? all = await cached.Value(ct).ConfigureAwait(false);
+        if (all == null)
+        {
+            return [];
+        }
+
+        return new JsonObject
+        {
+            ["episodes"] = new JsonArray(all.Where(e => wanted == null || Int(e?["season"]) == wanted).Select(e => e!.DeepClone()).ToArray()),
+        };
+    }
+
+    private async Task<(JsonArray? Value, bool Ok)> FetchGuideAsync(string lookup)
+    {
+        try
+        {
+            using HttpResponseMessage found = await Http.GetAsync(TvMazeUrl + "lookup/shows?" + lookup).ConfigureAwait(false);
+            if (!found.IsSuccessStatusCode)
+            {
+                // Not on TVmaze (404) stays so for a while; anything else may be passing.
+                return (null, found.StatusCode == HttpStatusCode.NotFound);
+            }
+
+            int? show = Int(JsonNode.Parse(await found.Content.ReadAsStringAsync().ConfigureAwait(false))?["id"]);
+            if (show == null)
+            {
+                return (null, true);
+            }
+
+            using HttpResponseMessage res = await Http.GetAsync(TvMazeUrl + "shows/" + show.Value.ToString(CultureInfo.InvariantCulture) + "/episodes").ConfigureAwait(false);
+            if (!res.IsSuccessStatusCode)
+            {
+                return (null, false);
+            }
+
+            var episodes = new JsonArray();
+            foreach (JsonObject e in (JsonNode.Parse(await res.Content.ReadAsStringAsync().ConfigureAwait(false)) as JsonArray ?? []).OfType<JsonObject>())
+            {
+                string? at = Text(e["airstamp"]) ?? Text(e["airdate"]);
+                if (Int(e["season"]) is not int s || Int(e["number"]) is not int number || string.IsNullOrEmpty(at))
+                {
+                    continue;
+                }
+
+                string? title = Text(e["name"]);
+                episodes.Add(new JsonObject
+                {
+                    ["season"] = s,
+                    ["number"] = number,
+                    ["at"] = at,
+                    ["title"] = title is null || Regex.IsMatch(title, "^Episode\\s*\\d+$", RegexOptions.IgnoreCase) ? null : title,
+                    ["overview"] = PlainText(Text(e["summary"])),
+                    ["thumb"] = Text(e["image"]?["original"]) ?? Text(e["image"]?["medium"]),
+                });
+            }
+
+            return (episodes, true);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException)
+        {
+            Warn("couldn't reach TVmaze for episode details", ex.Message);
+            return (null, false);
+        }
+    }
+
     /// <summary>AniList's synopsis as plain text: line breaks kept, other tags and spoilers (~!…!~) dropped.</summary>
     private static string? PlainText(string? text)
     {
@@ -1095,7 +1202,7 @@ public sealed class AnimeSchedule
             {
                 if (Int(o["anilist"]) is int anilist)
                 {
-                    links.Add(new Link(anilist, Text(o["imdb"]), Int(o["thetvdb-season"]), Int(o["kitsu"]), Int(o["myanimelist"])));
+                    links.Add(new Link(anilist, Text(o["imdb"]), Int(o["thetvdb-season"]), Int(o["kitsu"]), Int(o["myanimelist"]), Int(o["thetvdb"])));
                 }
             }
 
@@ -1226,7 +1333,8 @@ public sealed class AnimeSchedule
     }
 
     /// <summary>One AniList entry of a show: its IMDb ID and TVDB season, Kitsu and MyAnimeList IDs when known.</summary>
-    private sealed record Link(int AniList, string? Imdb, int? Season, int? Kitsu, int? Mal);
+    /// <summary>A title's IDs elsewhere. Season is its TVDB season (IMDb shows are numbered so too), Tvdb the show's.</summary>
+    private sealed record Link(int AniList, string? Imdb, int? Season, int? Kitsu, int? Mal, int? Tvdb = null);
 
     /// <summary>An AniList entry as the franchise walk sees it.</summary>
     private sealed record Entry(int Id, int? Mal, string? Format, string? Status, int? Episodes, string? English, string? Romaji, int Start, int? Year)

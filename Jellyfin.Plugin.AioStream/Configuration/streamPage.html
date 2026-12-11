@@ -787,6 +787,8 @@ body.pseudoFs .playerFrame { z-index: 1000; }
 .acFacts { display: grid; grid-template-columns: 1fr 1fr; grid-template-rows: repeat(6, auto); grid-auto-flow: column; gap: .55em 2em; font-size: .9em; }
 .acFacts div { color: var(--dim); }
 .acFacts b { color: #fff; font-weight: 600; }
+.epCredit { color: var(--dim); font-size: .78em; padding: .8em .2em .2em; }
+.epCredit a { color: var(--accent); }
 .cmBox { margin: 1.2em 0 .5em; max-width: 62em; }
 .cmHead { display: flex; align-items: baseline; gap: .8em; padding-bottom: .7em; border-bottom: 1px solid rgba(255, 255, 255, .08); margin-bottom: .4em; }
 .cmHead h2 { font-size: 1.15em; font-weight: 700; margin: 0; }
@@ -3272,7 +3274,9 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     var key = metaKey(type, id);
     if (metaCache[key] && metaCache[key].__full) return Promise.resolve(metaCache[key]);
     return fetchShow(type, id, 4000).then(function (m) {
-      return Promise.resolve(m.__aired && m.__aired.imdb ? borrowDetails(m, m.__aired.imdb) : null).then(function () {
+      var guide = episodeGuide(m);   // alongside the IMDb show's details, for what those don't cover
+      return Promise.resolve(m.__aired && m.__aired.imdb ? borrowDetails(m, m.__aired.imdb) : null).then(function () { return guide; }).then(function (g) {
+        if (g) fillFromGuide(m, g);
         m.__full = true;
         metaCache[key] = m;
         return m;
@@ -3402,6 +3406,36 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
       });
     }, function () { return null; });
   }
+  /** The episodes only AniList's schedule gave, still without a picture or synopsis. */
+  function stubEpisodes(meta) {
+    return (meta.videos || []).filter(function (v) { return v && v.fromAniList && (v.stubText || v.stubThumb) && typeof v.episode === 'number'; });
+  }
+  /** TVmaze's episodes of the title's season (see /AioStream/EpisodeGuide), or null; gives up after a few seconds. */
+  function episodeGuide(meta) {
+    var stubs = stubEpisodes(meta);
+    if (!stubs.length) return null;
+    var q = { id: meta.id, season: /^tt\d+$/i.test(meta.id || '') ? stubs[0].season : null };
+    return Promise.race([api('/AioStream/EpisodeGuide?' + qs(q)), new Promise(function (r) { setTimeout(function () { r(null); }, 4000); })])
+      .then(null, function () { return null; });
+  }
+  /**
+   * Titles, pictures and synopses from TVmaze for the episodes still without them, matched by air date (within three
+   * days; by number too when two aired together), as TVmaze may number a split season's second part on from the first.
+   */
+  function fillFromGuide(meta, guide) {
+    var eps = (guide && guide.episodes) || [];
+    stubEpisodes(meta).forEach(function (v) {
+      var t = new Date(v.released).getTime();
+      var near = eps.filter(function (e) { return Math.abs(new Date(e.at).getTime() - t) < 3 * 86400 * 1000; });
+      var src = near.length > 1 ? near.filter(function (e) { return e.number === v.episode; })[0] : near[0];
+      if (!src) return;
+      if (src.title && /^episode\s*\d+$/i.test(v.title || '')) v.title = src.title;
+      if (v.stubThumb && safeUrl(src.thumb)) { v.thumbnail = src.thumb; v.stubThumb = false; }
+      if (v.stubText && src.overview) { v.overview = src.overview; v.stubText = false; }
+      meta.__tvmaze = true;
+    });
+  }
+  var TVMAZE_CREDIT = '<div class="epCredit">Some episode details from <a href="https://www.tvmaze.com/" target="_blank" rel="noopener noreferrer">TVmaze</a></div>';
   function episodesOf(meta) {
     var vids = (meta.videos || []).filter(function (v) { return v && v.id; }).slice();
     vids.sort(function (a, b) {
@@ -3780,7 +3814,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
             '<div class="listItemAside"><button class="headerButton epSources" title="Choose source" aria-label="Choose source">' + icon('list') + '</button>' +
             '<button class="headerButton epPlayed" title="' + (e && e.played ? 'Watched' : 'Mark watched') + '" style="' + (e && e.played ? 'color:var(--accent)' : 'opacity:.6') + '">' + icon('check') + '</button></div>' +
             '</div>';
-        }).join('') + (up && (up.v.season || 0) === current ? upcomingRow() : '') + '</div>';
+        }).join('') + (up && (up.v.season || 0) === current ? upcomingRow() : '') + '</div>' + (meta.__tvmaze ? TVMAZE_CREDIT : '');
     }
     function upcomingRow() {
       var d = upcomingDetails(up.v);
@@ -5223,9 +5257,9 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
       return;
     }
     var sp = e.target.closest('.cmSpoiler:not(.shown)');
-    if (sp) { e.preventDefault(); showSpoiler(sp); return; }
-    openOutside(e);
+    if (sp) { e.preventDefault(); showSpoiler(sp); }
   });
+  document.addEventListener('click', function (e) { if (!e.defaultPrevented) openOutside(e); });
   $('wComments').addEventListener('keydown', function (e) {
     var sp = (e.key === 'Enter' || e.key === ' ') && e.target.closest('.cmSpoiler:not(.shown)');
     if (sp) { e.preventDefault(); showSpoiler(sp); }
@@ -5329,7 +5363,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
   }
   $('wAnime').addEventListener('click', function (e) {
     var t = e.target.closest('[data-trailer]');
-    if (!t) return openOutside(e);
+    if (!t) return;
     video.pause();
     openTrailer(t.getAttribute('data-trailer'));
   });
@@ -5406,7 +5440,8 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
         (current ? '<span class="epNow" title="Now playing"><span class="eq"><i></i><i></i><i></i></span></span>' : '') + '</span>' +
         '<span class="epText"><span class="epTitle">' + esc(epTitle(v)) + '</span>' + (desc ? '<span class="epDesc">' + esc(desc) + '</span>' : '') +
         (bits.length ? '<span class="epMeta">' + esc(bits.join(' · ')) + '</span>' : '') + '</span></button>';
-    }).join('') : next ? '' : '<div class="sideEmpty">' + (list.length ? 'No episodes match "' + esc(side.filter.trim()) + '".' : 'No episodes.') + '</div>') + next;
+    }).join('') : next ? '' : '<div class="sideEmpty">' + (list.length ? 'No episodes match "' + esc(side.filter.trim()) + '".' : 'No episodes.') + '</div>') + next +
+      (meta.__tvmaze ? TVMAZE_CREDIT : '');
     var c = toCurrent && el.querySelector('.epRow.current');
     // Scroll the list (not the page) to the episode playing, when the list scrolls on its own.
     if (c && el.scrollHeight > el.clientHeight + 4) el.scrollTop = c.offsetTop - el.offsetTop - (el.clientHeight - c.offsetHeight) / 2;
