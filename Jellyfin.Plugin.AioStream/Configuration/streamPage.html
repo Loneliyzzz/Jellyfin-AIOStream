@@ -750,11 +750,85 @@ body.pseudoFs .playerFrame { z-index: 1000; }
 .switch input:checked + .knob::after { transform: translateX(1em); }
 .switch input:focus-visible + .knob { outline: 2px solid var(--accent); outline-offset: 2px; }
 .watchInfo { padding: .9em 0 0; max-width: 62em; }
+/* Beside the episodes on wide screens (they stay in view down the side); after them on narrow ones. */
+.watchMain { grid-column: 1; grid-row: 1; }
+.watchSide { grid-column: 2; grid-row: 1 / span 2; }
+.watchMore { grid-column: 1; grid-row: 2; min-width: 0; }
+.vh { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
 .wiKicker { color: var(--accent); font-weight: 600; font-size: .88em; }
 .wiKicker:hover { text-decoration: underline; }
 .wiTitle { font-size: 1.45em; font-weight: 600; margin: .15em 0 .3em; line-height: 1.25; }
 .wiMeta { color: rgba(255, 255, 255, .6); font-size: .88em; display: flex; flex-wrap: wrap; gap: .3em 1em; }
 .wiOverview { color: rgba(255, 255, 255, .78); line-height: 1.6; margin: .7em 0 0; font-size: .95em; white-space: pre-line; }
+.animeCard {
+  display: grid; grid-template-columns: 11em 1fr; gap: 1.3em; margin: 1.4em 0 .5em; padding: 1.1em; max-width: 62em;
+  background: #101b29; border: 1px solid rgba(255, 255, 255, .06); border-radius: .9rem;
+}
+.acSide { display: grid; gap: .5em; align-content: start; }
+.acPoster { width: 100%; aspect-ratio: 2 / 3; object-fit: cover; border-radius: .5em; background: var(--raised); display: block; }
+.acButtons { display: grid; grid-template-columns: 1fr 1fr; gap: .45em; }
+.acBtn {
+  display: flex; align-items: center; justify-content: center; gap: .4em; padding: .55em .4em; border-radius: .5em; font-size: .8em; font-weight: 700;
+  letter-spacing: .04em; background: rgba(255, 255, 255, .06); border: 1px solid rgba(255, 255, 255, .1); transition: background .15s;
+}
+.acBtn:hover, .acBtn:focus-visible { background: rgba(255, 255, 255, .14); outline: none; }
+.acBtn:focus-visible, .cmSort button:focus-visible, .cmSpoiler:focus-visible, .acDesc:focus-visible { box-shadow: 0 0 0 2px var(--accent); outline: none; }
+@media (pointer: coarse) { .acBtn, .cmSort button, .cmMore { min-height: 44px; } .cmSort button { min-width: 44px; } }
+.acBtn.wide { grid-column: 1 / -1; }
+.acBtn svg.icon { width: 1.2em; height: 1.2em; }
+.acTitle { font-size: 1.3em; font-weight: 700; margin: 0; line-height: 1.25; }
+.acRomaji { color: var(--dim); font-style: italic; margin: .25em 0 .7em; font-size: .92em; }
+.acGenres { display: flex; flex-wrap: wrap; gap: .4em; margin-bottom: .8em; }
+.acGenres span { background: var(--accent); color: #08131f; font-size: .76em; font-weight: 600; padding: .3em .75em; border-radius: 1em; }
+.acDesc {
+  color: rgba(255, 255, 255, .7); font-size: .84em; line-height: 1.6; white-space: pre-line; margin: 0 0 1em; padding: .75em .9em;
+  background: rgba(255, 255, 255, .03); border: 1px solid rgba(255, 255, 255, .07); border-radius: .5em; max-height: 9.6em; overflow-y: auto;
+}
+.acFacts { display: grid; grid-template-columns: 1fr 1fr; grid-template-rows: repeat(6, auto); grid-auto-flow: column; gap: .55em 2em; font-size: .9em; }
+.acFacts div { color: var(--dim); }
+.acFacts b { color: #fff; font-weight: 600; }
+.cmBox { margin: 1.2em 0 .5em; max-width: 62em; }
+.cmHead { display: flex; align-items: baseline; gap: .8em; padding-bottom: .7em; border-bottom: 1px solid rgba(255, 255, 255, .08); margin-bottom: .4em; }
+.cmHead h2 { font-size: 1.15em; font-weight: 700; margin: 0; }
+.cmHead .cmCount { color: var(--dim); font-size: .88em; }
+.cmHead .grow { flex: 1; }
+.cmSort { display: flex; gap: .3em; }
+.cmSort button { font-size: .82em; font-weight: 600; padding: .3em .8em; border-radius: 1em; color: var(--dim); }
+.cmSort button.on { background: rgba(255, 255, 255, .1); color: #fff; }
+.cm { display: grid; grid-template-columns: 2.6em 1fr; gap: .8em; padding: .9em 0; border-bottom: 1px solid rgba(255, 255, 255, .04); }
+.cmAvatar img, .cmAvatar span { width: 2.6em; height: 2.6em; border-radius: 50%; object-fit: cover; display: block; background: var(--raised); }
+.cmMeta { font-size: .84em; color: var(--dim); }
+.cmMeta a { color: #fff; font-weight: 700; }
+.cmMeta a:hover { text-decoration: underline; }
+.cmBody { margin: .35em 0 .45em; line-height: 1.55; font-size: .93em; color: rgba(255, 255, 255, .88); word-break: break-word; overflow-wrap: anywhere; }
+.cmBody p { margin: 0 0 .5em; }
+.cmBody p:last-child { margin-bottom: 0; }
+.cmBody a { color: var(--accent); }
+.cmBody a:hover { text-decoration: underline; }
+.cmBody img { max-width: min(100%, 22em); max-height: 18em; border-radius: .4em; display: block; margin: .4em 0; }
+.cmBody blockquote { margin: .4em 0; padding: .2em .8em; border-left: 3px solid rgba(255, 255, 255, .2); color: rgba(255, 255, 255, .65); }
+.cmBody .center { text-align: center; }
+.cmBody .center img { margin-left: auto; margin-right: auto; }
+.cmBody pre { white-space: pre-wrap; background: rgba(255, 255, 255, .05); padding: .5em .7em; border-radius: .4em; }
+.cmSpoiler { background: rgba(255, 255, 255, .14); color: transparent; border-radius: .25em; cursor: pointer; }
+.cmSpoiler img { visibility: hidden; }
+.cmSpoiler.shown { background: none; color: inherit; cursor: auto; }
+.cmSpoiler.shown img { visibility: visible; }
+.cmActs { display: flex; gap: 1.2em; font-size: .82em; color: var(--dim); align-items: center; }
+.cmActs span, .cmActs a { display: inline-flex; align-items: center; gap: .35em; }
+.cmActs a:hover { color: #fff; }
+.cmActs svg.icon { width: 1.15em; height: 1.15em; }
+.cmMore { margin: .9em 0 0; }
+.cmFoot { color: var(--dim); font-size: .8em; margin-top: .9em; }
+.cmFoot a { color: var(--accent); }
+.cmEmpty { color: var(--dim); padding: 1em 0; font-size: .92em; }
+@media (max-width: 640px) {
+  .acDesc { max-height: none; overflow: visible; }
+  .cmHead { flex-wrap: wrap; }
+  .animeCard { grid-template-columns: 1fr; }
+  .acSide { grid-template-columns: 7em 1fr; align-items: start; }
+  .acFacts { grid-template-columns: 1fr; grid-template-rows: none; grid-auto-flow: row; }
+}
 .watchSide {
   position: sticky; top: calc(3.7em + env(safe-area-inset-top)); height: calc(100vh - 4.6em - env(safe-area-inset-top)); min-height: 20em;
   display: flex; flex-direction: column; background: #101b29; border: 1px solid rgba(255, 255, 255, .06); border-radius: .9rem; overflow: hidden;
@@ -816,7 +890,8 @@ body.pseudoFs .playerFrame { z-index: 1000; }
   .watchLayout { grid-template-columns: minmax(0, 1fr); gap: 0; padding: 0 0 2.5em; }
   .playerFrame { position: sticky; top: calc(3.4em + env(safe-area-inset-top)); z-index: 5; border-radius: 0; box-shadow: none; }
   #player { max-height: 62vh; }
-  .watchTools, .watchInfo { padding-left: max(1em, env(safe-area-inset-left)); padding-right: max(1em, env(safe-area-inset-right)); }
+  .watchTools, .watchInfo, .watchMore { padding-left: max(1em, env(safe-area-inset-left)); padding-right: max(1em, env(safe-area-inset-right)); }
+  .watchMain, .watchSide, .watchMore { grid-column: auto; grid-row: auto; }
   .watchSide { position: static; height: auto; min-height: 0; margin: 1.2em .6em 0; }
   .sideList { overflow: visible; }
 }
@@ -1106,6 +1181,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
       <div class="watchInfo" id="wInfo"></div>
     </div>
     <aside class="watchSide" id="wSide"></aside>
+    <div class="watchMore"><div id="wAnime"></div><div id="wComments"></div></div>
   </div>
 </div>
 <div id="toast" class="toast" role="status"></div>
@@ -1123,6 +1199,8 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
   var ICONS = {
     back: 'M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z',
     home: 'M10 20v-6h4v6h5v-8h3L12 3 2 12h3v8z',
+    heart: 'M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z',
+    reply: 'M10 9V5l-7 7 7 7v-4.1c5 0 8.5 1.6 11 5.1-1-5-4-10-11-11z',
     search: 'M15.5 14h-.79l-.28-.27A6.471 6.471 0 0 0 16 9.5 6.5 6.5 0 1 0 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z',
     play: 'M8 5v14l11-7z',
     pause: 'M6 19h4V5H6v14zm8-14v14h4V5h-4z',
@@ -1519,7 +1597,10 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     writeDoc('watch', w);
   }
   function watchEntry(type, metaId, videoId) { return loadWatch()[type + '|' + metaId + '|' + (videoId || '')]; }
-  function updateWatch(info, pos, dur) {
+  // An episode counts as started (Continue Watching) after this much of it was really played, seeking not counted;
+  // and as finished once the playhead passes FINISHED_AT of it.
+  var WATCH_MIN = 180, FINISHED_AT = 0.8;
+  function updateWatch(info, pos, dur, watched) {
     var w = loadWatch();
     var key = info.type + '|' + info.metaId + '|' + (info.videoId || '');
     var e = w[key] || {};
@@ -1529,7 +1610,8 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     e.source = info.source || e.source;
     e.dur = dur || e.dur || 0;
     delete e.nextOff;
-    if (dur && pos > dur * 0.9) { e.played = true; e.pos = 0; } else { e.pos = pos; if (pos > 60) e.played = false; }
+    e.watched = watched;
+    if (dur && pos > dur * FINISHED_AT) { e.played = true; e.pos = 0; } else { e.pos = pos; if (watched >= WATCH_MIN) e.played = false; }
     e.at = Date.now();
     w[key] = e;
     saveWatch(w);
@@ -1541,6 +1623,25 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     e.played = played; e.pos = 0; e.at = Date.now();
     w[key] = e;
     saveWatch(w);
+  }
+  /**
+   * Marks every episode of a show that's out as watched, or (played false) unmarks them. The last one gets the newest
+   * time, so the show doesn't land in Continue Watching or Next up for an episode already marked.
+   */
+  function setAllPlayed(meta, played) {
+    var w = loadWatch(), eps = airedOnly(meta), now = Date.now();
+    eps.forEach(function (v, i) {
+      var key = meta.type + '|' + meta.id + '|' + v.id, e = w[key];
+      if (!e && !played) return;
+      e = e || { type: meta.type, metaId: meta.id, videoId: v.id, name: meta.name, poster: meta.poster, epLabel: epLabel(v), epTitle: epTitle(v) };
+      e.played = played; e.pos = 0; e.at = now - (eps.length - 1 - i);
+      w[key] = e;
+    });
+    saveWatch(w);
+  }
+  function allPlayed(meta) {
+    var w = loadWatch(), eps = airedOnly(meta);
+    return eps.length > 0 && eps.every(function (v) { var e = w[meta.type + '|' + meta.id + '|' + v.id]; return e && e.played; });
   }
   function trackPrefs(metaId) { return readDoc('tracks')[metaId] || {}; }
   function setTrackPref(metaId, patch) {
@@ -1817,8 +1918,13 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
   }
 
   // ------------------------------------------------------------------ home
-  /** Whether a watch entry is in Continue Watching: started, not finished, and not removed from it (that resets pos). */
-  function inContinue(e) { return !e.played && e.pos > 30 && e.dur && e.pos < e.dur * 0.92; }
+  /**
+   * Whether a watch entry is in Continue Watching: started (WATCH_MIN played; entries from before that was kept
+   * count), not finished, and not removed from it (that resets pos).
+   */
+  function inContinue(e) { return !e.played && e.pos > 30 && e.dur && e.pos < e.dur * FINISHED_AT && !(e.watched < WATCH_MIN); }
+  /** An episode opened but not yet watched long enough to count: it doesn't change where the show is up to. */
+  function barelyStarted(e) { return !e.played && e.pos > 0 && e.watched < WATCH_MIN; }
   function continueWatching(limit) {
     var w = loadWatch(), seen = {}, items = [];
     Object.keys(w).map(function (k) { return w[k]; })
@@ -1869,7 +1975,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     var w = loadWatch(), latest = {};
     Object.keys(w).forEach(function (k) {
       var e = w[k], key = e.type + '|' + e.metaId;
-      if (e.type === 'series' && e.videoId && (!latest[key] || e.at > latest[key].at)) latest[key] = e;
+      if (e.type === 'series' && e.videoId && !barelyStarted(e) && (!latest[key] || e.at > latest[key].at)) latest[key] = e;
     });
     var shows = Object.keys(latest).map(function (k) { return latest[k]; })
       .filter(function (e) { return e.played && !e.nextOff; })
@@ -3397,7 +3503,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     var eps = episodesOf(meta).filter(aired), w = loadWatch(), latest = null, latestAt = 0;
     eps.forEach(function (v, i) {
       var e = w[meta.type + '|' + meta.id + '|' + v.id];
-      if (e && e.at > latestAt) { latestAt = e.at; latest = { i: i, e: e }; }
+      if (e && !barelyStarted(e) && e.at > latestAt) { latestAt = e.at; latest = { i: i, e: e }; }
     });
     if (!latest) return null;
     if (!latest.e.played) return inContinue(latest.e) ? { kind: 'continue', video: eps[latest.i], resume: latest.e.pos } : null;
@@ -3513,6 +3619,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     var entry = series ? null : watchEntry(meta.type, meta.id, '');
     var resume = entry && !entry.played && entry.pos > 30 ? entry.pos : 0;
     var up = series ? nextUp(meta) : null;
+    var allDone = series && allPlayed(meta);
     var playLabel = series ? (up ? (up.resume > 30 ? 'Resume ' : 'Play ') + epLabel(up.video) : 'Play') : (resume ? 'Resume' : 'Play');
 
     var html = '<div class="detailImageContainer">' + posterCard(meta) + '</div><div>' +
@@ -3525,6 +3632,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
       (subOk ? detailButton('btnSub', subbed ? 'bellRing' : 'bellOutline', subbed ? 'Subscribed' : 'Subscribe', subbed ? 'on' : soon ? 'primary' : '') : '') +
       (trailer ? detailButton('btnTrailer', 'trailer', 'Trailer') : '') +
       (!series && !soon ? detailButton('btnPlayed', 'check', entry && entry.played ? 'Watched' : 'Mark watched', entry && entry.played ? 'on' : '') : '') +
+      (series && airedOnly(meta).length ? detailButton('btnAllPlayed', 'check', allDone ? 'All watched' : 'Mark all as watched', allDone ? 'on' : '') : '') +
       '</div>' +
       (soon ? '<div class="airNote">' + icon('clock') + '<span>' + esc(soon.text) + '</span></div>' : '') +
       (!series && !soon ? '<div class="sourceRow"><label class="selectLabel">Source<select class="emby-select" id="selSource" disabled><option>Finding sources…</option></select></label></div>' : '') +
@@ -3557,6 +3665,18 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
       });
       var rs = document.getElementById('btnRestart');
       if (rs) rs.addEventListener('click', function () { play(Object.assign({}, info, episodeInfo(meta, up.video)), { startAt: 0 }); });
+      var ap = document.getElementById('btnAllPlayed');
+      // shortcut: history keeps the newest 600 entries, so a show with hundreds of episodes pushes older ones out.
+      if (ap) ap.addEventListener('click', function () {
+        var on = !allPlayed(meta);
+        setAllPlayed(meta, on);
+        var at = document.querySelector('#seasons .chip.active[data-season]');
+        if (at) itemSeason = +at.getAttribute('data-season');   // stay on the season being looked at
+        fillDetail(meta, seq);   // the episode ticks, Play and this button all follow
+        var again = document.getElementById('btnAllPlayed');
+        if (again) again.focus({ preventScroll: true });
+        toast(on ? 'Marked every episode out so far as watched.' : 'Unmarked all episodes.');
+      });
     } else {
       var videoId = (meta.behaviorHints && meta.behaviorHints.defaultVideoId) || meta.id;
       info.videoId = '';
@@ -4111,6 +4231,9 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
       stopMedia();
     }
     P = { info: info, seq: (P ? P.seq : 0) + 1, offset: 0, mode: null, stream: null, probe: null, tries: {}, cues: [], subSel: null, startAt: opts.startAt || 0, t0: Date.now() };
+    var was = watchEntry(info.type, info.metaId, info.videoId);
+    // A rewatch counts afresh; an entry from before this was kept that's in Continue Watching stays there.
+    P.watched = !was || was.played ? 0 : was.watched != null ? was.watched : inContinue(was) ? WATCH_MIN : 0;
     var my = P.seq;
     // Android's WebView (the Jellyfin app) plays only what a tap started, and the source is set seconds after the
     // tap: starting the empty element during it lets it play then (the permission stays with the element).
@@ -4591,6 +4714,10 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
   video.addEventListener('timeupdate', function () {
     if (!P) return;
     if (!P.progressed && !video.paused && video.currentTime > 1) P.progressed = true;
+    // Time really played: steps between updates, not jumps (a seek, or a source starting further on).
+    var now = absTime(), step = now - (P.lastT == null ? now : P.lastT);
+    if (!video.paused && step > 0 && step < 3 * (video.playbackRate || 1)) P.watched += step;
+    P.lastT = now;
     if (Date.now() - lastPosition > 5000) { lastPosition = Date.now(); updatePositionState(); }
     // A growing HLS playlist looks live, and some players resume a paused live stream at its newest part.
     if (P.heldAt && Date.now() < P.heldAt.until && video.currentTime > P.heldAt.t + 5) {
@@ -4624,7 +4751,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     if (!pos || pos < 5) return;
     var info = Object.assign({}, P.info, { source: P.stream.filename });
     delete info.meta;
-    updateWatch(info, pos, totalDuration());
+    updateWatch(info, pos, totalDuration(), Math.round(P.watched));
   }
 
   function updatePlayButton() {
@@ -5011,7 +5138,201 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
       (bits.length ? '<div class="wiMeta">' + bits.map(function (b) { return '<span>' + esc(b) + '</span>'; }).join('') + '</div>' : '') +
       (overview ? '<p class="wiOverview">' + esc(overview) + '</p>' : '');
     renderWatchSide();
+    fillAnimeCard(P.seq, info.streamId || info.videoId);
+    fillComments(P.seq, info.videoId ? info.streamId || info.videoId : '');
   }
+
+  /**
+   * Under the details: other people's comments on the episode, from its discussion thread on AniList's forum (the
+   * top-level ones: replies are counted and linked). Nothing shows for an episode without a thread.
+   */
+  var episodeComments = {}, CM_SHOW = 15;
+  var cm = { seq: 0, list: [], thread: null, sort: 'top', shown: CM_SHOW };
+  function fillComments(seq, id) {
+    var box = $('wComments');
+    box.innerHTML = '';
+    if (!id) return;
+    var hit = episodeComments[id];
+    if (!hit || Date.now() - hit.at > 5 * 60 * 1000) {
+      hit = episodeComments[id] = { at: Date.now(), p: api('/AioStream/Comments?' + qs({ id: id })).catch(function () { delete episodeComments[id]; return {}; }) };
+    }
+    hit.p.then(function (r) {
+      if (!P || P.seq !== seq || !r || !r.thread) return;
+      cm = { seq: seq, list: r.comments || [], thread: r.thread, sort: 'top', shown: CM_SHOW };
+      drawComments();
+    });
+  }
+  function drawComments() {
+    var box = $('wComments'), t = cm.thread, url = 'https://anilist.co/forum/thread/' + encodeURIComponent(t.id);
+    var list = cm.list.slice().sort(cm.sort === 'top'
+      ? function (a, b) { return (b.likes || 0) - (a.likes || 0) || (a.at || 0) - (b.at || 0); }
+      : function (a, b) { return (b.at || 0) - (a.at || 0); });
+    var n = Math.max(t.replies || 0, cm.list.length);
+    box.innerHTML = '<section class="cmBox"><div class="cmHead"><h2>Comments</h2><span class="cmCount">' + n + (n === 1 ? ' comment' : ' comments') + '</span><span class="grow"></span>' +
+      (cm.list.length > 1 ? '<div class="cmSort" role="group" aria-label="Sort comments"><button data-sort="top" class="' + (cm.sort === 'top' ? 'on' : '') + '" aria-pressed="' + (cm.sort === 'top') + '">Top</button>' +
+        '<button data-sort="new" class="' + (cm.sort === 'new' ? 'on' : '') + '" aria-pressed="' + (cm.sort === 'new') + '">Newest</button></div>' : '') +
+      '</div>' +
+      (list.length ? '<div class="cmList"></div>' : '<div class="cmEmpty">No comments on this episode yet.</div>') +
+      (list.length > cm.shown ? '<button class="pill cmMore">Show more</button>' : '') +
+      '<div class="cmFoot">From this episode\'s discussion on <a target="_blank" rel="noopener noreferrer" href="' + esc(url) + '">AniList</a></div></section>';
+    var holder = box.querySelector('.cmList');
+    list.slice(0, cm.shown).forEach(function (c) {
+      var user = c.user || 'Someone', avatar = safeUrl(c.avatar), profile = 'https://anilist.co/user/' + encodeURIComponent(user);
+      var el = document.createElement('div');
+      el.className = 'cm';
+      el.innerHTML = '<a class="cmAvatar" aria-hidden="true" tabindex="-1" target="_blank" rel="noopener noreferrer" href="' + esc(profile) + '">' +
+        (avatar ? '<img alt="" loading="lazy" referrerpolicy="no-referrer" src="' + esc(avatar) + '">' : '<span></span>') + '</a>' +
+        '<div><div class="cmMeta"><a target="_blank" rel="noopener noreferrer" href="' + esc(profile) + '">' + esc(user) + '</a>' + (c.at ? ' · ' + esc(longAgo(c.at)) : '') + '</div>' +
+        '<div class="cmBody"></div><div class="cmActs"><span title="Likes">' + icon('heart') + esc(c.likes || 0) + '<span class="vh"> likes</span></span>' +
+        (c.replies ? '<a target="_blank" rel="noopener noreferrer" href="' + esc(url + '/comment/' + encodeURIComponent(c.id)) + '">' + icon('reply') + c.replies + (c.replies === 1 ? ' reply' : ' replies') + '<span class="vh"> on AniList</span></a>' : '') +
+        '</div></div>';
+      el.querySelector('.cmBody').appendChild(cleanComment(c.html));
+      holder.appendChild(el);
+    });
+  }
+  function longAgo(at) {
+    var d = (Date.now() / 1000 - at) / 86400;
+    return d >= 365 ? Math.floor(d / 365) + 'y ago' : d >= 30 ? Math.floor(d / 30) + 'mo ago' : agoText(at);
+  }
+  function showSpoiler(sp) {
+    sp.classList.add('shown');
+    ['role', 'tabindex', 'aria-label', 'title'].forEach(function (a) { sp.removeAttribute(a); });
+  }
+  /**
+   * Links out (AniList, MyAnimeList) open in the phone's browser from the Jellyfin apps: their web view has no tabs,
+   * and would otherwise leave Jellyfin for the site or do nothing.
+   */
+  function openOutside(e) {
+    var a = e.target.closest('a[target="_blank"]'), shell = a && nativeShell();
+    if (!shell || !shell.openUrl) return;
+    e.preventDefault();
+    shell.openUrl(a.href);
+  }
+  $('wComments').addEventListener('click', function (e) {
+    var b = e.target.closest('[data-sort]');
+    if (b) {
+      cm.sort = b.getAttribute('data-sort'); cm.shown = CM_SHOW; drawComments();
+      $('wComments').querySelector('[data-sort="' + cm.sort + '"]').focus();   // the list was drawn anew
+      return;
+    }
+    if (e.target.closest('.cmMore')) {
+      var before = cm.shown;
+      cm.shown += CM_SHOW; drawComments();
+      var next = $('wComments').querySelectorAll('.cm')[before];
+      if (next) { next.tabIndex = -1; next.focus({ preventScroll: true }); }   // on to the first one added
+      return;
+    }
+    var sp = e.target.closest('.cmSpoiler:not(.shown)');
+    if (sp) { e.preventDefault(); showSpoiler(sp); return; }
+    openOutside(e);
+  });
+  $('wComments').addEventListener('keydown', function (e) {
+    var sp = (e.key === 'Enter' || e.key === ' ') && e.target.closest('.cmSpoiler:not(.shown)');
+    if (sp) { e.preventDefault(); showSpoiler(sp); }
+  });
+  /**
+   * A comment's HTML (AniList's rendering of what someone wrote) rebuilt from a short list of harmless elements:
+   * text, formatting, http(s) links and pictures; spoilers hidden until clicked. Everything else is dropped.
+   */
+  var CM_TAGS = { P: 'p', BR: 'br', EM: 'em', I: 'em', STRONG: 'strong', B: 'strong', DEL: 'del', S: 'del', BLOCKQUOTE: 'blockquote', CODE: 'code', PRE: 'pre',
+    UL: 'ul', OL: 'ol', LI: 'li', HR: 'hr', H1: 'strong', H2: 'strong', H3: 'strong', H4: 'strong', H5: 'strong', CENTER: 'div', DIV: 'div', SPAN: 'span' };
+  var CM_SKIP = { SCRIPT: 1, STYLE: 1, TEMPLATE: 1, IFRAME: 1, OBJECT: 1, EMBED: 1, SVG: 1, MATH: 1, NOSCRIPT: 1, TITLE: 1, HEAD: 1 };
+  function cleanComment(html) {
+    var doc = new DOMParser().parseFromString('<!DOCTYPE html><body>' + (html || ''), 'text/html');
+    var out = document.createDocumentFragment();
+    (function walk(from, to) {
+      [].forEach.call(from.childNodes, function (n) {
+        if (n.nodeType === 3) { to.appendChild(document.createTextNode(n.nodeValue)); return; }
+        if (n.nodeType !== 1 || CM_SKIP[n.tagName]) return;
+        var tag = n.tagName, el = null, link;
+        if (tag === 'IMG' || tag === 'VIDEO' || tag === 'SOURCE') {
+          var src = safeUrl(n.getAttribute('src'));
+          if (!src) return;
+          if (tag === 'IMG') {
+            el = document.createElement('img');
+            el.alt = ''; el.loading = 'lazy'; el.referrerPolicy = 'no-referrer'; el.src = src;
+          } else {
+            el = document.createElement('a');
+            el.href = src; el.target = '_blank'; el.rel = 'noopener noreferrer'; el.textContent = 'Video';
+          }
+          to.appendChild(el);
+          return;
+        }
+        if (n.classList.contains('youtube')) {
+          var yt = n.getAttribute('id') || '';
+          link = safeUrl(yt) || (/^[\w-]{6,20}$/.test(yt) ? 'https://www.youtube.com/watch?v=' + yt : '');
+          if (!link) return;
+          el = document.createElement('a');
+          el.href = link; el.target = '_blank'; el.rel = 'noopener noreferrer'; el.textContent = 'YouTube video';
+          to.appendChild(el);
+          return;
+        }
+        if (tag === 'A') {
+          link = safeUrl(n.getAttribute('href'));
+          if (link) { el = document.createElement('a'); el.href = link; el.target = '_blank'; el.rel = 'noopener noreferrer'; }
+        } else if (n.classList.contains('markdown_spoiler')) {
+          el = document.createElement('span');
+          el.className = 'cmSpoiler'; el.title = 'Spoiler: tap to show';
+          el.setAttribute('role', 'button'); el.tabIndex = 0; el.setAttribute('aria-label', 'Spoiler, activate to show');
+        } else if (CM_TAGS[tag]) {
+          el = document.createElement(CM_TAGS[tag]);
+          if (tag === 'CENTER') el.className = 'center';
+        }
+        if (el) { to.appendChild(el); walk(n, el); } else walk(n, to);
+      });
+    })(doc.body, out);
+    return out;
+  }
+
+  /** Under the episode: about its anime, from AniList through the server (nothing for titles it can't match). */
+  var animeDetails = {};
+  var AC_STATUS = { RELEASING: 'Airing', FINISHED: 'Finished', NOT_YET_RELEASED: 'Not yet aired', CANCELLED: 'Cancelled', HIATUS: 'On hiatus' };
+  var AC_FORMAT = { TV_SHORT: 'TV Short', MOVIE: 'Movie', SPECIAL: 'Special', MUSIC: 'Music' };
+  function fillAnimeCard(seq, id) {
+    var box = $('wAnime');
+    if (!id) { box.innerHTML = ''; box.removeAttribute('data-anilist'); return; }
+    if (!animeDetails[id]) animeDetails[id] = api('/AioStream/Details?' + qs({ id: id })).catch(function () { delete animeDetails[id]; return {}; });
+    animeDetails[id].then(function (d) {
+      if (!P || P.seq !== seq) return;
+      if (!d || !d.anilist) { box.innerHTML = ''; box.removeAttribute('data-anilist'); return; }
+      if (box.getAttribute('data-anilist') === String(d.anilist)) return;   // the next episode of the same entry
+      box.setAttribute('data-anilist', d.anilist);
+      var day = function (x) {
+        if (!x || !x.year) return '—';
+        return x.month && x.day ? new Date(x.year, x.month - 1, x.day).toLocaleDateString([], { year: 'numeric', month: 'long', day: 'numeric' })
+          : x.month ? new Date(x.year, x.month - 1, 1).toLocaleDateString([], { year: 'numeric', month: 'long' }) : String(x.year);
+      };
+      var cap = function (t) { return t ? t.charAt(0) + t.slice(1).toLowerCase() : ''; };
+      // Down the first column, then the second (one column on phones, in the same order).
+      var facts = [
+        ['Format', d.format ? AC_FORMAT[d.format] || d.format : '—'], ['Status', AC_STATUS[d.status] || cap(d.status) || '—'],
+        ['Episodes', d.episodes || '—'], ['Rating', d.score ? d.score + ' /100' : '—'], ['Duration', d.duration ? d.duration + ' min' : '—'],
+        ['Season', d.season ? cap(d.season) + (d.seasonYear ? ' ' + d.seasonYear : '') : '—'],
+        ['Start Date', day(d.start)], ['End Date', day(d.end)], ['Country', d.country || '—'], ['Adult', d.adult ? 'Yes' : 'No'],
+        ['Studios', (d.studios || []).join(', ') || '—']
+      ];
+      var poster = safeUrl(d.poster);
+      box.innerHTML = '<section class="animeCard">' +
+        '<div class="acSide">' + (poster ? '<img class="acPoster" alt="" loading="lazy" src="' + esc(poster) + '">' : '<div class="acPoster"></div>') +
+        '<div class="acButtons">' +
+        (d.trailer ? '<button class="acBtn wide" data-trailer="' + esc(d.trailer) + '">' + icon('trailer') + 'TRAILER</button>' : '') +
+        '<a class="acBtn' + (d.mal ? '' : ' wide') + '" target="_blank" rel="noopener" href="https://anilist.co/anime/' + esc(d.anilist) + '" title="Open on AniList">AniList</a>' +
+        (d.mal ? '<a class="acBtn" target="_blank" rel="noopener" href="https://myanimelist.net/anime/' + esc(d.mal) + '" title="Open on MyAnimeList">MAL</a>' : '') +
+        '</div></div>' +
+        '<div><h2 class="acTitle">' + esc(d.title || '') + '</h2>' +
+        (d.romaji && d.romaji !== d.title ? '<div class="acRomaji">' + esc(d.romaji) + '</div>' : '<div class="acRomaji"></div>') +
+        ((d.genres || []).length ? '<div class="acGenres">' + d.genres.map(function (g) { return '<span>' + esc(g) + '</span>'; }).join('') + '</div>' : '') +
+        (d.description ? '<p class="acDesc" tabindex="0" role="region" aria-label="Synopsis">' + esc(d.description) + '</p>' : '') +
+        '<div class="acFacts">' + facts.map(function (f) { return '<div>' + esc(f[0]) + ': <b>' + esc(f[1]) + '</b></div>'; }).join('') + '</div>' +
+        '</div></section>';
+    });
+  }
+  $('wAnime').addEventListener('click', function (e) {
+    var t = e.target.closest('[data-trailer]');
+    if (!t) return openOutside(e);
+    video.pause();
+    openTrailer(t.getAttribute('data-trailer'));
+  });
   $('wTools').addEventListener('click', function (e) {
     var b = e.target.closest('button');
     if (!b || !P) return;

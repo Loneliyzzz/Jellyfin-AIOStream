@@ -4,6 +4,7 @@ using System.Net;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 using Microsoft.Extensions.Logging;
 
 namespace Jellyfin.Plugin.AioStream;
@@ -71,6 +72,30 @@ public sealed class AnimeSchedule
     private static readonly TimeSpan AiredFailedFor = TimeSpan.FromMinutes(1);
     private static readonly TimeSpan ImdbPlaceWait = TimeSpan.FromSeconds(1.5);
     private static readonly TimeSpan SkipTimesFor = TimeSpan.FromHours(3);
+    private static readonly TimeSpan DetailsFor = TimeSpan.FromHours(6);
+    private static readonly TimeSpan DetailsFailedFor = TimeSpan.FromMinutes(5);
+    private static readonly TimeSpan ThreadsFor = TimeSpan.FromMinutes(30);
+    private static readonly TimeSpan CommentsFor = TimeSpan.FromMinutes(10);
+    private static readonly TimeSpan CommentsFailedFor = TimeSpan.FromMinutes(2);
+
+    // AniList's forum has a thread per episode ("[Spoilers] Title - Episode 10 Discussion") in Release Discussion (category 5).
+    private const int ThreadPagesMax = 4;
+    private const int CommentPagesMax = 2;
+
+    private const string ThreadsQuery =
+        "query($media:Int,$page:Int){ Page(page:$page,perPage:50){ pageInfo{ hasNextPage } " +
+        "threads(mediaCategoryId:$media,categoryId:5,sort:CREATED_AT_DESC){ id title replyCount } } }";
+
+    // Only top-level comments: replies come back as their IDs alone, so the page links to them on AniList.
+    private const string CommentsQuery =
+        "query($thread:Int,$page:Int){ Page(page:$page,perPage:50){ pageInfo{ hasNextPage } " +
+        "threadComments(threadId:$thread){ id likeCount createdAt comment(asHtml:true) user{ name avatar{ medium } } childComments } } }";
+
+    // What the watch page shows under an episode about its anime. Spoilers are dropped from the synopsis.
+    private const string DetailsQuery =
+        "query($id:Int){ Media(id:$id,type:ANIME){ id idMal title { romaji english } genres description(asHtml:false) format status " +
+        "episodes averageScore duration season seasonYear startDate { year month day } endDate { year month day } countryOfOrigin isAdult " +
+        "studios(isMain:true){ nodes { name } } trailer { id site } coverImage { extraLarge large } } }";
 
     private static readonly HttpClient Http = new(new SocketsHttpHandler
     {
@@ -87,6 +112,9 @@ public sealed class AnimeSchedule
     private readonly ConcurrentDictionary<int, Lookup<IReadOnlyList<Entry>>> _franchises = new();
     private readonly ConcurrentDictionary<string, Lookup<IReadOnlyList<(int Media, int Episode, long At)>>> _aired = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, (DateTime At, JsonArray Parts)> _skipTimes = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<int, Lookup<JsonObject?>> _details = new();
+    private readonly ConcurrentDictionary<int, Lookup<Dictionary<int, (int Id, string Title, int Replies)>>> _threads = new();
+    private readonly ConcurrentDictionary<int, Lookup<JsonObject?>> _comments = new();
     private readonly SemaphoreSlim _armGate = new(4, 4);
     private readonly object _latestLock = new();
     private readonly ILogger<AnimeSchedule> _log;
@@ -402,42 +430,12 @@ public sealed class AnimeSchedule
     {
         var found = new JsonArray();
         var result = new JsonObject { ["parts"] = found };
-        string? key = LinkKey(id);
-        string[] parts = id.Trim().Split(':');
-        bool imdb = key?.StartsWith("imdb:", StringComparison.Ordinal) == true;
-        int episode = parts.Length >= 3 && int.TryParse(parts[^1], NumberStyles.None, CultureInfo.InvariantCulture, out int e) ? e : imdb ? 0 : 1;
-        if (key == null || episode <= 0 || !(length is > 0 and < 86_400))
+        if (!(length is > 0 and < 86_400) || await EpisodeEntryAsync(id, ct).ConfigureAwait(false) is not { Mal: int malId } entry)
         {
             return result;
         }
 
-        int? mal = null;
-        if (key.StartsWith("mal:", StringComparison.Ordinal))
-        {
-            mal = int.Parse(key[4..], NumberStyles.None, CultureInfo.InvariantCulture);
-        }
-        else
-        {
-            IReadOnlyList<Link> links = await LinksAsync(key).WaitAsync(ct).ConfigureAwait(false);
-            Dictionary<int, Media> media = await MediaAsync(links.Select(l => l.AniList), ct).ConfigureAwait(false);
-            if (!imdb)
-            {
-                Link? self = links.FirstOrDefault(l => media.ContainsKey(l.AniList));
-                mal = self is null ? null : media[self.AniList].Mal ?? self.Mal;
-            }
-            else if (int.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out int number)
-                && Seasons(links, media).FirstOrDefault(s => s.Number == number) is { } season
-                && season.Offsets.Where(o => o.Value < episode).OrderByDescending(o => o.Value).Select(o => (int?)o.Key).FirstOrDefault() is int part)
-            {
-                mal = media[part].Mal;
-                episode -= season.Offsets[part];
-            }
-        }
-
-        if (mal is not int malId)
-        {
-            return result;
-        }
+        int episode = entry.Episode;
 
         string cacheKey = malId + "/" + episode + "/" + Math.Round(length).ToString(CultureInfo.InvariantCulture);
         if (_skipTimes.TryGetValue(cacheKey, out var hit) && DateTime.UtcNow - hit.At < SkipTimesFor)
@@ -490,6 +488,248 @@ public sealed class AnimeSchedule
         }
 
         return result;
+    }
+
+    /// <summary>
+    /// The AniList entry an episode ID belongs to, with its MyAnimeList ID and the episode as that entry numbers it:
+    /// a MyAnimeList, Kitsu or AniList ID ("kitsu:1:5") is its own entry; an IMDb one ("tt…:2:5") is the part of
+    /// that season the episode falls in. Null when it can't be matched.
+    /// </summary>
+    private async Task<(int AniList, int? Mal, int Episode)?> EpisodeEntryAsync(string id, CancellationToken ct)
+    {
+        string? key = LinkKey(id);
+        string[] parts = id.Trim().Split(':');
+        bool imdb = key?.StartsWith("imdb:", StringComparison.Ordinal) == true;
+        int episode = parts.Length >= 3 && int.TryParse(parts[^1], NumberStyles.None, CultureInfo.InvariantCulture, out int e) ? e : imdb ? 0 : 1;
+        if (key == null || episode <= 0)
+        {
+            return null;
+        }
+
+        IReadOnlyList<Link> links = await LinksAsync(key).WaitAsync(ct).ConfigureAwait(false);
+        Dictionary<int, Media> media = await MediaAsync(links.Select(l => l.AniList), ct).ConfigureAwait(false);
+        if (!imdb)
+        {
+            Link? self = links.FirstOrDefault(l => media.ContainsKey(l.AniList));
+            int? ownMal = key.StartsWith("mal:", StringComparison.Ordinal) ? int.Parse(key[4..], NumberStyles.None, CultureInfo.InvariantCulture) : null;
+            return self is null
+                ? ownMal is int m ? (0, m, episode) : null
+                : (self.AniList, ownMal ?? media[self.AniList].Mal ?? self.Mal, episode);
+        }
+
+        if (int.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out int number)
+            && Seasons(links, media).FirstOrDefault(s => s.Number == number) is { } season
+            && season.Offsets.Where(o => o.Value < episode).OrderByDescending(o => o.Value).Select(o => (int?)o.Key).FirstOrDefault() is int part)
+        {
+            return (part, media[part].Mal, episode - season.Offsets[part]);
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// About the anime an episode belongs to, from AniList (see <see cref="EpisodeEntryAsync"/> for which entry):
+    /// { anilist, mal, title, romaji, genres, description, format, status, episodes, score, duration, season,
+    /// seasonYear, start, end, country, adult, studios, trailer (a YouTube ID), poster }, or {} when not matched.
+    /// </summary>
+    public async Task<JsonObject> DetailsAsync(string id, CancellationToken ct)
+    {
+        if (await EpisodeEntryAsync(id, ct).ConfigureAwait(false) is not { AniList: > 0 } entry)
+        {
+            return [];
+        }
+
+        if (!_details.TryGetValue(entry.AniList, out var lookup) || !lookup.Fresh(DetailsFor, DetailsFailedFor))
+        {
+            lookup = new Lookup<JsonObject?>(DateTime.UtcNow, FetchDetailsAsync(entry.AniList));
+            _details[entry.AniList] = lookup;
+            if (_details.Count > 2000)
+            {
+                foreach (var kv in _details.Where(kv => !kv.Value.Fresh(DetailsFor, DetailsFailedFor)).ToList())
+                {
+                    _details.TryRemove(kv.Key, out _);
+                }
+            }
+        }
+
+        JsonObject? found = await lookup.Value(ct).ConfigureAwait(false);
+        return found?.DeepClone() as JsonObject ?? [];
+    }
+
+    private async Task<(JsonObject? Value, bool Ok)> FetchDetailsAsync(int aniList)
+    {
+        JsonObject? data = await AniListAsync(DetailsQuery, new JsonObject { ["id"] = aniList }).ConfigureAwait(false);
+        if (data?["Media"] is not JsonObject m)
+        {
+            return (null, false);
+        }
+
+        JsonObject? Date(JsonNode? d) => Int(d?["year"]) is int y ? new JsonObject { ["year"] = y, ["month"] = Int(d?["month"]), ["day"] = Int(d?["day"]) } : null;
+        string? trailer = Text(m["trailer"]?["site"]) == "youtube" && Text(m["trailer"]?["id"]) is { } t && Regex.IsMatch(t, "^[\\w-]{6,20}$") ? t : null;
+        return (new JsonObject
+        {
+            ["anilist"] = Int(m["id"]),
+            ["mal"] = Int(m["idMal"]),
+            ["title"] = Text(m["title"]?["english"]) ?? Text(m["title"]?["romaji"]),
+            ["romaji"] = Text(m["title"]?["romaji"]),
+            ["genres"] = new JsonArray((m["genres"] as JsonArray ?? []).Select(g => (JsonNode?)Text(g)).Where(g => g != null).ToArray()),
+            ["description"] = PlainText(Text(m["description"])),
+            ["format"] = Text(m["format"]),
+            ["status"] = Text(m["status"]),
+            ["episodes"] = Int(m["episodes"]),
+            ["score"] = Int(m["averageScore"]),
+            ["duration"] = Int(m["duration"]),
+            ["season"] = Text(m["season"]),
+            ["seasonYear"] = Int(m["seasonYear"]),
+            ["start"] = Date(m["startDate"]),
+            ["end"] = Date(m["endDate"]),
+            ["country"] = Text(m["countryOfOrigin"]),
+            ["adult"] = m["isAdult"]?.GetValueKind() == JsonValueKind.True,
+            ["studios"] = new JsonArray((m["studios"]?["nodes"] as JsonArray ?? []).Select(s => (JsonNode?)Text(s?["name"])).Where(s => s != null).ToArray()),
+            ["trailer"] = trailer,
+            ["poster"] = Text(m["coverImage"]?["extraLarge"]) ?? Text(m["coverImage"]?["large"]),
+        }, true);
+    }
+
+    /// <summary>
+    /// Other people's comments on an episode, from its discussion thread on AniList's forum: { thread: { id, title,
+    /// replies }, comments: [{ id, user, avatar, at, likes, html, replies }] }, or {} without a thread. Up to
+    /// <see cref="CommentPagesMax"/> pages of 50 top-level comments; html is AniList's, for the page to clean.
+    /// </summary>
+    public async Task<JsonObject> CommentsAsync(string id, CancellationToken ct)
+    {
+        if (await EpisodeEntryAsync(id, ct).ConfigureAwait(false) is not { AniList: > 0 } entry)
+        {
+            return [];
+        }
+
+        var threads = Cached(_threads, entry.AniList, ThreadsFor, CommentsFailedFor, () => FetchThreadsAsync(entry.AniList));
+        if (!(await threads.Value(ct).ConfigureAwait(false)).TryGetValue(entry.Episode, out var thread))
+        {
+            return [];
+        }
+
+        JsonObject? comments = await Cached(_comments, thread.Id, CommentsFor, CommentsFailedFor, () => FetchCommentsAsync(thread.Id)).Value(ct).ConfigureAwait(false);
+        return new JsonObject
+        {
+            ["thread"] = new JsonObject { ["id"] = thread.Id, ["title"] = thread.Title, ["replies"] = thread.Replies },
+            ["comments"] = comments?["comments"]?.DeepClone() ?? new JsonArray(),
+        };
+    }
+
+    private static Lookup<T> Cached<T>(ConcurrentDictionary<int, Lookup<T>> cache, int key, TimeSpan good, TimeSpan bad, Func<Task<(T Value, bool Ok)>> fetch)
+    {
+        if (cache.TryGetValue(key, out var hit) && hit.Fresh(good, bad))
+        {
+            return hit;
+        }
+
+        var lookup = new Lookup<T>(DateTime.UtcNow, fetch());
+        cache[key] = lookup;
+        if (cache.Count > 2000)
+        {
+            foreach (var kv in cache.Where(kv => !kv.Value.Fresh(good, bad)).ToList())
+            {
+                cache.TryRemove(kv.Key, out _);
+            }
+        }
+
+        return lookup;
+    }
+
+    /// <summary>
+    /// An AniList entry's episode discussion threads by episode number, the busiest when there are two. Newest first,
+    /// so a show with hundreds (One Piece) has only its latest <see cref="ThreadPagesMax"/> × 50 episodes here.
+    /// </summary>
+    private async Task<(Dictionary<int, (int Id, string Title, int Replies)> Value, bool Ok)> FetchThreadsAsync(int aniList)
+    {
+        var found = new Dictionary<int, (int Id, string Title, int Replies)>();
+        for (int page = 1; page <= ThreadPagesMax; page++)
+        {
+            JsonObject? data = await AniListAsync(ThreadsQuery, new JsonObject { ["media"] = aniList, ["page"] = page }).ConfigureAwait(false);
+            if (data?["Page"] is not JsonObject p)
+            {
+                return (found, page > 1);
+            }
+
+            foreach (JsonObject t in (p["threads"] as JsonArray ?? []).OfType<JsonObject>())
+            {
+                string title = Text(t["title"]) ?? string.Empty;
+                Match m = Regex.Match(title, "\\bEpisode\\s+0*(\\d{1,4})(?!\\d)", RegexOptions.IgnoreCase);
+                if (Int(t["id"]) is int threadId && m.Success && int.TryParse(m.Groups[1].Value, NumberStyles.None, CultureInfo.InvariantCulture, out int episode))
+                {
+                    int replies = Int(t["replyCount"]) ?? 0;
+                    if (!found.TryGetValue(episode, out var had) || replies > had.Replies)
+                    {
+                        found[episode] = (threadId, title.Trim(), replies);
+                    }
+                }
+            }
+
+            if (p["pageInfo"]?["hasNextPage"]?.GetValueKind() != JsonValueKind.True)
+            {
+                break;
+            }
+        }
+
+        return (found, true);
+    }
+
+    private async Task<(JsonObject? Value, bool Ok)> FetchCommentsAsync(int threadId)
+    {
+        var comments = new JsonArray();
+        for (int page = 1; page <= CommentPagesMax; page++)
+        {
+            JsonObject? data = await AniListAsync(CommentsQuery, new JsonObject { ["thread"] = threadId, ["page"] = page }).ConfigureAwait(false);
+            if (data?["Page"] is not JsonObject p)
+            {
+                if (page == 1)
+                {
+                    return (null, false);
+                }
+
+                break;
+            }
+
+            foreach (JsonObject c in (p["threadComments"] as JsonArray ?? []).OfType<JsonObject>())
+            {
+                comments.Add(new JsonObject
+                {
+                    ["id"] = Int(c["id"]),
+                    ["user"] = Text(c["user"]?["name"]),
+                    ["avatar"] = Text(c["user"]?["avatar"]?["medium"]),
+                    ["at"] = Long(c["createdAt"]),
+                    ["likes"] = Int(c["likeCount"]) ?? 0,
+                    ["html"] = Text(c["comment"]),
+                    ["replies"] = CountReplies(c["childComments"]),
+                });
+            }
+
+            if (p["pageInfo"]?["hasNextPage"]?.GetValueKind() != JsonValueKind.True)
+            {
+                break;
+            }
+        }
+
+        return (new JsonObject { ["comments"] = comments }, true);
+    }
+
+    private static int CountReplies(JsonNode? children)
+        => children is JsonArray list ? list.Sum(c => 1 + CountReplies(c?["childComments"])) : 0;
+
+    /// <summary>AniList's synopsis as plain text: line breaks kept, other tags and spoilers (~!…!~) dropped.</summary>
+    private static string? PlainText(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            return null;
+        }
+
+        text = Regex.Replace(text, "~!.*?!~", string.Empty, RegexOptions.Singleline);
+        text = Regex.Replace(text, "<br\\s*/?>", "\n", RegexOptions.IgnoreCase);
+        text = WebUtility.HtmlDecode(Regex.Replace(text, "<[^>]+>", string.Empty));
+        text = Regex.Replace(text, "\n{3,}", "\n\n").Trim();
+        return text.Length == 0 ? null : text;
     }
 
     private Task<IReadOnlyList<(int Media, int Episode, long At)>> AiredScheduleAsync(IEnumerable<int> ids)

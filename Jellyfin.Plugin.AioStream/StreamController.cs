@@ -356,6 +356,34 @@ public class StreamController : ControllerBase
         return Content(result.ToJsonString(), MediaTypeNames.Application.Json);
     }
 
+    /// <summary>About the anime an episode belongs to (AniList), for the watch page under the episode.</summary>
+    [HttpGet("Details")]
+    [Produces(MediaTypeNames.Application.Json)]
+    public async Task<ActionResult> GetDetails([FromQuery] string? id, CancellationToken ct)
+    {
+        if (Forbidden())
+        {
+            return Forbid();
+        }
+
+        JsonObject result = await _anime.DetailsAsync(id ?? string.Empty, ct).ConfigureAwait(false);
+        return Content(result.ToJsonString(), MediaTypeNames.Application.Json);
+    }
+
+    /// <summary>Other people's comments on an episode, from its discussion thread on AniList's forum.</summary>
+    [HttpGet("Comments")]
+    [Produces(MediaTypeNames.Application.Json)]
+    public async Task<ActionResult> GetComments([FromQuery] string? id, CancellationToken ct)
+    {
+        if (Forbidden())
+        {
+            return Forbid();
+        }
+
+        JsonObject result = await _anime.CommentsAsync(id ?? string.Empty, ct).ConfigureAwait(false);
+        return Content(result.ToJsonString(), MediaTypeNames.Application.Json);
+    }
+
     /// <summary>An AniList entry's IDs elsewhere (MyAnimeList, Kitsu, IMDb and its season), for the home's calendar.</summary>
     [HttpGet("Find")]
     [Produces(MediaTypeNames.Application.Json)]
