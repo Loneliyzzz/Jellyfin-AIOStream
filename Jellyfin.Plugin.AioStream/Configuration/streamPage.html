@@ -1528,6 +1528,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     e.poster = info.poster || e.poster; e.thumb = info.thumb || info.background || e.thumb; e.background = info.background || e.background;
     e.source = info.source || e.source;
     e.dur = dur || e.dur || 0;
+    delete e.nextOff;
     if (dur && pos > dur * 0.9) { e.played = true; e.pos = 0; } else { e.pos = pos; if (pos > 60) e.played = false; }
     e.at = Date.now();
     w[key] = e;
@@ -1816,10 +1817,12 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
   }
 
   // ------------------------------------------------------------------ home
+  /** Whether a watch entry is in Continue Watching: started, not finished, and not removed from it (that resets pos). */
+  function inContinue(e) { return !e.played && e.pos > 30 && e.dur && e.pos < e.dur * 0.92; }
   function continueWatching(limit) {
     var w = loadWatch(), seen = {}, items = [];
     Object.keys(w).map(function (k) { return w[k]; })
-      .filter(function (e) { return !e.played && e.pos > 30 && e.dur && e.pos < e.dur * 0.92; })
+      .filter(inContinue)
       .sort(function (a, b) { return b.at - a.at; })
       .forEach(function (e) {
         if (seen[e.type + e.metaId]) return;
@@ -1857,6 +1860,71 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
         '</div><div class="wTitle">' + esc(e.name || '') + '</div></a>';
     }).join('');
   }
+  /**
+   * Next up, above Continue Watching: for the shows whose latest watched episode was finished, the next one once it
+   * has aired. That takes each show's episodes, so the row comes in after the page (the newest NEXT_UP_SHOWS only).
+   */
+  var NEXT_UP_SHOWS = 8;
+  function fillNextUp(seq) {
+    var w = loadWatch(), latest = {};
+    Object.keys(w).forEach(function (k) {
+      var e = w[k], key = e.type + '|' + e.metaId;
+      if (e.type === 'series' && e.videoId && (!latest[key] || e.at > latest[key].at)) latest[key] = e;
+    });
+    var shows = Object.keys(latest).map(function (k) { return latest[k]; })
+      .filter(function (e) { return e.played && !e.nextOff; })
+      .sort(function (a, b) { return b.at - a.at; }).slice(0, NEXT_UP_SHOWS);
+    if (!shows.length) return;
+    Promise.all(shows.map(function (e) {
+      return loadMeta(e.type, e.metaId).then(function (meta) {
+        var pr = showProgress(meta);
+        return pr && pr.kind === 'next' ? { meta: meta, video: pr.video } : null;
+      }, function () { return null; });
+    })).then(function (items) {
+      items = items.filter(Boolean);
+      if (seq !== routeSeq || !items.length || $('hUpNext')) return;
+      var anchor = $('hContinue') || $('hLatest');
+      if (!anchor) return;
+      anchor.insertAdjacentHTML('beforebegin', '<section class="hSection" id="hUpNext"><div class="hHead"><div><div class="hKicker">Your history</div><h2>Next up</h2></div></div>' +
+        '<div class="scrollWrap"><button class="scrollBtn left" disabled aria-label="Scroll left">' + icon('chevronLeft') + '</button>' +
+        '<div class="scroller wRow">' + nextCards(items) + '</div>' +
+        '<button class="scrollBtn right" aria-label="Scroll right">' + icon('chevron') + '</button></div></section>');
+      wireScrollers(view);
+    });
+  }
+  function nextCards(items) {
+    return items.map(function (it) {
+      var m = it.meta, v = it.video, img = safeUrl(v.thumbnail) || safeUrl(m.background) || safeUrl(m.poster);
+      var ep = (v.season > 1 ? 'S' + v.season + ' · ' : '') + 'EP ' + v.episode;
+      remember({ type: m.type, id: m.id, name: m.name, poster: safeUrl(m.poster) });
+      return '<a class="wCard" href="' + esc('#/item?' + qs({ type: m.type, id: m.id, season: v.season > 0 ? v.season : null })) + '" data-type="' + esc(m.type) + '" data-id="' + esc(m.id) + '"' +
+        ' data-video="' + esc(v.id) + '" title="' + esc(m.name + (v.title ? ' - ' + v.title : '')) + '">' +
+        '<div class="wThumb"><div class="cardFallback">' + icon('tv') + '</div>' +
+        (img ? '<img class="cardImg" loading="lazy" decoding="async" alt="" src="' + esc(img) + '">' : '') +
+        '<span class="wBadge bl">' + esc(ep) + '</span>' +
+        '<div class="cardOverlay"><button class="cardPlay" data-play title="Play" aria-label="Play ' + esc(m.name + ' ' + ep) + '">' + icon('play') + '</button></div>' +
+        '<button class="cardRemove" data-remove-next title="Remove from Next up" aria-label="Remove from Next up">' + icon('close') + '</button>' +
+        '</div><div class="wTitle">' + esc(m.name) + '</div></a>';
+    }).join('');
+  }
+  // "Remove from Next up": until another episode of the show is watched.
+  view.addEventListener('click', function (e) {
+    var btn = e.target.closest('[data-remove-next]');
+    if (!btn) return;
+    e.preventDefault();
+    e.stopPropagation();
+    var card = btn.closest('.wCard'), type = card.getAttribute('data-type'), id = card.getAttribute('data-id');
+    var w = loadWatch(), latest = null;
+    Object.keys(w).forEach(function (k) { var x = w[k]; if (x.type === type && x.metaId === id && (!latest || x.at > latest.at)) latest = x; });
+    if (latest) { latest.nextOff = true; saveWatch(w); }
+    card.classList.add('removing');
+    setTimeout(function () {
+      var box = card.parentNode;
+      card.remove();
+      if (box && !box.querySelector('.wCard')) { var sec = $('hUpNext'); if (sec) sec.remove(); }
+      else if (box && box.parentNode.__update) box.parentNode.__update();
+    }, 200);
+  });
   /** Fills in the episode count ("EP 10/12") and the next episode's countdown, for anime AniList knows. */
   function cwAiring(root, list) {
     var shows = list.filter(function (e) { return epNumbers(e); });
@@ -2230,6 +2298,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     if (spot) renderHero($('hHero'), spot);
     wireGenres();
     cwAiring($('hContinue'), cw);
+    fillNextUp(seq);
     fillLatest(seq);
     if (home.cat) {
       drawHomeBar();
@@ -3319,18 +3388,25 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     }
     return seasons;
   }
-  /** The episode to play next: after the last one watched, else the first unwatched, else the first. */
-  function nextUp(meta) {
-    var eps = episodesOf(meta).filter(aired);
-    var w = loadWatch(), latest = null, latestAt = 0;
+  /**
+   * Where the viewer is in a show, by its latest watched episode: { kind: 'continue', video, resume } when that one
+   * is in Continue Watching, { kind: 'next', video } when it was finished and the next one has aired (Next up, unless
+   * removed from there), else null: nothing watched, removed from Continue Watching, or caught up.
+   */
+  function showProgress(meta) {
+    var eps = episodesOf(meta).filter(aired), w = loadWatch(), latest = null, latestAt = 0;
     eps.forEach(function (v, i) {
       var e = w[meta.type + '|' + meta.id + '|' + v.id];
       if (e && e.at > latestAt) { latestAt = e.at; latest = { i: i, e: e }; }
     });
-    if (latest) {
-      if (!latest.e.played) return { video: eps[latest.i], resume: latest.e.pos };
-      if (eps[latest.i + 1]) return { video: eps[latest.i + 1], resume: 0 };
-    }
+    if (!latest) return null;
+    if (!latest.e.played) return inContinue(latest.e) ? { kind: 'continue', video: eps[latest.i], resume: latest.e.pos } : null;
+    return eps[latest.i + 1] && !latest.e.nextOff ? { kind: 'next', video: eps[latest.i + 1], resume: 0 } : null;
+  }
+  /** The episode Play starts: the one in Continue Watching or Next up (see showProgress), else the first. */
+  function nextUp(meta) {
+    var pr = showProgress(meta), eps = episodesOf(meta).filter(aired);
+    if (pr) return { video: pr.video, resume: pr.resume };
     return eps[0] ? { video: eps[0], resume: 0 } : null;
   }
 
@@ -4869,18 +4945,18 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     }).catch(function () { /* only a head start: playing it finds and opens it as usual */ });
   }
   /**
-   * On a show's page, the episodes most likely played next are made ready before Play is pressed: the one Play
-   * starts (where the viewer left off, else the first) and the one after it. Only once the page has been open a
-   * moment, so passing through it costs no requests to AIOStreams or the debrid service.
+   * On a show's page, the episodes most likely played next are made ready before Play is pressed: one in Continue
+   * Watching (from where it was left) and the one after it; the one in Next up alone; else the first two. Only
+   * once the page has been open a moment, so passing through it costs no requests to AIOStreams or the debrid service.
    */
   var PRELOAD_AFTER = 800;
   function preloadEpisodes(meta, seq) {
     if (!CONFIG.probe || premiere(meta) || !isSeries(meta)) return;
-    var up = nextUp(meta);
-    if (!up) return;
-    var eps = episodesOf(meta).filter(aired), i = eps.indexOf(up.video);
-    var picks = [{ v: up.video, at: up.resume > 30 ? up.resume : 0 }];
-    if (i >= 0 && eps[i + 1]) picks.push({ v: eps[i + 1], at: 0 });
+    var eps = episodesOf(meta).filter(aired), pr = showProgress(meta), picks;
+    if (pr && pr.kind === 'next') picks = [{ v: pr.video, at: 0 }];
+    else if (pr) picks = [{ v: pr.video, at: pr.resume }].concat(eps[eps.indexOf(pr.video) + 1] ? [{ v: eps[eps.indexOf(pr.video) + 1], at: 0 }] : []);
+    else picks = eps.slice(0, 2).map(function (v) { return { v: v, at: 0 }; });
+    if (!picks.length) return;
     setTimeout(function () {
       if (seq !== routeSeq || playerOpen) return;
       picks.forEach(function (pk) {
