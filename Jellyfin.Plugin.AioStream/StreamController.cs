@@ -342,6 +342,20 @@ public class StreamController : ControllerBase
         return Content(result.ToJsonString(), MediaTypeNames.Application.Json);
     }
 
+    /// <summary>An anime episode's opening and ending from AniSkip, for skip intro / ending when the file has no such chapters.</summary>
+    [HttpGet("SkipTimes")]
+    [Produces(MediaTypeNames.Application.Json)]
+    public async Task<ActionResult> GetSkipTimes([FromQuery] string? id, [FromQuery] double length, CancellationToken ct)
+    {
+        if (Forbidden())
+        {
+            return Forbid();
+        }
+
+        JsonObject result = await _anime.SkipTimesAsync(id ?? string.Empty, length, ct).ConfigureAwait(false);
+        return Content(result.ToJsonString(), MediaTypeNames.Application.Json);
+    }
+
     /// <summary>An AniList entry's IDs elsewhere (MyAnimeList, Kitsu, IMDb and its season), for the home's calendar.</summary>
     [HttpGet("Find")]
     [Produces(MediaTypeNames.Application.Json)]

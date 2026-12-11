@@ -23,6 +23,7 @@ public sealed class AnimeSchedule
 {
     private const string AniListUrl = "https://graphql.anilist.co";
     private const string ArmUrl = "https://arm.haglund.dev/api/v2/";
+    private const string AniSkipUrl = "https://api.aniskip.com/v2/skip-times/";
     private const int LatestDays = 7;
     private const int LatestMax = 30;
     private const int LatestMinPopularity = 1000;   // AniList users with the show on a list: hides the very obscure
@@ -69,6 +70,7 @@ public sealed class AnimeSchedule
     private static readonly TimeSpan AiredFor = TimeSpan.FromMinutes(10);
     private static readonly TimeSpan AiredFailedFor = TimeSpan.FromMinutes(1);
     private static readonly TimeSpan ImdbPlaceWait = TimeSpan.FromSeconds(1.5);
+    private static readonly TimeSpan SkipTimesFor = TimeSpan.FromHours(3);
 
     private static readonly HttpClient Http = new(new SocketsHttpHandler
     {
@@ -84,6 +86,7 @@ public sealed class AnimeSchedule
     private readonly ConcurrentDictionary<int, (DateTime At, Media Media)> _media = new();
     private readonly ConcurrentDictionary<int, Lookup<IReadOnlyList<Entry>>> _franchises = new();
     private readonly ConcurrentDictionary<string, Lookup<IReadOnlyList<(int Media, int Episode, long At)>>> _aired = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, (DateTime At, JsonArray Parts)> _skipTimes = new(StringComparer.Ordinal);
     private readonly SemaphoreSlim _armGate = new(4, 4);
     private readonly object _latestLock = new();
     private readonly ILogger<AnimeSchedule> _log;
@@ -386,6 +389,107 @@ public sealed class AnimeSchedule
         return season?.Number is int number
             ? new JsonObject { ["id"] = imdb, ["season"] = number, ["offset"] = season.Offsets[aniList] }
             : null;
+    }
+
+    /// <summary>
+    /// An episode's opening and ending from AniSkip (submitted by viewers, by MyAnimeList ID and episode):
+    /// { parts: [{ type: "op" or "ed", start, end }] } in seconds. A MyAnimeList, Kitsu or AniList episode ID
+    /// ("kitsu:1:5") is numbered as that entry numbers it; an IMDb one ("tt…:2:5") by the part of that season
+    /// the episode falls in. Only times taken from a file of about <paramref name="length"/> seconds come back:
+    /// another cut of the episode (a recap, a longer intro) is timed differently.
+    /// </summary>
+    public async Task<JsonObject> SkipTimesAsync(string id, double length, CancellationToken ct)
+    {
+        var found = new JsonArray();
+        var result = new JsonObject { ["parts"] = found };
+        string? key = LinkKey(id);
+        string[] parts = id.Trim().Split(':');
+        bool imdb = key?.StartsWith("imdb:", StringComparison.Ordinal) == true;
+        int episode = parts.Length >= 3 && int.TryParse(parts[^1], NumberStyles.None, CultureInfo.InvariantCulture, out int e) ? e : imdb ? 0 : 1;
+        if (key == null || episode <= 0 || !(length is > 0 and < 86_400))
+        {
+            return result;
+        }
+
+        int? mal = null;
+        if (key.StartsWith("mal:", StringComparison.Ordinal))
+        {
+            mal = int.Parse(key[4..], NumberStyles.None, CultureInfo.InvariantCulture);
+        }
+        else
+        {
+            IReadOnlyList<Link> links = await LinksAsync(key).WaitAsync(ct).ConfigureAwait(false);
+            Dictionary<int, Media> media = await MediaAsync(links.Select(l => l.AniList), ct).ConfigureAwait(false);
+            if (!imdb)
+            {
+                Link? self = links.FirstOrDefault(l => media.ContainsKey(l.AniList));
+                mal = self is null ? null : media[self.AniList].Mal ?? self.Mal;
+            }
+            else if (int.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out int number)
+                && Seasons(links, media).FirstOrDefault(s => s.Number == number) is { } season
+                && season.Offsets.Where(o => o.Value < episode).OrderByDescending(o => o.Value).Select(o => (int?)o.Key).FirstOrDefault() is int part)
+            {
+                mal = media[part].Mal;
+                episode -= season.Offsets[part];
+            }
+        }
+
+        if (mal is not int malId)
+        {
+            return result;
+        }
+
+        string cacheKey = malId + "/" + episode + "/" + Math.Round(length).ToString(CultureInfo.InvariantCulture);
+        if (_skipTimes.TryGetValue(cacheKey, out var hit) && DateTime.UtcNow - hit.At < SkipTimesFor)
+        {
+            result["parts"] = hit.Parts.DeepClone();
+            return result;
+        }
+
+        string url = AniSkipUrl + malId.ToString(CultureInfo.InvariantCulture) + "/" + episode.ToString(CultureInfo.InvariantCulture)
+            + "?types=op&types=ed&episodeLength=" + length.ToString("0.###", CultureInfo.InvariantCulture);
+        try
+        {
+            using HttpResponseMessage res = await Http.GetAsync(url, ct).ConfigureAwait(false);
+
+            // 404: none submitted for this episode (at this length).
+            if (!res.IsSuccessStatusCode && res.StatusCode != HttpStatusCode.NotFound)
+            {
+                return result;
+            }
+
+            if (res.IsSuccessStatusCode)
+            {
+                JsonNode? node = JsonNode.Parse(await res.Content.ReadAsStringAsync(ct).ConfigureAwait(false));
+                foreach (JsonObject r in (node?["results"] as JsonArray ?? []).OfType<JsonObject>())
+                {
+                    string? type = Text(r["skipType"]);
+                    if (type is "op" or "ed"
+                        && r["interval"]?["startTime"] is JsonValue a && a.TryGetValue(out double start)
+                        && r["interval"]?["endTime"] is JsonValue b && b.TryGetValue(out double end)
+                        && start >= 0 && end > start)
+                    {
+                        found.Add(new JsonObject { ["type"] = type, ["start"] = start, ["end"] = end });
+                    }
+                }
+            }
+
+            if (_skipTimes.Count > 5000)
+            {
+                foreach (var kv in _skipTimes.Where(kv => DateTime.UtcNow - kv.Value.At >= SkipTimesFor).ToList())
+                {
+                    _skipTimes.TryRemove(kv.Key, out _);
+                }
+            }
+
+            _skipTimes[cacheKey] = (DateTime.UtcNow, (JsonArray)found.DeepClone());
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException)
+        {
+            Warn("couldn't reach AniSkip for openings and endings", ex.Message);
+        }
+
+        return result;
     }
 
     private Task<IReadOnlyList<(int Media, int Episode, long At)>> AiredScheduleAsync(IEnumerable<int> ids)

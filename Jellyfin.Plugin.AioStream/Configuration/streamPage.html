@@ -849,6 +849,14 @@ body.pseudoFs .playerFrame { z-index: 1000; }
 .slider:hover .sliderTrack, .slider.dragging .sliderTrack { height: .45em; }
 .sliderBuffered { position: absolute; left: 0; top: 0; bottom: 0; background: rgba(255, 255, 255, .35); }
 .sliderFill { position: absolute; left: 0; top: 0; bottom: 0; background: var(--accent); }
+/* The opening and ending (from the file's chapters), over the bar in yellow. */
+.sliderMarks i { position: absolute; top: 0; bottom: 0; background: #f5c518; pointer-events: none; }
+.skipPart {
+  position: absolute; right: 1.5em; bottom: 2.5em; z-index: 5; padding: .6em 1.3em; border-radius: .3em; background: rgba(21, 31, 46, .9);
+  border: 1px solid rgba(255, 255, 255, .4); font-weight: 600; transition: bottom .3s ease, background .15s, color .15s;
+}
+#player:not(.hideOsd) .skipPart { bottom: calc(var(--osdH, 6rem) + 1em); }
+.skipPart:hover, .skipPart:focus-visible { background: #fff; color: #111; outline: none; }
 .sliderThumb {
   position: absolute; top: 50%; width: 1em; height: 1em; margin-left: -.5em; border-radius: 50%; background: var(--accent); transform: translateY(-50%) scale(0);
   transition: transform .12s; box-shadow: 0 0 .3em rgba(0, 0, 0, .5);
@@ -3953,6 +3961,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
   playerEl.innerHTML =
     '<video id="video" playsinline preload="auto"></video>' +
     '<div class="subtitles" id="subs"></div>' +
+    '<button class="skipPart hide" id="skipPart"></button>' +
     '<div class="playerCenter"><div class="spinner hide" id="spin"></div></div>' +
     '<div class="playerStatus" id="pstatus"></div>' +
     '<button class="bigPlay hide" id="bigPlay" aria-label="Play">' + icon('play') + '</button>' +
@@ -3960,7 +3969,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     '<div class="osdTitle"><div class="t1" id="oTitle"></div><div class="t2" id="oSub"></div></div></div>' +
     '<div class="osdBottom">' +
     '<div class="osdTimes"><span id="oPos">0:00</span><span id="oEnd"></span></div>' +
-    '<div class="slider" id="seek"><div class="sliderTrack"><div class="sliderBuffered" id="seekBuf"></div><div class="sliderFill" id="seekFill"></div></div>' +
+    '<div class="slider" id="seek"><div class="sliderTrack"><div class="sliderBuffered" id="seekBuf"></div><div class="sliderFill" id="seekFill"></div><div class="sliderMarks" id="seekMarks"></div></div>' +
     '<div class="sliderThumb" id="seekThumb"></div><div class="sliderBubble" id="seekBubble">0:00</div></div>' +
     '<div class="osdButtons"><div class="osdGroup">' +
     '<button class="osdButton hideNarrow" id="oPrev" title="Previous episode">' + icon('prev') + '</button>' +
@@ -4125,6 +4134,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
       s.__probe = probe;
       P.probe = probe && probe.container ? probe : null;
       P.probing = false;
+      loadAniSkip();
       if (P.audioIndex == null) P.audioIndex = chooseAudio(P.probe);
       if (!keepTracks) autoSubtitles();
       if (sheetEl && sheetEl.__redraw) sheetEl.__redraw();
@@ -4540,6 +4550,41 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
   $('bigPlay').addEventListener('click', function () { video.play(); showBigPlay(false); });
 
   // ---- slider
+  // Skip intro / ending: the file's chapters named like "OP", "Opening", "ED", "Ending" or "Credits", else AniSkip's.
+  var SKIP_PARTS = [{ re: /^(op\d*|opening|intro)\b/i, label: 'Skip intro' }, { re: /^(ed\d*|ending|outro|credits)\b/i, label: 'Skip ending' }];
+  function skipParts() {
+    var pr = P && P.probe;
+    if (!pr || !pr.chapters) return [];
+    if (!pr.__skip) pr.__skip = pr.chapters.map(function (c) {
+      var k = SKIP_PARTS.filter(function (x) { return x.re.test((c.title || '').trim()); })[0];
+      return k ? { start: c.start, end: c.end, label: k.label } : null;
+    }).filter(Boolean);
+    return pr.__skip.length ? pr.__skip : pr.__aniskip || [];
+  }
+  /** No opening or ending among the file's chapters: AniSkip's for this episode, timed on a file of this length. */
+  function loadAniSkip() {
+    var pr = P && P.probe;
+    if (!pr || !pr.duration || pr.__aniskip || skipParts().length) return;
+    pr.__aniskip = [];
+    api('/AioStream/SkipTimes?' + qs({ id: P.info.streamId, length: pr.duration.toFixed(3) })).then(function (r) {
+      pr.__aniskip = (r.parts || []).map(function (x) { return { start: x.start, end: x.end, label: x.type === 'op' ? 'Skip intro' : 'Skip ending' }; });
+      if (pr.__aniskip.length) log('skip intro / ending: ' + pr.__aniskip.length + ' from AniSkip');
+    }, function () { /* ignore */ });
+  }
+  var marksKey = null;
+  function updateSkip(dur) {
+    var parts = skipParts(), key = dur + '|' + parts.map(function (x) { return x.start; }).join();
+    if (key !== marksKey) {
+      marksKey = key;
+      $('seekMarks').innerHTML = dur ? parts.map(function (x) {
+        return '<i style="left:' + (x.start / dur * 100) + '%;width:' + (Math.min(x.end, dur) - x.start) / dur * 100 + '%"></i>';
+      }).join('') : '';
+    }
+    var pos = P.pendingSeek != null ? P.pendingSeek : absTime(), b = $('skipPart');
+    var at = parts.filter(function (x) { return pos >= x.start && pos < x.end - 1; })[0];
+    b.classList.toggle('hide', !at);
+    if (at) { b.textContent = at.label; b.__to = at.end; }
+  }
   function updateSlider() {
     if (!P) return;
     var dur = totalDuration();
@@ -4557,6 +4602,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     var bufAbs = (P.mode === 'direct' ? 0 : P.offset) + buf;
     $('seekBuf').style.width = (dur ? Math.min(100, bufAbs / dur * 100) : 0) + '%';
     $('oPos').textContent = fmtTime(pos);
+    updateSkip(dur);
     $('oEnd').textContent = dur ? '-' + fmtTime(dur - pos) + '  ·  Ends at ' + clockAt((dur - pos) / (video.playbackRate || 1)) : '';
   }
   var seekDrag = null;
@@ -4705,6 +4751,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
   $('oPlay').addEventListener('click', togglePlay);
   $('oRew').addEventListener('click', function () { skip(-10); });
   $('oFwd').addEventListener('click', function () { skip(30); });
+  $('skipPart').addEventListener('click', function () { $('skipPart').classList.add('hide'); seekTo($('skipPart').__to); });
   $('oBack').addEventListener('click', closePlayer);
   $('oNext').addEventListener('click', function () { if (P && P.nextEp) playEpisode(P.nextEp); });
   $('oPrev').addEventListener('click', function () { if (P && P.prevEp) playEpisode(P.prevEp); });

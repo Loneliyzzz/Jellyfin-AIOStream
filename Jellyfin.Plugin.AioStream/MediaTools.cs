@@ -140,7 +140,7 @@ public sealed class MediaTools
 
             // MKV and MP4 describe their tracks up front: a few seconds of packets is enough, and every second
             // more is megabytes from a debrid server before the page can list tracks.
-            var args = new List<string> { "-v", "error", "-print_format", "json", "-show_format", "-show_streams", "-probesize", "20000000", "-analyzeduration", "3000000" };
+            var args = new List<string> { "-v", "error", "-print_format", "json", "-show_format", "-show_streams", "-show_chapters", "-probesize", "20000000", "-analyzeduration", "3000000" };
             AddInput(args, _cache.LocalUrl(ticket), null);
             (int code, string stdout, string stderr) = await RunAsync(ffprobe, args, TimeSpan.FromSeconds(45), ct).ConfigureAwait(false);
             if (code != 0 || string.IsNullOrWhiteSpace(stdout))
@@ -1252,6 +1252,20 @@ public sealed class MediaTools
 
         result["audio"] = audio;
         result["subs"] = subs;
+
+        // The file's chapters, for the page's skip intro / ending (an "OP" or "ED" chapter).
+        var chapters = new JsonArray();
+        foreach (JsonObject chapter in (root["chapters"] as JsonArray ?? []).OfType<JsonObject>())
+        {
+            if (double.TryParse(chapter["start_time"]?.GetValue<string>(), NumberStyles.Float, CultureInfo.InvariantCulture, out double start)
+                && double.TryParse(chapter["end_time"]?.GetValue<string>(), NumberStyles.Float, CultureInfo.InvariantCulture, out double end)
+                && end > start)
+            {
+                chapters.Add(new JsonObject { ["start"] = start, ["end"] = end, ["title"] = (chapter["tags"] as JsonObject)?["title"]?.GetValue<string>() ?? string.Empty });
+            }
+        }
+
+        result["chapters"] = chapters;
         return result;
     }
 }
