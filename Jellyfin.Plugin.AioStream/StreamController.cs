@@ -5,6 +5,7 @@ using System.Reflection;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using MediaBrowser.Common.Api;
+using MediaBrowser.Controller;
 using MediaBrowser.Controller.Net;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
@@ -35,10 +36,14 @@ public class StreamController : ControllerBase
     private readonly AnimeSchedule _anime;
     private readonly UserDataStore _userData;
     private readonly IAuthorizationContext _auth;
+    private readonly NowPlayingArt _art;
+    private readonly IServerApplicationHost _host;
     private readonly ILogger<StreamController> _log;
 
-    public StreamController(AioClient aio, TicketStore tickets, MediaTools media, SourceCache cache, IServerSettings server, MkvSubtitles mkv, AnimeSchedule anime, UserDataStore userData, IAuthorizationContext auth, ILogger<StreamController> log)
+    public StreamController(AioClient aio, TicketStore tickets, MediaTools media, SourceCache cache, IServerSettings server, MkvSubtitles mkv, AnimeSchedule anime, UserDataStore userData, IAuthorizationContext auth, NowPlayingArt art, IServerApplicationHost host, ILogger<StreamController> log)
     {
+        _art = art;
+        _host = host;
         _anime = anime;
         _userData = userData;
         _auth = auth;
@@ -357,6 +362,25 @@ public class StreamController : ControllerBase
     }
 
     /// <summary>About the anime an episode belongs to (AniList), for the watch page under the episode.</summary>
+    /// <summary>The IDs the page reports playback with, so Jellyfin's session shows the title's poster (see <see cref="NowPlayingArt"/>).</summary>
+    [HttpGet("NowPlaying")]
+    [Produces(MediaTypeNames.Application.Json)]
+    public ActionResult GetNowPlaying([FromQuery] string? type, [FromQuery] string? id, [FromQuery] string? video)
+    {
+        if (Forbidden())
+        {
+            return Forbid();
+        }
+
+        if (string.IsNullOrEmpty(type) || string.IsNullOrEmpty(id) || type.Length > 40 || id.Length > 300 || video?.Length > 300)
+        {
+            return BadRequest();
+        }
+
+        (Guid item, Guid series) = _art.Register(type, id, video);
+        return Content(new JsonObject { ["item"] = item.ToString(), ["series"] = series.ToString(), ["serverId"] = _host.SystemId }.ToJsonString(), MediaTypeNames.Application.Json);
+    }
+
     [HttpGet("Details")]
     [Produces(MediaTypeNames.Application.Json)]
     public async Task<ActionResult> GetDetails([FromQuery] string? id, CancellationToken ct)

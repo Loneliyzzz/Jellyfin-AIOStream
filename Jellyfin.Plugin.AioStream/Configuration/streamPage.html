@@ -4390,6 +4390,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
       playerEl.focus({ preventScroll: true });
     } else if (P) {
       saveProgress();
+      reportPlayback('Stopped');
       stopMedia();
     }
     P = { info: info, seq: (P ? P.seq : 0) + 1, offset: 0, mode: null, stream: null, probe: null, tries: {}, cues: [], subSel: null, startAt: opts.startAt || 0, t0: Date.now() };
@@ -4772,6 +4773,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     if (!P.logged) { P.logged = true; log('playing (' + P.mode + ') after ' + ((Date.now() - P.loadStarted) / 1000).toFixed(1) + ' s'); }
     P.gotData = true;
     P.pendingSeek = null;
+    reportPlayback(P.reported ? 'Progress' : '');
     if (holdForSubtitles()) return;
     setStatus('', false);
     showBigPlay(false);
@@ -4870,7 +4872,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
   });
   video.addEventListener('timeupdate', function () { if (stallTimer && video.readyState >= 3) clearStall(); });
   video.addEventListener('canplay', function () { if (P) { P.gotData = true; if (!video.paused) setStatus('', false); } });
-  video.addEventListener('pause', function () { if (P && P.holding) return; updatePlayButton(); showOsd(); saveProgress(); watchEl.classList.add('paused'); });
+  video.addEventListener('pause', function () { if (P && P.holding) return; updatePlayButton(); showOsd(); saveProgress(); reportPlayback('Progress'); watchEl.classList.add('paused'); });
   video.addEventListener('play', function () { updatePlayButton(); watchEl.classList.remove('paused'); });
   var lastSave = 0, lastPosition = 0;
   video.addEventListener('timeupdate', function () {
@@ -4888,7 +4890,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
       P.heldAt = null;
     }
     if (!P.pendingSeek) updateSlider();
-    if (Date.now() - lastSave > 10000) { lastSave = Date.now(); saveProgress(); }
+    if (Date.now() - lastSave > 10000) { lastSave = Date.now(); saveProgress(); reportPlayback('Progress'); }
     checkSubtitles();
     if (P.nextEp && totalDuration() && totalDuration() - absTime() < 1 && !P.upNextShown) showUpNext();
     prepareNext();
@@ -4906,6 +4908,35 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     saveProgress(true);
     if (P.nextEp) showUpNext(autoNext()); else closePlayer();
   });
+
+  // ---- Jellyfin's "now playing": the session on the dashboard, and anything that reads /Sessions, shows what plays here.
+  /** what: '' when playback starts, then 'Progress' or 'Stopped'. Jellyfin takes the item as sent when it can't find it in
+   *  the library; the plugin gives it an ID whose images it answers with the title's poster. */
+  function reportPlayback(what) {
+    if (!P || !AUTH || (what ? !P.reported : !P.stream)) return;
+    P.reported = what !== 'Stopped';
+    var i = P.info, v = i.video, dur = totalDuration();
+    if (!what) P.jfIds = api('/AioStream/NowPlaying?' + qs({ type: i.type, id: i.metaId, video: i.videoId || '' })).catch(function () { return null; });
+    var body = {
+      PositionTicks: Math.round(absTime() * 1e7), IsPaused: video.paused, CanSeek: true, PlaySessionId: 'aiostream-' + P.t0,
+      PlayMethod: P.mode === 'direct' ? 'DirectPlay' : 'DirectStream'
+    };
+    var item = v ? { Type: 'Episode', Name: i.epTitle || i.epLabel || i.name, SeriesName: i.name, ParentIndexNumber: v.season, IndexNumber: v.episode }
+      : { Type: 'Movie', Name: i.name };
+    item.MediaType = 'Video';
+    if (dur) item.RunTimeTicks = Math.round(dur * 1e7);
+    P.jfIds.then(function (ids) {
+      if (!ids || !ids.item) return;
+      item.Id = body.ItemId = body.MediaSourceId = ids.item;
+      item.ServerId = ids.serverId;
+      item.ImageTags = { Primary: 'aiostream' };
+      if (v) { item.SeriesId = ids.series; item.SeriesPrimaryImageTag = 'aiostream'; }
+      body.Item = item;
+      return fetch(BASE + '/Sessions/Playing' + (what ? '/' + what : ''), {
+        method: 'POST', keepalive: true, headers: { Authorization: authHeader(), 'Content-Type': 'application/json' }, body: JSON.stringify(body)
+      });
+    }).catch(function () { /* the dashboard just won't show it */ });
+  }
 
   function saveProgress(ended) {
     if (!P || !P.stream) return;
@@ -5870,10 +5901,11 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     };
   }
   // Leaving the page in full screen: the app turns back to portrait and shows its bars again.
-  window.addEventListener('pagehide', function () { if (playerEl.classList.contains('pseudoFs')) setPseudoFullscreen(false); });
+  window.addEventListener('pagehide', function () { reportPlayback('Stopped'); if (playerEl.classList.contains('pseudoFs')) setPseudoFullscreen(false); });
   function closePlayer(fromHistory) {
     if (!playerOpen) return;
     saveProgress();
+    reportPlayback('Stopped');
     stopMedia();
     playerOpen = false;
     P = null;

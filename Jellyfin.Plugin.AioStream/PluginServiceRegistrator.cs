@@ -1,5 +1,6 @@
 using MediaBrowser.Controller;
 using MediaBrowser.Controller.Plugins;
+using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Jellyfin.Plugin.AioStream;
@@ -17,6 +18,8 @@ public class PluginServiceRegistrator : IPluginServiceRegistrator
         serviceCollection.AddSingleton<MediaTools>();
         serviceCollection.AddSingleton<MkvSubtitles>();
         serviceCollection.AddSingleton<UserDataStore>();
+        serviceCollection.AddSingleton<NowPlayingArt>();
+        serviceCollection.AddSingleton<IStartupFilter>(s => s.GetRequiredService<NowPlayingArt>());
         serviceCollection.AddHostedService<WebInjectionService>();
     }
 }
