@@ -76,14 +76,31 @@ svg.icon { width: 1.5em; height: 1.5em; fill: currentColor; flex: none; display:
 @media (min-width: 861px) {
   .hdrRandom { display: inline-flex !important; }
   .hdrSearch {
-    display: flex !important; align-items: center; gap: .55rem; width: clamp(13rem, 24vw, 25rem); height: 2.5rem; padding: 0 .5rem 0 .8rem; margin-right: .3rem;
+    position: relative; display: flex !important; align-items: center; gap: .55rem; width: clamp(16rem, 34vw, 36rem); height: 2.5rem; padding: 0 .5rem 0 .8rem; margin: 0 1rem;
     border-radius: .7rem; background: rgba(21, 31, 46, .85); border: 1px solid rgba(255, 255, 255, .08); color: var(--dim); font-size: .9rem; text-align: left;
     transition: border-color .15s, color .15s;
   }
-  .hdrSearch:hover, .hdrSearch:focus-visible { border-color: rgba(61, 180, 242, .6); color: #fff; outline: none; }
-  .hdrSearch svg.icon { width: 1.2rem; height: 1.2rem; }
-  .hdrSearch span { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .hdrSearch kbd { font: inherit; font-size: .75rem; padding: .1rem .45rem; border-radius: .35rem; background: rgba(255, 255, 255, .08); color: #fff; }
+  .hdrSearch:hover, .hdrSearch:focus-within { border-color: rgba(61, 180, 242, .6); color: #fff; }
+  .hdrSearch svg.icon { width: 1.2rem; height: 1.2rem; flex: none; }
+  .hdrSearch input { flex: 1; min-width: 0; height: 100%; padding: 0; border: 0; background: none; color: #fff; font: inherit; outline: none; }
+  .hdrSearch input::placeholder { color: var(--dim); opacity: 1; }
+  .hdrSearch input::-webkit-search-cancel-button { display: none; }
+  .hdrSearch kbd, .hsFoot kbd { font: inherit; font-size: .75rem; padding: .1rem .45rem; border-radius: .35rem; background: rgba(255, 255, 255, .08); color: #fff; }
+  .hdrSearch:focus-within > kbd { display: none; }
+  .hsClear { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 1.8rem; height: 1.8rem; border-radius: .45rem; color: var(--dim); }
+  .hsClear:hover, .hsClear:focus-visible { color: #fff; background: rgba(255, 255, 255, .08); outline: none; }
+  .hsClear svg.icon { width: 1rem; height: 1rem; }
+  .hsDrop {
+    position: absolute; top: calc(100% + .45rem); left: 50%; transform: translateX(-50%); z-index: 30; width: max(100%, 30rem); display: flex; flex-direction: column;
+    max-height: min(34rem, calc(100vh - 6rem)); border-radius: .9rem; background: #111a27; border: 1px solid rgba(255, 255, 255, .08); box-shadow: 0 18px 48px rgba(0, 0, 0, .55);
+    overflow: hidden; color: #fff;
+  }
+  .hsList { flex: 1; overflow-y: auto; padding: .4rem; scrollbar-width: thin; }
+  .hsList .mRow.active { background: rgba(255, 255, 255, .08); box-shadow: inset 3px 0 0 var(--accent); }
+  .hsFoot { display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding: .65rem .9rem; border-top: 1px solid rgba(255, 255, 255, .07); font-size: .78rem; color: var(--dim); }
+  .hsFoot kbd { font-size: .7rem; padding: .05rem .35rem; }
+  .hsFoot a { flex: none; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--accent); }
+  .hsFoot a:hover, .hsFoot a:focus-visible { text-decoration: underline; outline: none; }
 }
 .headerUser { width: 2.2em; height: 2.2em; border-radius: 50%; background: #2a3a52 center/cover no-repeat; display: inline-flex; align-items: center; justify-content: center; font-size: .95em; margin: 0 .45em; }
 @media (max-width: 860px) {
@@ -1126,7 +1143,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     .card, .pCard, .lCard, .wCard, .mRow, .listItem, .noteRow, .calRow, .epRow, .srcRow, .actionSheetItem, .trk) {
   transition: background-color .15s, color .15s, border-color .15s, opacity .15s, box-shadow .2s ease, transform .2s ease, scale .22s var(--ease);
 }
-:is(.headerButton, .railItem, .hdrReturn, .hdrSearch, .heroBtn, .heroNav button, .gChip, .gArrow, .seg2 button, .pager button, .raisedButton, .chip,
+:is(.headerButton, .railItem, .hdrReturn, .hdrSearch .hsClear, .heroBtn, .heroNav button, .gChip, .gArrow, .seg2 button, .pager button, .raisedButton, .chip,
     .pill, .sMore, .calDays button, .cardPlay, .osdButton, .tpTab, .seg button, .spRecent button, .hMore, .wMore):active:not([disabled]) { scale: .94; }
 .detailButton:active:not([disabled]) .circle { scale: .92; }
 :is(.card, .pCard, .lCard, .wCard, .mRow, .listItem, .noteRow, .calRow, .epRow:not(.current), .srcRow, .actionSheetItem, .trk):active { scale: .985; }
@@ -1155,8 +1172,19 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
       <a class="hdrReturn" id="btnReturn" target="_top" title="Return to Animbus"><svg viewBox="0 0 9 13" aria-hidden="true"><path d="M8 0L9 1.4 3.3 6.5 9 11.6 8 13 .7 6.5z"/></svg><span class="long">Return to Animbus</span><span class="short">Animbus</span></a>
       <div class="pageTitle">Stream <span class="alpha">ALPHA</span></div>
     </div>
+    <div class="hdrSearch" id="hdrSearch" role="search">
+      <i id="hsIcon"></i>
+      <input id="hsInput" type="search" role="combobox" aria-label="Search anime, shows and movies" aria-autocomplete="list" aria-expanded="false" aria-controls="hsList"
+        placeholder="Search anime, shows and movies" autocomplete="off" spellcheck="false" enterkeyhint="search">
+      <button class="hsClear hide" id="hsClear" type="button" aria-label="Clear search"></button>
+      <kbd aria-hidden="true">/</kbd>
+      <span class="vh" id="hsStatus" role="status"></span>
+      <div class="hsDrop hide" id="hsDrop">
+        <div class="hsList" id="hsList" role="listbox" aria-label="Search results"></div>
+        <div class="hsFoot"><span aria-hidden="true"><kbd>↑</kbd> <kbd>↓</kbd> to navigate, <kbd>↵</kbd> to select, <kbd>Esc</kbd> to exit</span><a id="hsAll" href="#/search">View all &rarr;</a></div>
+      </div>
+    </div>
     <div class="headerRight">
-      <button class="hdrSearch" id="hdrSearch" title="Search (/)" aria-label="Search"></button>
       <button class="headerButton hdrRandom" id="hdrRandom" title="Random pick" aria-label="Random pick"></button>
       <a class="headerUser" id="btnUser" target="_top" title="Back to Jellyfin"></a>
     </div>
@@ -1661,8 +1689,6 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
   var jfHome = BASE + '/web/#/home';
   document.getElementById('btnReturn').href = jfHome;
   document.getElementById('btnUser').href = jfHome;
-  document.getElementById('hdrSearch').innerHTML = icon('search') + '<span>Search anime, shows and movies</span><kbd>/</kbd>';
-  document.getElementById('hdrSearch').addEventListener('click', function () { openSearch(); });
   document.getElementById('hdrRandom').innerHTML = icon('dice');
   document.getElementById('hdrRandom').addEventListener('click', function () { randomPick(this); });
   window.addEventListener('scroll', function () {
@@ -3144,9 +3170,111 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
   document.addEventListener('keydown', function (e) {
     if (e.key === 'Escape' && searchOpen && !sheetEl) { e.preventDefault(); closeSearch(); return; }
     var t = e.target, typing = t && (/^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName) || t.isContentEditable);
-    if (e.key === '/' && !searchOpen && !playerOpen && !typing && !e.ctrlKey && !e.metaKey && !e.altKey) { e.preventDefault(); openSearch(); }
+    if (e.key === '/' && !searchOpen && !playerOpen && !typing && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      e.preventDefault();
+      if (hsInput.offsetParent && CONFIG) { hsInput.focus(); hsInput.select(); } else openSearch();
+    }
   });
   renderRail();
+
+  // ------------------------------------------------------------------ header search (wide screens: results drop down under the box)
+  var hsInput = document.getElementById('hsInput'), hsDrop = document.getElementById('hsDrop'), hsList = document.getElementById('hsList');
+  var hsClear = document.getElementById('hsClear'), hsAll = document.getElementById('hsAll'), hsStatus = document.getElementById('hsStatus');
+  var hsTimer = 0, hsSeq = 0, hsActive = '';   // hsActive: the highlighted row's data-id, kept while results arrive
+  document.getElementById('hsIcon').outerHTML = icon('search');
+  hsClear.innerHTML = icon('close');
+  function hsRows() { return [].slice.call(hsList.querySelectorAll('.mRow[role=option]')); }
+  function hsShow(open) {
+    hsDrop.classList.toggle('hide', !open);
+    hsInput.setAttribute('aria-expanded', open ? 'true' : 'false');
+    if (!open) hsMark(null);
+  }
+  function hsMark(row) {
+    hsRows().forEach(function (r) { r.classList.toggle('active', r === row); r.setAttribute('aria-selected', r === row ? 'true' : 'false'); });
+    hsActive = row ? row.getAttribute('data-id') : '';
+    if (row) { hsInput.setAttribute('aria-activedescendant', row.id); row.scrollIntoView({ block: 'nearest' }); }
+    else hsInput.removeAttribute('aria-activedescendant');
+  }
+  /** Exact title first, then titles that start with the text, then the rest in the order the catalogs gave. */
+  function hsRank(text, list) {
+    var t = text.toLowerCase();
+    function score(m) { var n = String(m.name || '').toLowerCase(); return n === t ? 0 : n.indexOf(t) === 0 ? 1 : 2; }
+    return list.map(function (m, i) { return { m: m, s: score(m), i: i }; })
+      .sort(function (a, b) { return a.s - b.s || a.i - b.i; }).map(function (x) { return x.m; });
+  }
+  function hsSearch(text) {
+    var my = ++hsSeq;
+    hsClear.classList.toggle('hide', !hsInput.value);
+    if (!text || !CONFIG) { hsList.innerHTML = ''; hsStatus.textContent = ''; hsShow(false); return; }
+    hsAll.href = '#/search?' + qs({ q: text });
+    hsShow(true);
+    if (!searchCatalogs(text, function () { return my === hsSeq; }, draw)) {
+      hsList.innerHTML = '<div class="spHint">Search isn\'t available: none of the addon\'s catalogs support it.</div>';
+      return;
+    }
+    hsList.innerHTML = skeletonRows(4);
+    function draw(types, byType, pending) {
+      var seen = {}, all = [];
+      types.forEach(function (t) {
+        byType[t].forEach(function (m) { if (!seen[m.type + '/' + m.id]) { seen[m.type + '/' + m.id] = 1; all.push(m); } });
+      });
+      var waiting = types.some(function (t) { return pending[t]; }), top = hsRank(text, all).slice(0, 8);
+      hsList.innerHTML = top.map(function (m) { return mRowHtml(m, false); }).join('') + (waiting && top.length < 3 ? skeletonRows(3 - top.length) : '') +
+        (!top.length && !waiting ? '<div class="spHint">Nothing matched “' + esc(text) + '”.</div>' : '');
+      var keep = null;
+      [].slice.call(hsList.querySelectorAll('a.mRow')).forEach(function (r, i) {
+        r.id = 'hs-opt-' + i;
+        r.setAttribute('role', 'option');
+        r.setAttribute('tabindex', '-1');
+        if (hsActive && r.getAttribute('data-id') === hsActive) keep = r;
+      });
+      hsMark(keep);
+      if (!waiting) hsStatus.textContent = top.length ? top.length + (top.length === 1 ? ' result' : ' results') : 'No results';
+    }
+  }
+  function hsClose(blur) {
+    clearTimeout(hsTimer);
+    hsShow(false);
+    if (blur) hsInput.blur();
+  }
+  hsInput.addEventListener('input', function () {
+    clearTimeout(hsTimer);
+    hsClear.classList.toggle('hide', !hsInput.value);
+    hsTimer = setTimeout(function () { hsSearch(hsInput.value.trim()); }, 300);
+  });
+  hsInput.addEventListener('focus', function () { if (hsInput.value.trim() && hsList.firstChild) hsShow(true); });
+  hsInput.addEventListener('keydown', function (e) {
+    var rows = hsRows(), i = rows.indexOf(hsList.querySelector('.mRow.active')), text = hsInput.value.trim();
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      if (hsDrop.classList.contains('hide')) { if (text) { e.preventDefault(); hsShow(true); } return; }
+      e.preventDefault();
+      if (!rows.length) return;
+      i = e.key === 'ArrowDown' ? (i + 1) % rows.length : (i <= 0 ? rows.length : i) - 1;
+      hsMark(rows[i]);
+    } else if (e.key === 'Enter' && text) {
+      e.preventDefault();
+      addRecent(text);
+      location.hash = i >= 0 && !hsDrop.classList.contains('hide') ? rows[i].getAttribute('href') : '#/search?' + qs({ q: text });
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      hsClose(true);
+    }
+  });
+  hsList.addEventListener('mousemove', function (e) {
+    var r = e.target.closest('.mRow[role=option]');
+    if (r && !r.classList.contains('active')) hsMark(r);
+  });
+  hsList.addEventListener('click', function (e) { if (e.target.closest('.mRow')) addRecent(hsInput.value.trim()); });   // the link itself navigates
+  hsAll.addEventListener('click', function () { addRecent(hsInput.value.trim()); });
+  // Clicking in the dropdown keeps the focus in the box, so it doesn't close before the click lands.
+  hsDrop.addEventListener('mousedown', function (e) { e.preventDefault(); });
+  hsClear.addEventListener('click', function () { hsInput.value = ''; hsSearch(''); hsInput.focus(); });
+  document.getElementById('hdrSearch').addEventListener('focusout', function (e) {
+    if (!this.contains(e.relatedTarget)) hsClose(false);
+  });
+  // Any move to another page (a pick, View all, the back button) is done with what was typed.
+  window.addEventListener('hashchange', function () { hsInput.value = ''; hsSearch(''); hsClose(true); });
 
   // ------------------------------------------------------------------ browse (a library view)
   function renderBrowse(q, seq) {
