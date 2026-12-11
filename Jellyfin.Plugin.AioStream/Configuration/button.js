@@ -116,32 +116,37 @@
     return parseFloat(cs.opacity) > 0.98 && (cs.transform === 'none' || cs.transform === 'matrix(1, 0, 0, 1, 0, 0)');
   }
   /**
-   * In someone else's row: wait until its buttons have finished coming in (shown and still for a few frames,
-   * however that row animates them; at most 4 s), then slide in after them.
+   * In someone else's row: come in one stagger after its last button starts to (shown even a little), however that
+   * row animates them; at most 4 s. A row that brings its buttons in by giving them a class (a transition, like
+   * "in") does the same for ours: it takes their classes and its inline hiding goes, so the row's own transition
+   * runs once. Anything else (no transition, keyframes) gets our slide, and our inline styles stay.
    */
+  var STAGGER = 90;
   function enterAfterRow(b) {
-    var start = performance.now(), still = 0;
-    function show() {
-      b.style.transition = 'none';
-      b.style.opacity = '';
-      b.style.transform = '';
-      // The row's own styles may keep a button hidden until it gives it a class: then stay shown ourselves.
-      if (!settled(b)) { b.style.opacity = '1'; b.style.transform = 'none'; }
-      b.style.transition = '';
-    }
+    var start = performance.now();
     (function wait(now) {
       if (!b.isConnected) return;
       var others = [].filter.call(b.parentNode.children, function (n) { return n !== b && n.offsetParent !== null; });
-      still = others.length && others.every(settled) ? still + 1 : 0;
-      if (!REDUCED && still < 4 && now - start < 4000) { requestAnimationFrame(wait); return; }
-      if (REDUCED) { show(); return; }
-      b.style.transition = 'transform 500ms cubic-bezier(.22,.8,.3,1), opacity 500ms ease';
-      requestAnimationFrame(function () {
-        b.style.opacity = '1';
-        b.style.transform = 'none';
-        setTimeout(show, 550);
-      });
+      var started = others.length && others.every(function (n) { return parseFloat(getComputedStyle(n).opacity) > 0.02; });
+      if (!started && now - start < 4000) { requestAnimationFrame(wait); return; }
+      setTimeout(function () { reveal(b, others[others.length - 1]); }, REDUCED ? 0 : STAGGER);
     })(start);
+  }
+  function reveal(b, like) {
+    if (!b.isConnected) return;
+    var cs = like ? getComputedStyle(like) : null;
+    var rowTransition = !!cs && /opacity|all/.test(cs.transitionProperty) && cs.transitionDuration.split(',').some(function (d) { return parseFloat(d) > 0; });
+    if (like) like.classList.forEach(function (c) { b.classList.add(c); });
+    if (REDUCED) { b.style.transition = 'none'; b.style.opacity = '1'; b.style.transform = 'none'; return; }
+    if (rowTransition) {
+      // From our inline hidden state to the row's shown one, by the row's transition.
+      b.style.opacity = '';
+      b.style.transform = '';
+      setTimeout(function () { if (b.isConnected && !settled(b)) { b.style.opacity = '1'; b.style.transform = 'none'; } }, 1500);
+      return;
+    }
+    b.style.transition = 'transform 500ms cubic-bezier(.22,.8,.3,1), opacity 500ms ease';
+    requestAnimationFrame(function () { b.style.opacity = '1'; b.style.transform = 'none'; });
   }
   function visible(el) { return !!el && el.offsetParent !== null; }
   function place(container, kind, before) {
