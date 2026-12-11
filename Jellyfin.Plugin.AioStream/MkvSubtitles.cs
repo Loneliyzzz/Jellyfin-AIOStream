@@ -198,9 +198,11 @@ public sealed class MkvSubtitles
     /// <summary>
     /// Starts reading the file's index, and with <paramref name="fonts"/> its attached fonts when it has
     /// ASS subtitles, without waiting: called while the file is probed, so that by the time the page has
-    /// picked a subtitle track (after the probe) the slow part is already done.
+    /// picked a subtitle track (after the probe) the slow part is already done. With <paramref name="startMs"/>
+    /// the lines where playback starts are read too (see <see cref="ReadOpeningLinesAsync"/>).
     /// </summary>
-    public void Warm(StreamTicket ticket, bool fonts)
+    /// <param name="language">The subtitle language the page will likely pick (ISO 639-2, as the file's tracks give it).</param>
+    public void Warm(StreamTicket ticket, bool fonts, long? startMs = null, string? language = null)
     {
         _ = Task.Run(async () =>
         {
@@ -209,10 +211,23 @@ public sealed class MkvSubtitles
                 // The probe reads the start of the file first: use its copy instead of a second request.
                 await _cache.WaitForHeadAsync(ticket, HeadBytes, TimeSpan.FromSeconds(10), CancellationToken.None).ConfigureAwait(false);
                 MkvFile? file = await FileAsync(ticket, CancellationToken.None).ConfigureAwait(false);
-                if (fonts && file != null && file.HasAttachments && file.Subtitles.Any(t => t.Kind == "ass"))
+                if (file == null)
                 {
-                    await FontsAsync(ticket, CancellationToken.None).ConfigureAwait(false);
+                    return;
                 }
+
+                var work = new List<Task>();
+                if (fonts && file.HasAttachments && file.Subtitles.Any(t => t.Kind == "ass"))
+                {
+                    work.Add(FontsAsync(ticket, CancellationToken.None));
+                }
+
+                if (startMs is long from)
+                {
+                    work.Add(ReadOpeningLinesAsync(ticket, file, Math.Max(0, from), language));
+                }
+
+                await Task.WhenAll(work).ConfigureAwait(false);
             }
             catch (Exception ex)
             {
@@ -220,6 +235,41 @@ public sealed class MkvSubtitles
                 _log.LogDebug(ex, "AIO Stream: reading the subtitle index ahead failed");
             }
         });
+    }
+
+    /// <summary>
+    /// The lines of the 20 seconds from where playback starts, for the tracks the page will likely show (those
+    /// in its language, else the first few). Its first requests for lines then cost no round trip to the source,
+    /// so the opening lines are there by the time the picture is.
+    /// </summary>
+    private async Task ReadOpeningLinesAsync(StreamTicket ticket, MkvFile file, long fromMs, string? language)
+    {
+        const int MaxTracks = 4;
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var readable = new List<SubTrack>();
+        for (int i = 0; i < file.Subtitles.Count; i++)
+        {
+            if (await TrackAsync(ticket, i, null, cts.Token).ConfigureAwait(false) is SubTrack track)
+            {
+                readable.Add(track);
+            }
+        }
+
+        List<SubTrack> wanted = readable.Where(t => !string.IsNullOrEmpty(language) && string.Equals(t.Language, language, StringComparison.OrdinalIgnoreCase)).ToList();
+        if (wanted.Count == 0)
+        {
+            wanted = readable;
+        }
+
+        // The page asks for lines in windows of 10 s from a multiple of 10 s (IX_SPAN): its first two.
+        long from = fromMs - (fromMs % 10_000);
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        await Task.WhenAll(wanted.Take(MaxTracks).Select(t => LinesAsync(ticket, t, from, from + 20_000, false, cts.Token))).ConfigureAwait(false);
+        _log.LogInformation(
+            "AIO Stream: read the opening subtitle lines ({From:0} s on) of {Tracks} in {Seconds:0.0} s",
+            from / 1000.0,
+            string.Join(", ", wanted.Take(MaxTracks).Select(t => t.Codec + " " + t.Language)),
+            clock.Elapsed.TotalSeconds);
     }
 
     // ---------------------------------------------------------------- opening

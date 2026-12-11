@@ -4105,10 +4105,12 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     P.kf = CONFIG.probe && CONFIG.remux && at >= 1 ? { ticket: s.ticket, at: at, promise: keyframeAt(s.ticket, at) } : null;
     if (CONFIG.probe && !s.__probe && !early) setTimeout(function () { if (P && P.seq === my && P.stream === s && !('__probe' in s)) setStatus('Reading file info…', true); }, 2500);
     var probeP = CONFIG.probe
-      ? (s.__probe ? Promise.resolve(s.__probe) : fetchWithin(BASE + '/AioStream/Probe/' + encodeURIComponent(s.ticket) + subWarmQuery(), 50000)
+      ? (s.__probe ? Promise.resolve(s.__probe) : fetchWithin(BASE + '/AioStream/Probe/' + encodeURIComponent(s.ticket) + subWarmQuery(at), 50000)
         .then(function (r) { if (!r.ok) log('probe failed: HTTP ' + r.status); return r.ok ? r.json() : null; })
         .catch(function (e) { log('probe failed:', e && e.name === 'AbortError' ? 'timed out' : (e && e.message)); return null; }))
       : Promise.resolve(null);
+    // Until the file info is in, which subtitles to show isn't known (see subtitleState).
+    P.probing = true;
     if (early) {
       setStatus('Starting stream…', true);
       P.plan = { mode: 'direct', early: true };
@@ -4122,6 +4124,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
       }
       s.__probe = probe;
       P.probe = probe && probe.container ? probe : null;
+      P.probing = false;
       if (P.audioIndex == null) P.audioIndex = chooseAudio(P.probe);
       if (!keepTracks) autoSubtitles();
       if (sheetEl && sheetEl.__redraw) sheetEl.__redraw();
@@ -4406,14 +4409,16 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
   /**
    * Starting fast can mean the picture is there before the subtitles: then it waits on its first frame for the
    * lines at that point (the video keeps loading meanwhile), and a little longer for libass to draw them styled
-   * (plain lines show until it does). Never long: playback comes first.
+   * (plain lines show until it does). When the browser opened the file before the server had read it, that
+   * includes waiting for the file info, as long as the viewer's settings will likely turn subtitles on: which
+   * track to show is known only then. Not forever: past SUB_WAIT_LINES it plays without.
    */
-  var SUB_WAIT_LINES = 4000, SUB_WAIT_STYLED = 1500;
+  var SUB_WAIT_LINES = 10000, SUB_WAIT_STYLED = 1500;
   function holdForSubtitles() {
     if (P.subGate) return false;
     P.subGate = true;
     if (subtitleState(absTime()) === 2) return false;
-    var my = P.seq, started = P.loadStarted, since = Date.now();
+    var my = P.seq, started = P.loadStarted, since = Date.now(), plainSince = 0;
     P.holding = true;
     try { video.pause(); } catch (e) { /* ignore */ }
     setStatus('Loading subtitles…', true);
@@ -4421,10 +4426,12 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
       if (!P || P.seq !== my || P.loadStarted !== started || !P.holding) return;
       // The viewer pressed play: theirs to decide.
       if (!video.paused) { P.holding = false; return; }
-      var waited = Date.now() - since, state = subtitleState(absTime());
-      if (state === 2 || (state === 1 && waited >= SUB_WAIT_STYLED) || waited >= SUB_WAIT_LINES) {
+      var now = Date.now(), waited = now - since, state = subtitleState(absTime());
+      if (state === 1 && !plainSince) plainSince = now;
+      if (state === 2 || (state === 1 && now - plainSince >= SUB_WAIT_STYLED) || waited >= SUB_WAIT_LINES) {
         P.holding = false;
-        log('waited ' + (waited / 1000).toFixed(1) + ' s for subtitles: ' + (state === 2 ? 'ready' : state === 1 ? 'plain lines (libass still starting)' : 'not there yet, playing without'));
+        log('waited ' + (waited / 1000).toFixed(1) + ' s for subtitles: ' + (state === 2 ? 'ready' : state === 1 ? 'plain lines (libass still starting)' :
+          P.probing ? 'the file info isn\'t in yet, playing without' : 'not there yet, playing without'));
         setStatus('', false);
         P.heldAt = { t: video.currentTime, until: Date.now() + 4000 };
         var pr = video.play();
@@ -4435,10 +4442,14 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     })();
     return true;
   }
-  /** Whether the selected subtitles can show at time t: 2 yes (or none chosen), 1 as plain lines until libass is ready, 0 not yet. */
+  /**
+   * Whether the selected subtitles can show at time t: 2 yes (or none chosen), 1 as plain lines until libass is
+   * ready, 0 not yet (or none chosen yet, while the file info that decides it is still coming).
+   */
   function subtitleState(t) {
     var sel = P && P.subSel;
-    if (!sel || (sel.kind !== 'addon' && sel.kind !== 'embedded')) return 2;
+    if (!sel) return P && P.probing && subtitlesWanted() ? 0 : 2;
+    if (sel.kind !== 'addon' && sel.kind !== 'embedded') return 2;
     if (sel.kind === 'addon') return sel.loaded ? 2 : 0;
     var x = ix;
     if (x && x.sel === sel) {
@@ -4603,6 +4614,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
 
   function seekTo(t) {
     if (!P || !P.stream) return;
+    P.heldAt = null; // the viewer's own jump, not the player's (see the timeupdate handler)
     var dur = totalDuration();
     t = Math.max(0, dur ? Math.min(t, dur - 2) : t);
     if (P.mode === 'direct') {
@@ -4773,7 +4785,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     if (!dur || dur - absTime() > PREPARE_BEFORE) return;
     var meta = P.info.meta, v = P.nextEp, started = Date.now();
     var info = Object.assign(baseInfo(meta), episodeInfo(meta, v));
-    var query = subWarmQuery();
+    var query = subWarmQuery(0); // the next episode starts at its beginning
     var p = loadStreams(info.type, info.streamId);
     P.prepared = { videoId: v.id, promise: p };
     log('getting the next episode ready');
@@ -5670,13 +5682,19 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
   }
   /**
    * Tells the probe whether subtitles will likely be shown (the viewer's settings for this show), so the
-   * server reads the file's subtitle index, and the fonts when they'll be drawn with libass, alongside it.
+   * server reads the file's subtitle index, and the fonts when they'll be drawn with libass, alongside it;
+   * and where playback starts and in which language, so it reads the lines there too.
    */
-  function subWarmQuery() {
-    if (!CONFIG.subIndex || !CONFIG.embeddedSubs || !P) return '';
-    var prefs = userPrefs(), mine = trackPrefs(P.info.metaId).sub;
-    if (mine === 'off' || (!mine && prefs.mode === 'None')) return '';
-    return '?sub=' + (assStyled() && canDrawAss() ? 2 : 1);
+  function subWarmQuery(at) {
+    if (!CONFIG.subIndex || !CONFIG.embeddedSubs || !subtitlesWanted()) return '';
+    var mine = trackPrefs(P.info.metaId).sub, lang = mine && mine !== 'on' ? mine : userPrefs().sub;
+    return '?' + qs({ sub: assStyled() && canDrawAss() ? 2 : 1, t: Math.max(0, at || 0).toFixed(1), lang: lang || null });
+  }
+  /** Whether the viewer's settings for this show will likely turn subtitles on (which track is known after the probe). */
+  function subtitlesWanted() {
+    if (!P) return false;
+    var mine = trackPrefs(P.info.metaId).sub;
+    return !(mine === 'off' || (!mine && userPrefs().mode === 'None'));
   }
   function probedSub(index) { return ((P && P.probe && P.probe.subs) || []).filter(function (s) { return s.index === index; })[0]; }
   function isAssSub(sel) { var s = sel && sel.kind === 'embedded' && probedSub(sel.index); return !!s && /^(ass|ssa)$/.test(s.codec); }

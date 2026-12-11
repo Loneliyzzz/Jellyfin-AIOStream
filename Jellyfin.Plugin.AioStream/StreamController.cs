@@ -429,7 +429,7 @@ public class StreamController : ControllerBase
     [HttpGet("Probe/{ticket}")]
     [AllowAnonymous]
     [Produces(MediaTypeNames.Application.Json)]
-    public async Task<ActionResult> Probe([FromRoute] string ticket, [FromQuery] int sub, CancellationToken ct)
+    public async Task<ActionResult> Probe([FromRoute] string ticket, [FromQuery] int sub, [FromQuery(Name = "t")] double? start, [FromQuery] string? lang, CancellationToken ct)
     {
         StreamTicket? t = _tickets.Get(ticket);
         if (t == null || t.IsSubtitle)
@@ -438,10 +438,13 @@ public class StreamController : ControllerBase
         }
 
         // sub=1: the page will likely show embedded subtitles, sub=2: drawn with libass (fonts too). Reading
-        // the file's subtitle index takes a few round trips to the source: do it alongside the probe.
+        // the file's subtitle index takes a few round trips to the source: do it alongside the probe, with the
+        // lines where playback starts (t, in seconds) in the language the page will likely pick (lang).
         if (sub > 0)
         {
-            _mkv.Warm(t, sub > 1);
+            long? startMs = start is double s && double.IsFinite(s) ? (long)(Math.Max(0, s) * 1000) : null;
+            string? language = lang is { Length: >= 2 and <= 8 } && lang.All(char.IsAsciiLetter) ? lang : null;
+            _mkv.Warm(t, sub > 1, startMs, language);
         }
 
         try
