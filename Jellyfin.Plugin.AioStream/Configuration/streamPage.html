@@ -3346,6 +3346,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
         if (from) moveWatch(meta, from.id, from.season);
         document.title = meta.name + ' - Stream';
         fillDetail(meta, seq);
+        preloadEpisodes(meta, seq);
       };
       // An IMDb show the metadata has as one season, opened at another (from Continue Watching): that season is
       // a title of its own there, so open that one, with the progress of the IMDb one.
@@ -4418,12 +4419,13 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
   });
   /**
    * Starting fast can mean the picture is there before the subtitles: then it waits on its first frame for the
-   * lines at that point (the video keeps loading meanwhile), and a little longer for libass to draw them styled
-   * (plain lines show until it does). When the browser opened the file before the server had read it, that
-   * includes waiting for the file info, as long as the viewer's settings will likely turn subtitles on: which
-   * track to show is known only then. Not forever: past SUB_WAIT_LINES it plays without.
+   * lines at that point (the video keeps loading meanwhile), and for libass to have drawn that frame (its
+   * fonts loaded: asked to draw it here, as a paused video reports no frames). Plain lines stand in if libass
+   * takes past SUB_WAIT_STYLED. When the browser opened the file before the server had read it, that includes
+   * waiting for the file info, as long as the viewer's settings will likely turn subtitles on: which track to
+   * show is known only then. Not forever: past SUB_WAIT_LINES it plays with what there is.
    */
-  var SUB_WAIT_LINES = 10000, SUB_WAIT_STYLED = 1500;
+  var SUB_WAIT_LINES = 12000, SUB_WAIT_STYLED = 5000;
   function holdForSubtitles() {
     if (P.subGate) return false;
     P.subGate = true;
@@ -4438,6 +4440,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
       if (!video.paused) { P.holding = false; return; }
       var now = Date.now(), waited = now - since, state = subtitleState(absTime());
       if (state === 1 && !plainSince) plainSince = now;
+      if (state === 1) drawHeldFrame();
       if (state === 2 || (state === 1 && now - plainSince >= SUB_WAIT_STYLED) || waited >= SUB_WAIT_LINES) {
         P.holding = false;
         log('waited ' + (waited / 1000).toFixed(1) + ' s for subtitles: ' + (state === 2 ? 'ready' : state === 1 ? 'plain lines (libass still starting)' :
@@ -4452,9 +4455,15 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     })();
     return true;
   }
+  /** libass draws when the video reports a frame, which a video held paused doesn't: it's asked to draw this one. */
+  function drawHeldFrame() {
+    var x = ix;
+    if (!x || !x.layerReady || !x.layer || x.drawing || x.layer.busy || !video.videoWidth || !video.videoHeight) return;
+    x.layer.manualRender({ mediaTime: video.currentTime, width: video.videoWidth, height: video.videoHeight, expectedDisplayTime: performance.now() }).catch(function () { /* ignore */ });
+  }
   /**
-   * Whether the selected subtitles can show at time t: 2 yes (or none chosen), 1 as plain lines until libass is
-   * ready, 0 not yet (or none chosen yet, while the file info that decides it is still coming).
+   * Whether the selected subtitles can show at time t: 2 yes (or none chosen), 1 as plain lines until libass has
+   * drawn, 0 not yet (or none chosen yet, while the file info that decides it is still coming).
    */
   function subtitleState(t) {
     var sel = P && P.subSel;
@@ -4467,7 +4476,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
       var k = Math.floor(Math.max(0, t) / IX_SPAN);
       if (k > x.last) return 2;
       if (!(x.st[k] === 2 || x.tries[k])) return 0;
-      return !x.styled || x.layerReady ? 2 : 1;
+      return !x.styled || x.drawing ? 2 : 1;
     }
     var ex = extraction;
     if (ex && ex.index === sel.index) return ex.done || ex.reached > t + 2 ? 2 : 0;
@@ -4830,23 +4839,55 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     if (!P || !P.nextEp || P.prepared || !P.progressed) return;
     var dur = totalDuration();
     if (!dur || dur - absTime() > PREPARE_BEFORE) return;
-    var meta = P.info.meta, v = P.nextEp, started = Date.now();
+    var meta = P.info.meta, v = P.nextEp;
     var info = Object.assign(baseInfo(meta), episodeInfo(meta, v));
-    var query = subWarmQuery(0); // the next episode starts at its beginning
     var p = loadStreams(info.type, info.streamId);
     P.prepared = { videoId: v.id, promise: p };
     log('getting the next episode ready');
-    p.then(function (r) {
+    openAhead(info, 0, p, 'next episode'); // the next episode starts at its beginning
+  }
+  /**
+   * Opens a title's best source on the server before it's played, from the sources `streams` gives: the file
+   * info, and with it the subtitle index, the fonts and the opening lines from `at` (s). Playing it then finds
+   * them ready (loadStreams keeps the sources, and so the file info on them, for a few minutes). libass is
+   * loaded too when the file has styled subtitles.
+   */
+  function openAhead(info, at, streams, what) {
+    var started = Date.now();
+    streams.then(function (r) {
       var s = r.streams[bestStreamIndex(r.streams, info)];
-      if (!s || !s.ticket || !CONFIG.probe || s.__probe) return;
-      return fetchWithin(BASE + '/AioStream/Probe/' + encodeURIComponent(s.ticket) + query, 50000)
+      if (!s || !s.ticket || !CONFIG.probe || s.__probe || s.__ahead) return;
+      s.__ahead = true;
+      return fetchWithin(BASE + '/AioStream/Probe/' + encodeURIComponent(s.ticket) + subWarmQuery(at, info.metaId), 50000)
         .then(function (res) { return res.ok ? res.json() : null; })
         .then(function (probe) {
           if (!probe || !probe.container) return;
-          s.__probe = probe;
-          log('next episode ready after ' + ((Date.now() - started) / 1000).toFixed(1) + ' s: ' + (s.filename || s.name));
+          if (!s.__probe) s.__probe = probe;
+          log(what + ' ready after ' + ((Date.now() - started) / 1000).toFixed(1) + ' s: ' + (s.filename || s.name));
+          if ((probe.subs || []).some(function (x) { return x.codec === 'ass' || x.codec === 'ssa'; })) warmLibass(info.metaId);
         });
     }).catch(function () { /* only a head start: playing it finds and opens it as usual */ });
+  }
+  /**
+   * On a show's page, the episodes most likely played next are made ready before Play is pressed: the one Play
+   * starts (where the viewer left off, else the first) and the one after it. Only once the page has been open a
+   * moment, so passing through it costs no requests to AIOStreams or the debrid service.
+   */
+  var PRELOAD_AFTER = 800;
+  function preloadEpisodes(meta, seq) {
+    if (!CONFIG.probe || premiere(meta) || !isSeries(meta)) return;
+    var up = nextUp(meta);
+    if (!up) return;
+    var eps = episodesOf(meta).filter(aired), i = eps.indexOf(up.video);
+    var picks = [{ v: up.video, at: up.resume > 30 ? up.resume : 0 }];
+    if (i >= 0 && eps[i + 1]) picks.push({ v: eps[i + 1], at: 0 });
+    setTimeout(function () {
+      if (seq !== routeSeq || playerOpen) return;
+      picks.forEach(function (pk) {
+        var info = Object.assign(baseInfo(meta), episodeInfo(meta, pk.v));
+        openAhead(info, pk.at, loadStreams(info.type, info.streamId), epLabel(pk.v));
+      });
+    }, PRELOAD_AFTER);
   }
 
   // ---- the watch page around the player
@@ -5732,15 +5773,17 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
    * server reads the file's subtitle index, and the fonts when they'll be drawn with libass, alongside it;
    * and where playback starts and in which language, so it reads the lines there too.
    */
-  function subWarmQuery(at) {
-    if (!CONFIG.subIndex || !CONFIG.embeddedSubs || !subtitlesWanted()) return '';
-    var mine = trackPrefs(P.info.metaId).sub, lang = mine && mine !== 'on' ? mine : userPrefs().sub;
+  function subWarmQuery(at, metaId) {
+    metaId = metaId || (P && P.info.metaId);
+    if (!CONFIG.subIndex || !CONFIG.embeddedSubs || !subtitlesWanted(metaId)) return '';
+    var mine = trackPrefs(metaId).sub, lang = mine && mine !== 'on' ? mine : userPrefs().sub;
     return '?' + qs({ sub: assStyled() && canDrawAss() ? 2 : 1, t: Math.max(0, at || 0).toFixed(1), lang: lang || null });
   }
-  /** Whether the viewer's settings for this show will likely turn subtitles on (which track is known after the probe). */
-  function subtitlesWanted() {
-    if (!P) return false;
-    var mine = trackPrefs(P.info.metaId).sub;
+  /** Whether the viewer's settings for a show (the one playing) will likely turn subtitles on (which track is known after the probe). */
+  function subtitlesWanted(metaId) {
+    metaId = metaId || (P && P.info.metaId);
+    if (!metaId) return false;
+    var mine = trackPrefs(metaId).sub;
     return !(mine === 'off' || (!mine && userPrefs().mode === 'None'));
   }
   function probedSub(index) { return ((P && P.probe && P.probe.subs) || []).filter(function (s) { return s.index === index; })[0]; }
@@ -5905,6 +5948,23 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     // Paused (or between frames): draw the new lines now rather than at the next frame.
     if (x.layer._lastDemandTime) x.layer._demandRender(true).catch(function () { /* ignore */ });
   }
+  function loadJassub() {
+    if (!jassubLoad) {
+      jassubLoad = import(jassubUrl('jassub.js')).then(function (m) { return m.default; });
+      jassubLoad.catch(function () { jassubLoad = null; });
+    }
+    return jassubLoad;
+  }
+  /** Before a file with styled subtitles plays: libass's script loaded and its worker files (2 MB) in the browser's cache. */
+  var libassWarmed = false;
+  function warmLibass(metaId) {
+    if (libassWarmed || !canDrawAss() || !assStyled() || !subtitlesWanted(metaId)) return;
+    libassWarmed = true;
+    loadJassub();
+    ['jassub-worker.js', 'jassub-wasm.js', 'jassub-worker.wasm'].forEach(function (n) {
+      fetch(jassubUrl(n)).then(function (r) { return r.arrayBuffer(); }).catch(function () { libassWarmed = false; });
+    });
+  }
   function jassubUrl(name) { return new URL(BASE + '/AioStream/Jassub/' + name + '?v=' + encodeURIComponent(CONFIG.jassub), location.href).href; }
   /** The font family each of the script's styles names, by style name (both lower case). */
   function styleFonts(header) {
@@ -5964,8 +6024,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
   }
   function startAssLayer(x) {
     x.styled = true; // until libass fails: plain lines only stand in for it
-    jassubLoad = jassubLoad || import(jassubUrl('jassub.js')).then(function (m) { return m.default; });
-    jassubLoad.catch(function () { jassubLoad = null; });
+    loadJassub();
     var fontsP = fetch(BASE + '/AioStream/SubFonts/' + encodeURIComponent(x.ticket), { cache: 'no-store', signal: x.ctrl.signal })
       .then(function (r) { return r.ok ? r.json() : { faces: [] }; }, function () { return { faces: [] }; });
     var fail = function (e) {
