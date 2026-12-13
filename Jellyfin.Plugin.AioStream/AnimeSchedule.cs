@@ -380,6 +380,10 @@ public sealed class AnimeSchedule
         }
 
         result["season"] = season.Number;
+
+        // A title that is one season of a show numbers its episodes as season 1: which season of the show it is
+        // (TVDB's, as Jellyfin's libraries number it), for the page's labels and what it reports to Jellyfin.
+        result["showSeason"] = self?.Season is int own and > 0 ? own : null;
         result["next"] = season.Next is { } n ? new JsonObject { ["episode"] = n.Episode, ["at"] = n.At } : null;
 
         // For the page's "premieres …", subscriptions, and ending them when the season is over. The episode

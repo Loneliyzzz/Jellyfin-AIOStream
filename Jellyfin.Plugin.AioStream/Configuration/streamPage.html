@@ -3557,6 +3557,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
       if (!m.id) m.id = id;
       return airing.then(function (a) {
         if (a) addAired(m, a, id);
+        if (a) numberSeasons(m, a, id);
         m.__aired = a || null;
         return m;
       });
@@ -3570,6 +3571,20 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
       new Promise(function (r) { setTimeout(function () { r(null); }, wait || 4000); })
     ]).then(null, function () { return null; });
   }
+  /**
+   * A title that is one season of a show (a MyAnimeList, Kitsu or AniList ID) numbers its episodes as season 1.
+   * Which season of the show it is (from /AioStream/Aired) goes on each as showSeason: the labels say "S2:E1" and
+   * Jellyfin is told season 2. season itself stays as the metadata has it, for grouping and episode IDs.
+   */
+  function numberSeasons(meta, a, id) {
+    var n = a.showSeason || (a.imdb && a.imdb.season);
+    if (!(n > 1) || /^tt\d+$/i.test(id)) return;
+    var vids = (meta.videos || []).filter(function (v) { return v && v.season > 0; });
+    if (!vids.length || vids.some(function (v) { return v.season !== 1; })) return;
+    vids.forEach(function (v) { v.showSeason = n; });
+  }
+  /** The season an episode is of its show: showSeason (see numberSeasons), else the metadata's. */
+  function seasonNo(v) { return v.showSeason || v.season; }
   /**
    * Metadata lags behind broadcasts: episodes AniList says have aired are added when the metadata doesn't list
    * them yet, and dated by AniList when it lists them as not out. Only when the two agree on the numbering: an
@@ -3708,7 +3723,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
   function isSeries(meta) { return meta.type !== 'movie' && episodesOf(meta).length > 0; }
   function epLabel(v) {
     if (v.season == null && v.episode == null) return '';
-    return (v.season === 0 ? 'Special' : 'S' + v.season) + ':E' + (v.episode != null ? v.episode : '?');
+    return (v.season === 0 ? 'Special' : 'S' + seasonNo(v)) + ':E' + (v.episode != null ? v.episode : '?');
   }
   function epTitle(v) { return v.title || v.name || ('Episode ' + (v.episode != null ? v.episode : '')); }
   function aired(v) { return !v.released || new Date(v.released).getTime() <= Date.now() + 6 * 3600 * 1000; }
@@ -5106,7 +5121,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
       PositionTicks: Math.round(absTime() * 1e7), IsPaused: video.paused, CanSeek: true, PlaySessionId: 'aiostream-' + P.t0,
       PlayMethod: P.mode === 'direct' ? 'DirectPlay' : 'DirectStream'
     };
-    var item = v ? { Type: 'Episode', Name: i.epTitle || i.epLabel || i.name, SeriesName: i.name, ParentIndexNumber: v.season, IndexNumber: v.episode }
+    var item = v ? { Type: 'Episode', Name: i.epTitle || i.epLabel || i.name, SeriesName: i.name, ParentIndexNumber: seasonNo(v), IndexNumber: v.episode }
       : { Type: 'Movie', Name: i.name };
     item.MediaType = 'Video';
     if (dur) item.RunTimeTicks = Math.round(dur * 1e7);
