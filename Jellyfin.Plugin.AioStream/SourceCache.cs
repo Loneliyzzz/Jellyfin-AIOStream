@@ -31,6 +31,7 @@ public sealed class SourceCache : IDisposable
     private const int Chunk = 1024 * 1024;
     private const int MaxEntries = 4;
     private const int Prefetch = 2 * 1024 * 1024;
+    private const long MinSourceBytes = 8 * 1024 * 1024;
 
     private static readonly HttpClient Hops = new(new SocketsHttpHandler
     {
@@ -534,12 +535,24 @@ public sealed class SourceCache : IDisposable
                 continue; // the debrid link may have expired: resolve again once
             }
 
-            ticket.ResolvedUrl = url;
-            ticket.ResolvedAt = DateTime.UtcNow;
-            e.Error = null;
             var content = response.Content.Headers;
             long size = content.ContentRange?.Length
                         ?? (status == 200 ? content.ContentLength ?? -1 : -1);
+
+            // AIOStreams answers a failed debrid lookup with a short clip of its own: kept, it would be played (and cached)
+            // as the episode until the server restarts. shortcut: judged by size alone, lower MinSourceBytes if real sources this small turn up.
+            if (size is >= 0 and < MinSourceBytes)
+            {
+                response.Dispose();
+                request.Dispose();
+                e.Error = $"The source sent a {size / 1024} KB clip instead of the video: AIOStreams couldn't get it from the debrid service. Try again or pick another source.";
+                _log.LogWarning("AIO Stream: {File} answered with {KB} KB, not the video (an AIOStreams error clip)", ticket.Filename ?? "stream", size / 1024);
+                return null;
+            }
+
+            ticket.ResolvedUrl = url;
+            ticket.ResolvedAt = DateTime.UtcNow;
+            e.Error = null;
             if (size >= 0)
             {
                 Interlocked.CompareExchange(ref e.Size, size, -1);
