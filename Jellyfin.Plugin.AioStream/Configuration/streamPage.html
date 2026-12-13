@@ -4191,7 +4191,10 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
   var probeVideo = document.createElement('video');
   function canPlay(mime) { try { return !!probeVideo.canPlayType(mime); } catch (e) { return false; } }
   var SUPPORT = {
-    hevc: canPlay('video/mp4; codecs="hvc1.1.6.L120.90"') || canPlay('video/mp4; codecs="hev1.1.6.L120.90"'),
+    // Firefox on macOS freezes HEVC's picture (the sound plays on) after any seek, including the one it makes itself
+    // when resuming a video paused for 5 s (media.dormant-on-pause-timeout-ms): it's converted there instead.
+    hevc: (canPlay('video/mp4; codecs="hvc1.1.6.L120.90"') || canPlay('video/mp4; codecs="hev1.1.6.L120.90"')) &&
+      !(/Firefox\//.test(navigator.userAgent) && /Macintosh|Mac OS X/.test(navigator.userAgent)),
     av1: canPlay('video/mp4; codecs="av01.0.08M.08"'),
     vp9: canPlay('video/webm; codecs="vp9"'),
     ac3: canPlay('audio/mp4; codecs="ac-3"'),
