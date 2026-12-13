@@ -1660,7 +1660,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
   // An episode counts as started (Continue Watching) after this much of it was really played, seeking not counted;
   // and as finished once the playhead passes FINISHED_AT of it.
   var WATCH_MIN = 180, FINISHED_AT = 0.8;
-  function updateWatch(info, pos, dur, watched) {
+  function updateWatch(info, pos, dur, watched, earlyEnd) {
     var w = loadWatch();
     var key = info.type + '|' + info.metaId + '|' + (info.videoId || '');
     var e = w[key] || {}, wasPlayed = !!e.played;
@@ -1671,7 +1671,8 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     e.dur = dur || e.dur || 0;
     delete e.nextOff;
     e.watched = watched;
-    if (dur && pos > dur * FINISHED_AT) { e.played = true; e.pos = 0; } else { e.pos = pos; if (watched >= WATCH_MIN) e.played = false; }
+    if (earlyEnd) { e.played = false; e.pos = pos; }
+    else if (dur && pos > dur * FINISHED_AT) { e.played = true; e.pos = 0; } else { e.pos = pos; if (watched >= WATCH_MIN) e.played = false; }
     e.at = Date.now();
     w[key] = e;
     saveWatch(w);
@@ -3991,15 +3992,17 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
         if (seq !== routeSeq) return;
         sel.innerHTML = '<option>' + esc(err.message) + '</option>';
       });
+      var picked = false;
+      sel.addEventListener('change', function () { picked = true; });
       var startWith = function (at) {
-        var idx = sel.disabled ? null : +sel.value;
+        var idx = !picked || sel.disabled ? null : +sel.value;
         play(info, { startAt: at, streamsPromise: streamsPromise, streamIndex: idx });
       };
       document.getElementById('btnPlay').addEventListener('click', function () { startWith(resume); });
       var rs2 = document.getElementById('btnRestart');
       if (rs2) rs2.addEventListener('click', function () { startWith(0); });
       document.getElementById('btnSources').addEventListener('click', function () {
-        sourceSheet(streamsPromise, sel.disabled ? -1 : +sel.value, function (i) { sel.value = i; startWith(resume); });
+        sourceSheet(streamsPromise, sel.disabled ? -1 : +sel.value, function (i) { picked = true; sel.value = i; startWith(resume); });
       });
       document.getElementById('btnPlayed').addEventListener('click', function () {
         var e = watchEntry(meta.type, meta.id, '');
@@ -4407,6 +4410,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
   // ------------------------------------------------------------------ player
   var playerOpen = false;
   var P = null;          // current playback
+  var playbackSeq = 0, startGeneration = 0;
   var playerEl = document.getElementById('player');
   var watchEl = document.getElementById('watch');
   var watchHideTimer = 0;
@@ -4527,7 +4531,9 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
       reportPlayback('Stopped');
       stopMedia();
     }
-    P = { info: info, seq: (P ? P.seq : 0) + 1, offset: 0, mode: null, stream: null, probe: null, tries: {}, cues: [], subSel: null, startAt: opts.startAt || 0, t0: Date.now() };
+    P = { info: info, seq: ++playbackSeq, offset: 0, mode: null, stream: null, probe: null, tries: {}, cues: [], subSel: null, startAt: opts.startAt || 0, t0: Date.now() };
+    P.triedSources = [];
+    P.autoAdvances = 0;
     var was = watchEntry(info.type, info.metaId, info.videoId);
     // A rewatch counts afresh; an entry from before this was kept that's in Continue Watching stays there.
     P.watched = !was || was.played ? 0 : was.watched != null ? was.watched : inContinue(was) ? WATCH_MIN : 0;
@@ -4568,9 +4574,11 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
       subsPromise.then(function (list) {
         if (!P || P.seq !== my) return;
         list.forEach(function (s) { if (!P.addonSubs.some(function (x) { return x.ticket === s.ticket; })) P.addonSubs.push(s); });
-        if (!P.subSel && P.probe) autoSubtitles();
+        if (!P.probing && P.stream) autoSubtitles();
+        if (sheetEl && sheetEl.__redraw) sheetEl.__redraw();
       });
-      var i = opts.streamIndex != null && opts.streamIndex >= 0 ? opts.streamIndex : bestStreamIndex(r.streams, info);
+      P.pickedSource = opts.streamIndex != null && opts.streamIndex >= 0;
+      var i = P.pickedSource ? opts.streamIndex : bestStreamIndex(r.streams, info);
       startStream(i, P.startAt);
     }, function (err) {
       if (!P || P.seq !== my) return;
@@ -4593,9 +4601,14 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     var s = P.streams[i];
     P.streamIndex = i;
     P.stream = s;
+    P.triedSources[i] = true;
+    P.probe = null;
+    P.subFallback = false;
     markSource();
     P.tries = {};
     P.hlsRestarts = 0;
+    P.restarts = P.stallRetries = 0;
+    P.earlyEnd = null;
     P.switchedFrom = null;
     if (!keepTracks) { P.audioIndex = null; P.subSel = null; P.cues = []; renderSubs(true); stopExtraction(); stopIndexed(); pgsStop(); }
     removeOverlays();
@@ -4609,10 +4622,14 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     var probeStarted = Date.now();
     // Resuming: look up the start keyframe while the file is probed (each costs seconds on remote files).
     P.kf = CONFIG.probe && CONFIG.remux && at >= 1 ? { ticket: s.ticket, at: at, promise: keyframeAt(s.ticket, at) } : null;
-    if (CONFIG.probe && !s.__probe && !early) setTimeout(function () { if (P && P.seq === my && P.stream === s && !('__probe' in s)) setStatus('Reading file info…', true); }, 2500);
+    if (CONFIG.probe && !s.__probe && !early) setTimeout(function () { if (P && P.seq === my && P.stream === s && P.probing && !('__probe' in s)) setStatus('Reading file info…', true); }, 2500);
     var probeP = CONFIG.probe
       ? (s.__probe ? Promise.resolve(s.__probe) : fetchWithin(BASE + '/AioStream/Probe/' + encodeURIComponent(s.ticket) + subWarmQuery(at), 50000)
-        .then(function (r) { if (!r.ok) log('probe failed: HTTP ' + r.status); return r.ok ? r.json() : null; })
+        .then(function (r) {
+          if (!r.ok) log('probe failed: HTTP ' + r.status);
+          if (r.status === 502) return r.json().then(function (j) { return j && j.detail ? { unavailable: j.detail } : null; });
+          return r.ok ? r.json() : null;
+        })
         .catch(function (e) { log('probe failed:', e && e.name === 'AbortError' ? 'timed out' : (e && e.message)); return null; }))
       : Promise.resolve(null);
     // Until the file info is in, which subtitles to show isn't known (see subtitleState).
@@ -4624,6 +4641,21 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     }
     probeP.then(function (probe) {
       if (!P || P.seq !== my || P.stream !== s) return;
+      if (probe && probe.unavailable) {
+        P.probing = false;
+        stopMedia();
+        if (!P.pickedSource && !P.gotData && !P.hadData && P.autoAdvances < 5) {
+          for (var n = 1; n < P.streams.length; n++) {
+            var next = (i + n) % P.streams.length;
+            if (P.triedSources[next]) continue;
+            P.autoAdvances++;
+            startStream(next, at);
+            setStatus('Source unavailable, trying the next one…', true);
+            return;
+          }
+        }
+        return fail(probe.unavailable);
+      }
       if (probe && probe.container) {
         log('probe (' + ((Date.now() - probeStarted) / 1000).toFixed(1) + ' s):', probe.container, probe.video && (probe.video.codec + ' ' + probe.video.profile + ' ' + probe.video.bitDepth + '-bit ' + probe.video.height + 'p'),
           (probe.audio || []).length + ' audio,', (probe.subs || []).length + ' subtitles');
@@ -4654,7 +4686,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     if (plan.mode === 'transcode' && !CONFIG.transcode) plan = { mode: 'remux', risky: true };
     if (plan.mode === 'direct' && !CONFIG.proxy && !P.stream.url) plan = { mode: 'remux' };
     P.plan = plan;
-    P.hlsGo = null;
+    cancelStart();
     var mine = P.beginToken = {};
     var ticket = encodeURIComponent(P.stream.ticket);
     if (plan.mode === 'direct') {
@@ -4674,16 +4706,18 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     var go = P.hlsGo = HLS ? { pending: true } : null;
     kf.then(function (k) {
       if (!P || P.seq !== my || P.hlsGo !== go || P.beginToken !== mine) return;
-      var q = { t: k.toFixed(3), a: P.audioIndex || 0, vt: vt, p: PLAYER_ID, b: bitrateLimit() || null };
+      var q = { t: k.toFixed(3), a: P.audioIndex || 0, vt: vt, p: PLAYER_ID, g: ++startGeneration, b: bitrateLimit() || null };
       if (!go) return setSource(BASE + '/AioStream/Remux/' + ticket + '?' + qs(q), mode, k, 0);
       // HLS: the server answers once the stream has enough segments to play (the player then fetches them itself).
-      fetchWithin(BASE + '/AioStream/HlsStart/' + ticket + '?' + qs(q), 90000).then(function (r) {
+      fetchWithin(BASE + '/AioStream/HlsStart/' + ticket + '?' + qs(q), 90000, go).then(function (r) {
+        if (r.status === 409) return null;
         return r.json().catch(function () { return {}; }).then(function (j) {
           if (!r.ok || !j.id) throw new Error(j.detail || j.title || 'HTTP ' + r.status);
           return j;
         });
       }).then(function (j) {
         go.pending = false;
+        if (!j) return;
         if (!P || P.seq !== my || P.hlsGo !== go) return stopHls(j.id);
         setSource(BASE + '/AioStream/Hls/' + j.id + '/' + (j.playlist === 'master.m3u8' ? 'master.m3u8' : 'index.m3u8'), mode, k, 0, j.id);
       }, function (e) {
@@ -4748,20 +4782,26 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
       .then(function (r) { return r.ok ? r.json() : { t: at }; })
       .then(function (j) { return typeof j.t === 'number' ? j.t : at; }, function () { return at; });
   }
-  function fetchWithin(url, ms) {
+  function fetchWithin(url, ms, go) {
     var ctl = window.AbortController ? new AbortController() : null;
+    if (go) go.controller = ctl;
     var timer = ctl && setTimeout(function () { ctl.abort(); }, ms);
     return fetch(url, { cache: 'no-store', signal: ctl ? ctl.signal : undefined })
       .then(function (r) { clearTimeout(timer); return r; }, function (e) { clearTimeout(timer); throw e; });
   }
+  function cancelStart() {
+    if (P.hlsGo && P.hlsGo.pending && P.hlsGo.controller) P.hlsGo.controller.abort();
+    P.hlsGo = null;
+    P.beginToken = null;
+  }
   function setSource(url, mode, offset, seekTo, hlsId) {
     log('play as ' + mode + (hlsId ? ' (HLS)' : '') + (seekTo > 0 ? ' from ' + seekTo.toFixed(1) + ' s' : offset ? ' from ' + offset.toFixed(1) + ' s' : '') + ':', url.replace(BASE, ''));
     // Any other source replaces the HLS stream playing, and one still starting.
-    if (!hlsId) P.hlsGo = null;
+    if (!hlsId) cancelStart();
     if (P.hls && P.hls !== hlsId) stopHls(P.hls);
     P.hls = hlsId || null;
     if (hlsId) watchHlsStart(hlsId);
-    P.stallRetries = P.stallRetries || 0;
+    clearStall();
     var previousMode = P.mode;
     P.mode = mode;
     P.offset = offset || 0;
@@ -4777,7 +4817,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     P.holding = false;
     P.heldAt = null;
     video.src = url; // setting src starts loading; an extra load() would abort it and start ffmpeg twice
-    var pr = video.play();
+    var pr = !P.userPaused && video.play();
     if (pr && pr.catch) pr.catch(function (e) {
       if (P && P.hls) log('play() was refused: ' + ((e && e.name) || 'error') + ' ' + ((e && e.message) || ''));
       if (e && e.name === 'NotAllowedError') showBigPlay(true);
@@ -4796,7 +4836,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     stopIndexed();
     pgsStop(); // the next source (or nothing) has its own
     clearTimeout(watchdog);
-    if (P) { stopHls(P.hls); P.hls = null; P.hlsGo = null; }
+    if (P) { stopHls(P.hls); P.hls = null; cancelStart(); }
     video.removeAttribute('src');
     try { video.load(); } catch (e) { /* ignore */ }
   }
@@ -4907,7 +4947,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     if (!P) return;
     clearStall();
     if (!P.logged) { P.logged = true; log('playing (' + P.mode + ') after ' + ((Date.now() - P.loadStarted) / 1000).toFixed(1) + ' s'); }
-    P.gotData = true;
+    P.hadData = P.gotData = true;
     P.pendingSeek = null;
     reportPlayback(P.reported ? 'Progress' : '');
     if (holdForSubtitles()) return;
@@ -4946,7 +4986,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
           P.probing ? 'the file info isn\'t in yet, playing without' : 'not there yet, playing without'));
         setStatus('', false);
         P.heldAt = { t: video.currentTime, until: Date.now() + 4000 };
-        var pr = video.play();
+        var pr = !P.userPaused && video.play();
         if (pr && pr.catch) pr.catch(function (e) { if (e && e.name === 'NotAllowedError') showBigPlay(true); });
         return;
       }
@@ -4985,7 +5025,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
   var stallTimer;
   function clearStall() { clearTimeout(stallTimer); stallTimer = null; }
   video.addEventListener('waiting', function () {
-    if (!P) return;
+    if (!P || P.userPaused) return;
     setStatus(P.gotData ? '' : $('pstatus').textContent, true);
     if (P.hls && P.progressed) checkHls(P.hls);
     // Another audio track through the server that keeps pausing to load: the server can't keep up.
@@ -4998,7 +5038,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     var my = P.seq, started = P.loadStarted, at = absTime(), wait = P.switchedFrom ? 10000 : 25000;
     stallTimer = setTimeout(function () {
       stallTimer = null;
-      if (!P || P.seq !== my || P.loadStarted !== started || !video.paused && video.readyState >= 3 || P.hlsGo && P.hlsGo.pending) return;
+      if (!P || P.userPaused || P.seq !== my || P.loadStarted !== started || !video.paused && video.readyState >= 3 || P.hlsGo && P.hlsGo.pending) return;
       log('stalled for ' + wait / 1000 + ' s at ' + at.toFixed(1) + ' s (' + P.mode + ')');
       if (P.mode === 'direct') return onMediaError('The source stopped sending data.');
       if (backToDirect('stalled')) return;
@@ -5007,9 +5047,10 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     }, wait);
   });
   video.addEventListener('timeupdate', function () { if (stallTimer && video.readyState >= 3) clearStall(); });
-  video.addEventListener('canplay', function () { if (P) { P.gotData = true; if (!video.paused) setStatus('', false); } });
+  video.addEventListener('canplay', function () { if (P) { P.hadData = P.gotData = true; if (!video.paused || P.userPaused) setStatus('', false); } });
   video.addEventListener('pause', function () { if (P && P.holding) return; updatePlayButton(); showOsd(); saveProgress(); reportPlayback('Progress'); watchEl.classList.add('paused'); });
-  video.addEventListener('play', function () { updatePlayButton(); watchEl.classList.remove('paused'); });
+  // Playing again by any means (picture-in-picture, the system's media keys, the element itself) ends a pause the viewer made.
+  video.addEventListener('play', function () { if (P) P.userPaused = false; updatePlayButton(); watchEl.classList.remove('paused'); });
   var lastSave = 0, lastPosition = 0;
   video.addEventListener('timeupdate', function () {
     if (!P) return;
@@ -5017,6 +5058,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     // Time really played: steps between updates, not jumps (a seek, or a source starting further on).
     var now = absTime(), step = now - (P.lastT == null ? now : P.lastT);
     if (!video.paused && step > 0 && step < 3 * (video.playbackRate || 1)) P.watched += step;
+    if (P.restarts && P.watched - P.restartWatched >= 300) P.restarts = 0;
     P.lastT = now;
     if (Date.now() - lastPosition > 5000) { lastPosition = Date.now(); updatePositionState(); }
     // A growing HLS playlist looks live, and some players resume a paused live stream at its newest part.
@@ -5035,10 +5077,17 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
   video.addEventListener('loadedmetadata', function () { if (ix && ix.layer) ix.layer.setVideo(video); });
   video.addEventListener('ended', function () {
     if (!P) return;
+    clearStall();
     var dur = totalDuration();
     // A repackaged stream that ends early means ffmpeg lost the source; pick up where it stopped.
-    if (P.mode !== 'direct' && dur && absTime() < dur - 20 && (P.restarts || 0) < 3) {
-      P.restarts = (P.restarts || 0) + 1;
+    if (P.mode !== 'direct' && dur && absTime() < dur - 20) {
+      if (P.restarts >= 3) {
+        P.earlyEnd = absTime();
+        saveProgress();
+        return fail('The stream ended early at ' + fmtTime(P.earlyEnd) + '. Press play to try again.');
+      }
+      P.restarts++;
+      P.restartWatched = P.watched;
       return begin(absTime());
     }
     saveProgress(true);
@@ -5080,7 +5129,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     if (!pos || pos < 5) return;
     var info = Object.assign({}, P.info, { source: P.stream.filename });
     delete info.meta;
-    updateWatch(info, pos, totalDuration(), Math.round(P.watched));
+    updateWatch(info, pos, totalDuration(), Math.round(P.watched), P.earlyEnd != null);
   }
 
   function updatePlayButton() {
@@ -5088,7 +5137,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     $('oPlay').title = video.paused ? 'Play' : 'Pause';
   }
   function showBigPlay(on) { $('bigPlay').classList.toggle('hide', !on); if (on) setStatus('', false); }
-  $('bigPlay').addEventListener('click', function () { video.play(); showBigPlay(false); });
+  $('bigPlay').addEventListener('click', function () { resumeVideo(); showBigPlay(false); });
 
   // ---- slider
   // Skip intro / ending: the file's chapters named like "OP", "Opening", "ED", "Ending" or "Credits", else AniSkip's.
@@ -5273,8 +5322,8 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
   }
   if ('mediaSession' in navigator) {
     [
-      ['play', function () { if (P) video.play(); }],
-      ['pause', function () { video.pause(); }],
+      ['play', function () { resumeVideo(); }],
+      ['pause', function () { pauseVideo(); }],
       ['seekbackward', function (d) { skip(-((d && d.seekOffset) || 10)); }],
       ['seekforward', function (d) { skip((d && d.seekOffset) || 30); }],
       ['seekto', function (d) { if (d && typeof d.seekTime === 'number') seekTo(d.seekTime); }],
@@ -5282,9 +5331,26 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
       ['nexttrack', function () { if (P && P.nextEp) playEpisode(P.nextEp); }]
     ].forEach(function (a) { try { navigator.mediaSession.setActionHandler(a[0], a[1]); } catch (e) { /* not supported here */ } });
   }
+  function pauseVideo() {
+    if (!P) return;
+    P.userPaused = true;
+    clearStall();
+    video.pause();
+  }
+  function resumeVideo() {
+    if (!P) return;
+    P.userPaused = false;
+    if (P.earlyEnd != null) {
+      var at = P.earlyEnd;
+      P.earlyEnd = null;
+      removeOverlays();
+      return begin(at);
+    }
+    video.play();
+  }
   function togglePlay() {
     if (!P || !P.stream) return;
-    if (video.paused) video.play(); else video.pause();
+    if (video.paused) resumeVideo(); else pauseVideo();
     showOsd();
   }
 
@@ -5419,6 +5485,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
   function autoNext() { return pref('autoNext', '1') !== '0'; }
   function switchSource(i) {
     if (!P || !P.streams || !P.streams[i] || i === P.streamIndex) return;
+    P.pickedSource = true;
     var t = absTime();
     saveProgress();
     stopMedia();
@@ -5650,7 +5717,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
   $('wAnime').addEventListener('click', function (e) {
     var t = e.target.closest('[data-trailer]');
     if (!t) return;
-    video.pause();
+    pauseVideo();
     openTrailer(t.getAttribute('data-trailer'));
   });
   $('wTools').addEventListener('click', function (e) {
@@ -5801,6 +5868,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     if (!P || !P.stream) return;
     if (sel && (sel.kind === 'unsupported' || sel.kind === 'none')) return toast(sel.kind === 'none' ? 'No subtitles for this source.' : 'This subtitle format can\'t be shown yet.');
     setTrackPref(P.info.metaId, { sub: sel ? lang3(sel.lang) || 'on' : 'off' });
+    P.subFallback = false;
     selectSubtitle(sel);
   }
 
@@ -6078,7 +6146,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
       if (act === 'close') return closePlayer();
       if (act === 'external') return externalSheet();
       if (act === 'details') return showDetails();
-      sourceSheet(Promise.resolve({ streams: P.streams }), P.streamIndex, function (i) { panel.remove(); startStream(i, P.pendingSeek || absTime() || P.startAt); });
+      sourceSheet(Promise.resolve({ streams: P.streams }), P.streamIndex, function (i) { panel.remove(); P.pickedSource = true; startStream(i, P.pendingSeek || absTime() || P.startAt); });
     });
     playerEl.appendChild(panel);
     showOsd(true);
@@ -6143,7 +6211,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
         return;
       }
       if (v === 'download') { var a = document.createElement('a'); a.href = link; a.download = (P.stream.filename || 'video'); a.click(); return; }
-      video.pause();
+      pauseVideo();
       if (v.indexOf('app:') === 0) {
         try { shell.openUrl(v.slice(4)); } catch (e) { toast('Couldn\'t open it. Copy the link instead.'); }
         return;
@@ -6155,7 +6223,13 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
   // ---- up next
   var upNextTimer;
   function showUpNext(ended) {
-    if (!P || !P.nextEp || P.upNextShown) return;
+    if (!P || !P.nextEp) return;
+    if (P.upNextShown) {
+      var preview = playerEl.querySelector('.upNext');
+      if (!ended || !preview) return; // hidden by the viewer
+      clearInterval(upNextTimer);
+      preview.remove();
+    }
     P.upNextShown = true;
     var v = P.nextEp, meta = P.info.meta;
     var box = document.createElement('div');
@@ -6262,7 +6336,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
       .map(function (x) { return x.s; });
   }
   function autoSubtitles() {
-    if (!P || P.subSel) return;
+    if (!P || (P.subSel && !P.subFallback)) return;
     var prefs = userPrefs();
     var mine = trackPrefs(P.info.metaId).sub;
     if (mine === 'off' || (!mine && prefs.mode === 'None')) return;
@@ -6273,15 +6347,24 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     var pick = null;
     var byLang = function (list, lang) { return list.filter(function (s) { return lang3(s.lang) === lang; }); };
     if (prefs.mode === 'OnlyForced' && !mine) {
-      pick = byFullness(embedded.filter(partialSub))[0];
+      var forced = byFullness(embedded.filter(partialSub));
+      pick = (want && byLang(forced, want)[0]) || (audioLang && byLang(forced, audioLang)[0]) || forced[0];
     } else {
       var foreign = !want || !audioLang || audioLang !== want;
       var wantAny = mine || prefs.mode === 'Always' || foreign;
       if (want && wantAny) pick = byFullness(byLang(embedded, want))[0];
-      if (!pick && (prefs.mode === 'Default' || mine)) pick = byFullness(embedded.filter(function (s) { return s.isDefault || s.isForced; }))[0];
+      if (pick) P.subFallback = false;
       if (!pick && want && wantAny) {
         var online = byLang(P.addonSubs || [], want)[0];
-        if (online) return selectSubtitle({ kind: 'addon', ticket: online.ticket, lang: online.lang });
+        if (online) {
+          P.subFallback = false;
+          return selectSubtitle({ kind: 'addon', ticket: online.ticket, lang: online.lang });
+        }
+      }
+      if (P.subFallback) return;
+      if (!pick && prefs.mode === 'Default') {
+        pick = byFullness(embedded.filter(function (s) { return s.isDefault || s.isForced; }))[0];
+        P.subFallback = !!(pick && want && wantAny);
       }
       if (!pick && mine === 'on' && embedded.length) pick = byFullness(embedded)[0];
     }
@@ -6548,7 +6631,10 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
         ensureExtraction(P.pendingSeek != null ? P.pendingSeek : absTime(), true);
       });
   }
-  /** Asks for the lines nearest the playhead first: what plays next before what played, then the rest of the file. */
+  /**
+   * Asks for the lines nearest the playhead first: what plays next before what played, then the rest of the file. The
+   * window just before the playhead comes right after the playhead's own: a line from it may still be on screen.
+   */
   function ixPump() {
     var x = ix;
     if (!x || x.state !== 'ready' || !P || P.subSel !== x.sel) return;
@@ -6568,7 +6654,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
         if (x.st[k] || (x.retry[k] && x.retry[k] > now)) continue;
         // Pictures run to tens of MB a film: only the next three minutes, and a little behind.
         if (x.pgs && (k < cur - 2 || k > cur + 18)) continue;
-        var d = k >= cur ? k - cur : (cur - k) * 4;
+        var d = k === cur - 1 ? 0.5 : k >= cur ? k - cur : (cur - k) * 4;
         if (d < score) { best = k; score = d; }
       }
       if (best < 0) return;

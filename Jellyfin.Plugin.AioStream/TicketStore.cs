@@ -19,6 +19,9 @@ public sealed class StreamTicket
     /// <summary>True for subtitle files rather than videos.</summary>
     public bool IsSubtitle { get; init; }
 
+    /// <summary>A subtitle file's language as the addon gave it (e.g. "rus"): how to read text that isn't UTF-8.</summary>
+    public string? Lang { get; init; }
+
     public DateTime LastUsed { get; set; } = DateTime.UtcNow;
 
     /// <summary>Where the link ends up after redirects (set by <see cref="SourceCache"/>), reused for a while.</summary>
@@ -44,13 +47,19 @@ public sealed class TicketStore
     private readonly ConcurrentDictionary<string, StreamTicket> _byId = new();
     private readonly ConcurrentDictionary<string, string> _idByUrl = new();
 
-    public StreamTicket Create(string url, IDictionary<string, string>? headers, string? filename, bool isSubtitle = false)
+    public StreamTicket Create(string url, IDictionary<string, string>? headers, string? filename, bool isSubtitle = false, string? lang = null)
     {
         Sweep();
         if (_idByUrl.TryGetValue(url, out string? existing) && _byId.TryGetValue(existing, out StreamTicket? known))
         {
-            known.LastUsed = DateTime.UtcNow;
-            return known;
+            // An expired one is replaced (its link and probe are stale), as Get would drop it.
+            if (DateTime.UtcNow - known.LastUsed <= Lifetime)
+            {
+                known.LastUsed = DateTime.UtcNow;
+                return known;
+            }
+
+            _byId.TryRemove(existing, out _);
         }
 
         var ticket = new StreamTicket
@@ -59,6 +68,7 @@ public sealed class TicketStore
             Url = url,
             Filename = filename,
             IsSubtitle = isSubtitle,
+            Lang = lang,
         };
         if (headers != null)
         {

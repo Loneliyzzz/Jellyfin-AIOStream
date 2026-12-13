@@ -82,14 +82,99 @@ public sealed class MediaTools
     /// <summary>Until when hardware encoding is skipped after it failed to start.</summary>
     private static DateTime _hardwareOffUntil;
 
-    /// <summary>Text subtitles written by running remuxes, read back by <see cref="TailSubtitleAsync"/>.</summary>
-    private static readonly string SubtitleDir = Path.Combine(Path.GetTempPath(), "jellyfin-aiostream");
+    /// <summary>Where every server's temporary files go, each in a folder of its own (see <see cref="SubtitleDir"/>).</summary>
+    private static readonly string TempRoot = Path.Combine(Path.GetTempPath(), "jellyfin-aiostream");
+
+    /// <summary>
+    /// This server's temporary files: text subtitles written by running remuxes (read back by
+    /// <see cref="TailSubtitleAsync"/>) and HLS segments. A folder per server, so that a second server sharing the
+    /// temp folder (two on one machine, or containers sharing /tmp) doesn't delete the files of streams this one plays.
+    /// </summary>
+    private static readonly string SubtitleDir = Path.Combine(TempRoot, Guid.NewGuid().ToString("N"));
+
+    /// <summary>Held open (exclusively) while this server runs: a folder whose lock can be taken belongs to no one.</summary>
+    private static FileStream? s_ownerLock;
+
+    private static readonly object s_tempLock = new();
+
+    /// <summary>Folders and files from before folders had owners: left alone while this recent (an older version may use them).</summary>
+    private static readonly TimeSpan LegacyTempAge = TimeSpan.FromHours(6);
 
     /// <summary>The running remux of each player page; a page plays one thing at a time.</summary>
     private readonly ConcurrentDictionary<string, PlaybackSession> _sessions = new();
 
     /// <summary>The running stand-alone subtitle extraction of each player page.</summary>
     private readonly ConcurrentDictionary<string, CancellationTokenSource> _extractions = new();
+
+    /// <summary>
+    /// The newest start (remux or HLS) each player page has asked for, by the number it sends with it (g). Starts can
+    /// arrive out of order (a quick seek, or a source switch while one is starting); an older one must not replace a newer.
+    /// </summary>
+    private readonly Dictionary<string, long> _generations = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// Makes <paramref name="session"/> the player's current session, replacing (stopping) its previous one, unless the
+    /// player has since asked for a newer start. False when this start is outdated.
+    /// </summary>
+    private bool TakeOver(string player, long? generation, PlaybackSession session)
+    {
+        lock (_generations)
+        {
+            if (generation is long g && g > 0)
+            {
+                if (_generations.TryGetValue(player, out long newest) && g < newest)
+                {
+                    return false;
+                }
+
+                if (_generations.Count > 2000)
+                {
+                    _generations.Clear();
+                }
+
+                _generations[player] = g;
+            }
+
+            CancelPrevious(_sessions, player, session);
+            return true;
+        }
+    }
+
+    /// <summary>Whether a start numbered <paramref name="generation"/> is older than one the player has already made.</summary>
+    public bool IsOutdated(string? player, long? generation)
+    {
+        if (player == null || generation is not long g || g <= 0)
+        {
+            return false;
+        }
+
+        lock (_generations)
+        {
+            return _generations.TryGetValue(player, out long newest) && g < newest;
+        }
+    }
+
+    /// <summary>
+    /// Points the session's subtitle files at what attempt number <paramref name="attempt"/> writes: all of them when it
+    /// writes subtitles, none when it doesn't (readers then extract on their own). <paramref name="all"/> stays complete
+    /// for the clean-up.
+    /// </summary>
+    private static void UseSubtitleFiles(PlaybackSession? session, Dictionary<int, string> all, bool subs)
+    {
+        if (session == null)
+        {
+            return;
+        }
+
+        session.SubtitleFiles.Clear();
+        if (subs)
+        {
+            foreach (var kv in all)
+            {
+                session.SubtitleFiles[kv.Key] = kv.Value;
+            }
+        }
+    }
 
     public MediaTools(IFfmpegPaths paths, IServerSettings server, SourceCache cache, ILogger<MediaTools> log)
     {
@@ -98,15 +183,84 @@ public sealed class MediaTools
         _cache = cache;
         _log = log;
         s_log = log;
-        try
+        ClaimTempDir();
+    }
+
+    /// <summary>
+    /// Creates this server's temporary folder (held by a lock file) and deletes what servers that have stopped left
+    /// behind. Folders of servers still running keep their lock, and are skipped.
+    /// </summary>
+    private static void ClaimTempDir()
+    {
+        lock (s_tempLock)
         {
-            if (Directory.Exists(SubtitleDir))
+            if (s_ownerLock != null)
             {
-                Directory.Delete(SubtitleDir, recursive: true);
+                return;
             }
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
+
+            try
+            {
+                Directory.CreateDirectory(SubtitleDir);
+                s_ownerLock = new FileStream(Path.Combine(SubtitleDir, ".owner"), FileMode.Create, FileAccess.ReadWrite, FileShare.None);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                return;
+            }
+
+            DateTime legacyCutoff = DateTime.UtcNow - LegacyTempAge;
+            IEnumerable<string> entries;
+            try
+            {
+                entries = Directory.EnumerateFileSystemEntries(TempRoot).ToList();
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                return;
+            }
+
+            foreach (string path in entries)
+            {
+                if (string.Equals(path, SubtitleDir, StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                try
+                {
+                    if (!Directory.Exists(path))
+                    {
+                        // A file of the old layout (all servers' subtitles in one folder).
+                        if (File.GetLastWriteTimeUtc(path) < legacyCutoff)
+                        {
+                            File.Delete(path);
+                        }
+
+                        continue;
+                    }
+
+                    string owner = Path.Combine(path, ".owner");
+                    if (File.Exists(owner))
+                    {
+                        // Taken only if its server has stopped; a running one holds it.
+                        using (new FileStream(owner, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+                        {
+                        }
+                    }
+                    else if (Directory.GetLastWriteTimeUtc(path) >= legacyCutoff)
+                    {
+                        // An old layout's HLS folder that may still be playing, or a folder whose lock isn't written yet.
+                        continue;
+                    }
+
+                    Directory.Delete(path, recursive: true);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    // In use by a running server.
+                }
+            }
         }
     }
 
@@ -207,19 +361,23 @@ public sealed class MediaTools
     /// player id, a remux replaces that page's previous one, and the same ffmpeg writes the file's text
     /// subtitles to temporary files, so the file is downloaded once and only as fast as it's watched.
     /// </summary>
-    public async Task RemuxAsync(StreamTicket ticket, HttpResponse response, double start, int audio, bool transcodeVideo, string? player, long maxBitrate, CancellationToken ct)
+    public async Task RemuxAsync(StreamTicket ticket, HttpResponse response, double start, int audio, bool transcodeVideo, string? player, long maxBitrate, long? generation, CancellationToken ct)
     {
         string ffmpeg = _paths.Ffmpeg ?? throw new InvalidOperationException("Jellyfin's ffmpeg wasn't found.");
+        PlaybackSession? session = string.IsNullOrEmpty(player) ? null : new PlaybackSession(ticket.Id, start, CancellationTokenSource.CreateLinkedTokenSource(ct));
+        if (session != null && !TakeOver(player!, generation, session))
+        {
+            // The page has started something newer since: this one would stop it.
+            session.Dispose();
+            response.StatusCode = StatusCodes.Status409Conflict;
+            return;
+        }
+
         NoBuffering(response, "video/mp4");
         response.Headers["Accept-Ranges"] = "none";
-
-        PlaybackSession? session = string.IsNullOrEmpty(player) ? null : new PlaybackSession(ticket.Id, start, CancellationTokenSource.CreateLinkedTokenSource(ct));
         CancellationToken token = session?.Token ?? ct;
         List<string> subtitleArgs = session == null ? [] : SubtitleArgs(ticket, session);
-        if (session != null)
-        {
-            CancelPrevious(_sessions, player!, session);
-        }
+        var subtitleFiles = new Dictionary<int, string>(session?.SubtitleFiles ?? new ConcurrentDictionary<int, string>());
 
         try
         {
@@ -230,10 +388,7 @@ public sealed class MediaTools
                 if (i > 0)
                 {
                     response.StatusCode = StatusCodes.Status200OK;
-                    if (!subs)
-                    {
-                        session?.SubtitleFiles.Clear();
-                    }
+                    UseSubtitleFiles(session, subtitleFiles, subs);
                 }
 
                 List<string> args = RemuxArgs(ticket, start, audio, transcodeVideo, maxBitrate, hw, hls: false, out string kind);
@@ -257,7 +412,7 @@ public sealed class MediaTools
                 session.Done = true;
                 _sessions.TryRemove(new KeyValuePair<string, PlaybackSession>(player!, session));
                 session.Dispose();
-                _ = DeleteLaterAsync(session.SubtitleFiles.Values.ToList());
+                _ = DeleteLaterAsync(subtitleFiles.Values.ToList());
             }
         }
     }
@@ -286,14 +441,20 @@ public sealed class MediaTools
     /// id once it has enough segments to play, or null when ffmpeg couldn't make any. It replaces the page's previous
     /// stream, whose subtitle requests then follow this one (<see cref="WaitForSessionAsync"/>).
     /// </summary>
-    public async Task<string?> StartHlsAsync(StreamTicket ticket, double start, int audio, bool transcodeVideo, string player, long maxBitrate, CancellationToken ct)
+    /// <remarks>Throws <see cref="StaleStartException"/> when the page has asked for a newer start meanwhile.</remarks>
+    public async Task<string?> StartHlsAsync(StreamTicket ticket, double start, int audio, bool transcodeVideo, string player, long maxBitrate, long? generation, CancellationToken ct)
     {
         string ffmpeg = _paths.Ffmpeg ?? throw new InvalidOperationException("Jellyfin's ffmpeg wasn't found.");
         var session = new PlaybackSession(ticket.Id, start, new CancellationTokenSource());
+        if (!TakeOver(player, generation, session))
+        {
+            session.Dispose();
+            throw new StaleStartException();
+        }
+
         var hls = new HlsStream(Path.Combine(SubtitleDir, "hls-" + session.Id), HlsAsTs(ticket, transcodeVideo));
         session.Hls = hls;
         List<string> subtitleArgs = SubtitleArgs(ticket, session);
-        CancelPrevious(_sessions, player, session);
         _hls[session.Id] = session;
         _ = Task.Run(() => RunHlsAsync(ffmpeg, session, player, ticket, start, audio, transcodeVideo, maxBitrate, subtitleArgs));
 
@@ -314,20 +475,22 @@ public sealed class MediaTools
     {
         HlsStream hls = session.Hls!;
         CancellationToken token = session.Token;
+        var subtitleFiles = new Dictionary<int, string>(session.SubtitleFiles);
         try
         {
             var attempts = Attempts(transcodeVideo, subtitleArgs.Count > 0);
             int made = 0;
+            bool complete = false;
             for (int i = 0; i < attempts.Count && !token.IsCancellationRequested; i++)
             {
                 (HardwareChoice? hw, bool subs) = attempts[i];
-                if (i > 0 && !subs)
+                if (i > 0)
                 {
-                    session.SubtitleFiles.Clear();
+                    UseSubtitleFiles(session, subtitleFiles, subs);
                 }
 
                 List<string> args = RemuxArgs(ticket, start, audio, transcodeVideo, maxBitrate, hw, hls: true, out string kind);
-                made = await SegmentAsync(ffmpeg, subs ? [.. args, .. subtitleArgs] : args, hls, kind, ticket, start, token).ConfigureAwait(false);
+                (made, complete) = await SegmentAsync(ffmpeg, subs ? [.. args, .. subtitleArgs] : args, hls, kind, ticket, start, token).ConfigureAwait(false);
                 if (made > 0 || token.IsCancellationRequested)
                 {
                     break;
@@ -337,8 +500,25 @@ public sealed class MediaTools
                 AttemptFailed(attempts, i);
             }
 
-            hls.Finish(made > 0 && !token.IsCancellationRequested && hls.Idle < HlsIdleLimit);
+            // Only a stream that reached the end of the file ends its playlist: players take #EXT-X-ENDLIST as the end of
+            // the video, and the page would count the episode as watched.
+            hls.Finish(made > 0 && complete && !token.IsCancellationRequested && hls.Idle < HlsIdleLimit);
             session.Done = true;
+
+            if (made > 0 && !complete && !token.IsCancellationRequested)
+            {
+                // ffmpeg stopped part way (it failed, or the source did). The segments made still play; once the player
+                // has asked for the last of them the stream goes away, and the page, finding it gone when the player
+                // runs dry, starts a new one from there (checkHls).
+                _log.LogWarning("AIO Stream: HLS stream of {File} stopped before the end of the file; the page will continue from there", ticket.Filename ?? "stream");
+                while (!token.IsCancellationRequested && hls.Idle < HlsIdleLimit && !hls.PlayerReachedEnd)
+                {
+                    await Task.Delay(1000, token).ConfigureAwait(false);
+                }
+
+                await Task.Delay(TimeSpan.FromSeconds(5), token).ConfigureAwait(false);
+                return;
+            }
 
             // Kept for seeking back and for a player still reading, until it goes quiet or the page moves on.
             while (!token.IsCancellationRequested && hls.Idle < HlsIdleLimit)
@@ -360,12 +540,16 @@ public sealed class MediaTools
             _sessions.TryRemove(new KeyValuePair<string, PlaybackSession>(player, session));
             hls.Dispose();
             session.Dispose();
-            _ = DeleteLaterAsync(session.SubtitleFiles.Values.ToList());
+            _ = DeleteLaterAsync(subtitleFiles.Values.ToList());
         }
     }
 
-    /// <summary>Runs ffmpeg and cuts its output into the HLS stream's segments; returns how many it made.</summary>
-    private async Task<int> SegmentAsync(string exe, List<string> args, HlsStream hls, string kind, StreamTicket ticket, double start, CancellationToken ct)
+    /// <summary>
+    /// Runs ffmpeg and cuts its output into the HLS stream's segments. Returns how many it made, and whether they
+    /// reach the end of the file: ffmpeg ended without an error and, when the file's length is known, the segments
+    /// cover it (ffmpeg also ends "well" when the source stops sending for good).
+    /// </summary>
+    private async Task<(int Made, bool Complete)> SegmentAsync(string exe, List<string> args, HlsStream hls, string kind, StreamTicket ticket, double start, CancellationToken ct)
     {
         var clock = Stopwatch.StartNew();
         string name = ticket.Filename ?? "stream";
@@ -375,6 +559,7 @@ public sealed class MediaTools
         var stderr = new StringBuilder();
         Task drain = DrainAsync(process.StandardError, stderr);
         string ending = "finished";
+        bool exitedWell = false;
         try
         {
             await hls.SegmentAsync(
@@ -382,6 +567,24 @@ public sealed class MediaTools
                 HlsIdleLimit,
                 () => _log.LogInformation("AIO Stream: {Kind} (HLS) of {File} was ready to play after {Seconds:0.0} s", kind, name, clock.Elapsed.TotalSeconds),
                 ct).ConfigureAwait(false);
+            try
+            {
+                await process.WaitForExitAsync(ct).WaitAsync(TimeSpan.FromSeconds(10), ct).ConfigureAwait(false);
+                exitedWell = process.ExitCode == 0;
+            }
+            catch (TimeoutException)
+            {
+            }
+
+            if (!exitedWell)
+            {
+                ending = "failed (ffmpeg " + (process.HasExited ? "exited with " + process.ExitCode.ToString(CultureInfo.InvariantCulture) : "didn't exit") + ")";
+            }
+            else if (DurationOf(ticket) is double length && start + hls.MadeSeconds < length - 15)
+            {
+                exitedWell = false;
+                ending = $"stopped early (at {start + hls.MadeSeconds:0} s of {length:0} s: the source stopped sending)";
+            }
         }
         catch (Exception ex) when (ex is OperationCanceledException or IOException)
         {
@@ -414,7 +617,20 @@ public sealed class MediaTools
             _log.LogWarning("AIO Stream: ffmpeg produced no output for {File}: {Error}", name, error);
         }
 
-        return made;
+        return (made, exitedWell);
+    }
+
+    /// <summary>The file's length in seconds from its probe, if known.</summary>
+    private static double? DurationOf(StreamTicket ticket)
+    {
+        try
+        {
+            return ticket.Probe != null && JsonNode.Parse(ticket.Probe)?["duration"] is JsonNode d && d.GetValue<double>() is double s && s > 0 ? s : null;
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or FormatException or System.Text.Json.JsonException)
+        {
+            return null;
+        }
     }
 
     /// <summary>
@@ -814,7 +1030,7 @@ public sealed class MediaTools
             return null;
         }
 
-        string text = Decode(bytes).Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n');
+        string text = Decode(bytes, reply.Content.Headers.ContentType?.CharSet, ticket.Lang).Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n');
         string trimmed = text.TrimStart('﻿', ' ', '\n', '\t');
         if (trimmed.StartsWith("WEBVTT", StringComparison.Ordinal))
         {
@@ -834,16 +1050,121 @@ public sealed class MediaTools
         return code == 0 ? vtt : null;
     }
 
-    private static string Decode(byte[] bytes)
+    /// <summary>
+    /// Subtitle text from its bytes: a byte order mark first (UTF-8/16/32), then UTF-16 without one, the charset the
+    /// server named, UTF-8, and last the usual Windows code page of the subtitle's language (Cyrillic, Arabic, Greek…),
+    /// which is what subtitles that aren't Unicode are written in. Western European (1252) when the language says nothing.
+    /// </summary>
+    internal static string Decode(byte[] bytes, string? charset = null, string? lang = null)
     {
+        Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
+        if (bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF)
+        {
+            return new UTF8Encoding(false).GetString(bytes, 3, bytes.Length - 3);
+        }
+
+        if (bytes.Length >= 4 && bytes[0] == 0xFF && bytes[1] == 0xFE && bytes[2] == 0 && bytes[3] == 0)
+        {
+            return new UTF32Encoding(false, false).GetString(bytes, 4, bytes.Length - 4);
+        }
+
+        if (bytes.Length >= 4 && bytes[0] == 0 && bytes[1] == 0 && bytes[2] == 0xFE && bytes[3] == 0xFF)
+        {
+            return new UTF32Encoding(true, false).GetString(bytes, 4, bytes.Length - 4);
+        }
+
+        if (bytes.Length >= 2 && bytes[0] == 0xFF && bytes[1] == 0xFE)
+        {
+            return Encoding.Unicode.GetString(bytes, 2, bytes.Length - 2);
+        }
+
+        if (bytes.Length >= 2 && bytes[0] == 0xFE && bytes[1] == 0xFF)
+        {
+            return Encoding.BigEndianUnicode.GetString(bytes, 2, bytes.Length - 2);
+        }
+
+        // UTF-16 without a mark: text whose every other byte is zero (subtitles are mostly digits and ASCII punctuation).
+        if (bytes.Length >= 64)
+        {
+            int n = Math.Min(bytes.Length, 4096) & ~1, evenZero = 0, oddZero = 0;
+            for (int i = 0; i < n; i += 2)
+            {
+                evenZero += bytes[i] == 0 ? 1 : 0;
+                oddZero += bytes[i + 1] == 0 ? 1 : 0;
+            }
+
+            if (oddZero > n / 6 && evenZero < n / 50)
+            {
+                return Encoding.Unicode.GetString(bytes);
+            }
+
+            if (evenZero > n / 6 && oddZero < n / 50)
+            {
+                return Encoding.BigEndianUnicode.GetString(bytes);
+            }
+        }
+
+        // A charset the server names, unless it's one servers name by default without knowing (UTF-8, Latin-1).
+        if (!string.IsNullOrWhiteSpace(charset))
+        {
+            try
+            {
+                Encoding named = Encoding.GetEncoding(charset.Trim().Trim('"'));
+                if (named.CodePage is not (65001 or 28591 or 1252 or 20127))
+                {
+                    return named.GetString(bytes);
+                }
+            }
+            catch (ArgumentException)
+            {
+            }
+        }
+
         try
         {
             return new UTF8Encoding(false, true).GetString(bytes);
         }
         catch (DecoderFallbackException)
         {
+        }
+
+        try
+        {
+            return Encoding.GetEncoding(LegacyCodePage(lang)).GetString(bytes);
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException)
+        {
             return Encoding.Latin1.GetString(bytes);
         }
+    }
+
+    /// <summary>The Windows code page subtitles in a language were usually saved in before Unicode.</summary>
+    private static int LegacyCodePage(string? lang)
+    {
+        string l = (lang ?? string.Empty).Trim().ToLowerInvariant();
+        int dash = l.IndexOfAny(['-', '_']);
+        if (dash > 0)
+        {
+            l = l[..dash];
+        }
+
+        return l switch
+        {
+            "ru" or "rus" or "uk" or "ukr" or "be" or "bel" or "bg" or "bul" or "sr" or "srp" or "mk" or "mac" or "mkd" or "kk" or "kaz" => 1251,
+            "ar" or "ara" or "fa" or "per" or "fas" or "ur" or "urd" => 1256,
+            "el" or "gre" or "ell" => 1253,
+            "he" or "heb" or "iw" => 1255,
+            "tr" or "tur" or "az" or "aze" => 1254,
+            "pl" or "pol" or "cs" or "cze" or "ces" or "sk" or "slo" or "slk" or "hu" or "hun" or "ro" or "rum" or "ron"
+                or "hr" or "hrv" or "scr" or "sl" or "slv" or "bs" or "bos" or "sq" or "alb" or "sqi" => 1250,
+            "et" or "est" or "lv" or "lav" or "lt" or "lit" => 1257,
+            "vi" or "vie" => 1258,
+            "th" or "tha" => 874,
+            "ja" or "jpn" => 932,
+            "zh" or "chi" or "zho" => 936,
+            "ko" or "kor" => 949,
+            _ => 1252,
+        };
     }
 
     /// <summary>Input options for a stream read through <see cref="SourceCache"/> (which adds the source's headers).</summary>
@@ -1406,4 +1727,13 @@ public sealed class PlaybackSession : IDisposable
     }
 
     public void Dispose() => _cts.Dispose();
+}
+
+/// <summary>A start the player page has since replaced with a newer one (it sends a number, g, with each).</summary>
+public sealed class StaleStartException : Exception
+{
+    public StaleStartException()
+        : base("A newer start replaced this one.")
+    {
+    }
 }

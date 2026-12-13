@@ -50,6 +50,13 @@ public sealed class SourceCache : IDisposable
     private readonly ConcurrentDictionary<string, Entry> _entries = new();
     private readonly string _secret = Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant();
     private readonly object _startLock = new();
+    private readonly object _evictLock = new();
+
+    /// <summary>An entry not read for this long may be dropped once more than <see cref="MaxEntries"/> are kept.</summary>
+    private static readonly TimeSpan EvictAfterIdle = TimeSpan.FromSeconds(30);
+
+    /// <summary>How often a relay whose source stopped part way asks it again for the rest (each time from where it got to).</summary>
+    private const int MaxResumes = 4;
     private readonly CancellationTokenSource _stop = new();
     private TcpListener? _listener;
     private int _port;
@@ -212,7 +219,7 @@ public sealed class SourceCache : IDisposable
                 using Upstream? up = await rest.ConfigureAwait(false);
                 if (up != null)
                 {
-                    await RelayAsync(e, up, cachedEnd, cachedEnd, last, body, ct).ConfigureAwait(false);
+                    await RelayAsync(ticket, e, up, cachedEnd, cachedEnd, last, body, ct).ConfigureAwait(false);
                 }
 
                 return 0;
@@ -302,7 +309,7 @@ public sealed class SourceCache : IDisposable
             await headers(size, start, last, e.ContentType).ConfigureAwait(false);
             if (!headOnly)
             {
-                await RelayAsync(e, up, fetchFrom, start, last, body, ct).ConfigureAwait(false);
+                await RelayAsync(ticket, e, up, fetchFrom, start, last, body, ct).ConfigureAwait(false);
             }
         }
 
@@ -577,12 +584,14 @@ public sealed class SourceCache : IDisposable
     /// Copies the source (which starts at byte <paramref name="from"/>) to the client from byte
     /// <paramref name="send"/>, keeping the file's start and end in the cache.
     /// </summary>
-    private async Task RelayAsync(Entry e, Upstream up, long from, long send, long last, Stream body, CancellationToken ct)
+    private async Task RelayAsync(StreamTicket ticket, Entry e, Upstream up, long from, long send, long last, Stream body, CancellationToken ct)
     {
         byte[] buffer = new byte[128 * 1024];
         long size = Volatile.Read(ref e.Size);
         long pos = from;
         long skip = up.Skip;
+        Upstream source = up;
+        int resumes = 0;
 
         // Bytes of the last TailMax that pass through, kept if this request reaches the end of the file.
         long tailFrom = size > 0 ? Math.Max(from, size - TailMax) : long.MaxValue;
@@ -592,11 +601,44 @@ public sealed class SourceCache : IDisposable
             while (pos <= last)
             {
                 int want = (int)Math.Min(buffer.Length, skip > 0 ? skip : last - pos + 1);
-                int read = await up.Stream.ReadAsync(buffer.AsMemory(0, want), ct).ConfigureAwait(false);
+                int read;
+                try
+                {
+                    read = await source.Stream.ReadAsync(buffer.AsMemory(0, want), ct).ConfigureAwait(false);
+                }
+                catch (Exception ex) when (ex is IOException or HttpRequestException && !ct.IsCancellationRequested)
+                {
+                    read = -1; // the source's connection broke
+                }
+
                 if (read <= 0)
                 {
-                    break;
+                    // The source stopped before the end of what was asked (debrid servers drop long connections):
+                    // ask it again from here rather than end short, which players take as an error or the end.
+                    if (size < 0 || resumes >= MaxResumes || ct.IsCancellationRequested)
+                    {
+                        break;
+                    }
+
+                    resumes++;
+                    _log.LogInformation("AIO Stream: source of {File} stopped at {MB:0.0} MB; asking again from there ({N}/{Max})", up.Name, pos / 1048576.0, resumes, MaxResumes);
+                    Upstream? again = await OpenAsync(ticket, e, pos, last, ct).ConfigureAwait(false);
+                    if (again == null)
+                    {
+                        break;
+                    }
+
+                    if (!ReferenceEquals(source, up))
+                    {
+                        source.Dispose();
+                    }
+
+                    source = again;
+                    skip = again.Skip;
+                    continue;
                 }
+
+                e.Used = DateTime.UtcNow;
 
                 if (skip > 0)
                 {
@@ -625,6 +667,11 @@ public sealed class SourceCache : IDisposable
         }
         finally
         {
+            if (!ReferenceEquals(source, up))
+            {
+                source.Dispose();
+            }
+
             // How fast the debrid server delivers: the start of every play, seek and track change waits on it.
             double seconds = up.Clock.Elapsed.TotalSeconds - up.Waited;
             double mb = (pos - from) / 1048576.0;
@@ -699,9 +746,20 @@ public sealed class SourceCache : IDisposable
         e.Used = DateTime.UtcNow;
         if (_entries.Count > MaxEntries)
         {
-            foreach (var old in _entries.OrderBy(kv => kv.Value.Used).Take(_entries.Count - MaxEntries).ToList())
+            // ToArray is a consistent snapshot: LINQ straight over the dictionary throws while other requests add and
+            // remove entries. Entries read in the last moments are in use (a playing stream touches its own as it
+            // reads) and stay: dropping one only makes its next request start from nothing.
+            lock (_evictLock)
             {
-                _entries.TryRemove(old.Key, out _);
+                var all = _entries.ToArray();
+                DateTime busy = DateTime.UtcNow - EvictAfterIdle;
+                foreach (var old in all
+                    .Where(kv => !ReferenceEquals(kv.Value, e) && kv.Value.Used < busy)
+                    .OrderBy(kv => kv.Value.Used)
+                    .Take(all.Length - MaxEntries))
+                {
+                    _entries.TryRemove(old); // only if it's still that entry
+                }
             }
         }
 

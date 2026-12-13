@@ -637,6 +637,30 @@ public sealed class HlsStream : IDisposable
         }
     }
 
+    /// <summary>Seconds of video in the segments made so far (from the stream's start).</summary>
+    public double MadeSeconds
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return _segments.Count == 0 ? 0 : _segments[^1].Start + _segments[^1].Duration;
+            }
+        }
+    }
+
+    /// <summary>Whether the player has asked for the last segment made.</summary>
+    public bool PlayerReachedEnd
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return _segments.Count > 0 && Math.Max(_requested, _lastSegment) >= _segments[^1].Index;
+            }
+        }
+    }
+
     /// <summary>ffmpeg is done: <paramref name="complete"/> when it reached the end of the file (the playlist then ends).</summary>
     public void Finish(bool complete)
     {

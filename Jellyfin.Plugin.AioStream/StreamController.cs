@@ -760,13 +760,19 @@ public class StreamController : ControllerBase
     /// <summary>Repackaged (or converted) for the browser with Jellyfin's ffmpeg, from <paramref name="t"/> seconds.</summary>
     [HttpGet("Remux/{ticket}")]
     [AllowAnonymous]
-    public async Task Remux([FromRoute] string ticket, [FromQuery] double t, [FromQuery] int a, [FromQuery] int vt, [FromQuery] string? p, [FromQuery] long? b, CancellationToken ct)
+    public async Task Remux([FromRoute] string ticket, [FromQuery] double t, [FromQuery] int a, [FromQuery] int vt, [FromQuery] string? p, [FromQuery] long? b, [FromQuery] long? g, CancellationToken ct)
     {
         PluginConfiguration c = Plugin.Settings;
         StreamTicket? st = _tickets.Get(ticket);
         if (st == null || st.IsSubtitle || !c.AllowRemux || !_media.HasFfmpeg)
         {
             Response.StatusCode = StatusCodes.Status404NotFound;
+            return;
+        }
+
+        if (_media.IsOutdated(PlayerId(p), g))
+        {
+            Response.StatusCode = StatusCodes.Status409Conflict;
             return;
         }
 
@@ -779,7 +785,7 @@ public class StreamController : ControllerBase
                 await _media.ProbeAsync(st, ct).ConfigureAwait(false);
             }
 
-            await _media.RemuxAsync(st, Response, Math.Max(0, t), a, transcode, PlayerId(p), RemuxBitrate(b), ct).ConfigureAwait(false);
+            await _media.RemuxAsync(st, Response, Math.Max(0, t), a, transcode, PlayerId(p), RemuxBitrate(b), g, ct).ConfigureAwait(false);
         }
         catch (HttpRequestException ex)
         {
@@ -799,7 +805,7 @@ public class StreamController : ControllerBase
     [HttpGet("HlsStart/{ticket}")]
     [AllowAnonymous]
     [Produces(MediaTypeNames.Application.Json)]
-    public async Task<ActionResult> HlsStart([FromRoute] string ticket, [FromQuery] double t, [FromQuery] int a, [FromQuery] int vt, [FromQuery] string? p, [FromQuery] long? b, CancellationToken ct)
+    public async Task<ActionResult> HlsStart([FromRoute] string ticket, [FromQuery] double t, [FromQuery] int a, [FromQuery] int vt, [FromQuery] string? p, [FromQuery] long? b, [FromQuery] long? g, CancellationToken ct)
     {
         PluginConfiguration c = Plugin.Settings;
         StreamTicket? st = _tickets.Get(ticket);
@@ -807,6 +813,12 @@ public class StreamController : ControllerBase
         if (st == null || st.IsSubtitle || !c.AllowRemux || !_media.HasFfmpeg || player == null)
         {
             return NotFound();
+        }
+
+        // The page has asked for a newer start (a quick seek or source switch): this one must not replace it.
+        if (_media.IsOutdated(player, g))
+        {
+            return StatusCode(StatusCodes.Status409Conflict);
         }
 
         bool transcode = vt == 1 && c.AllowVideoTranscode;
@@ -818,7 +830,7 @@ public class StreamController : ControllerBase
                 await _media.ProbeAsync(st, ct).ConfigureAwait(false);
             }
 
-            string? id = await _media.StartHlsAsync(st, t, a, transcode, player, RemuxBitrate(b), ct).ConfigureAwait(false);
+            string? id = await _media.StartHlsAsync(st, t, a, transcode, player, RemuxBitrate(b), g, ct).ConfigureAwait(false);
             return id == null
                 ? Problem("The server's ffmpeg couldn't " + (transcode ? "convert" : "repackage") + " this source.", statusCode: StatusCodes.Status502BadGateway)
                 : Content(new JsonObject { ["id"] = id, ["playlist"] = _media.Hls(id)?.MasterPlaylist() != null ? "master.m3u8" : "index.m3u8" }.ToJsonString(), MediaTypeNames.Application.Json);
@@ -827,6 +839,10 @@ public class StreamController : ControllerBase
         {
             _log.LogWarning("AIO Stream: HLS stream failed to open the source: {Message}", ex.Message);
             return Problem(ex.Message, statusCode: StatusCodes.Status502BadGateway);
+        }
+        catch (StaleStartException)
+        {
+            return StatusCode(StatusCodes.Status409Conflict);
         }
         catch (OperationCanceledException)
         {
@@ -1260,7 +1276,7 @@ public class StreamController : ControllerBase
             return;
         }
 
-        StreamTicket ticket = _tickets.Create(url!, null, null, isSubtitle: true);
+        StreamTicket ticket = _tickets.Create(url!, null, null, isSubtitle: true, lang: Str(sub["lang"]));
         if (into.OfType<JsonObject>().Any(x => Str(x["ticket"]) == ticket.Id))
         {
             return;
