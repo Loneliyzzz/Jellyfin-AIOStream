@@ -480,9 +480,8 @@ public sealed class SourceCache : IDisposable
         var clock = System.Diagnostics.Stopwatch.StartNew();
         for (int attempt = 0; attempt < 2; attempt++)
         {
-            string url = attempt == 0 && ticket.ResolvedUrl != null && DateTime.UtcNow - ticket.ResolvedAt < TimeSpan.FromMinutes(45)
-                ? ticket.ResolvedUrl
-                : ticket.Url;
+            bool known = attempt == 0 && ticket.ResolvedUrl != null && DateTime.UtcNow - ticket.ResolvedAt < TimeSpan.FromMinutes(45);
+            string url = known ? ticket.ResolvedUrl! : ticket.Url;
             HttpRequestMessage? request = null;
             HttpResponseMessage? response = null;
             try
@@ -525,6 +524,7 @@ public sealed class SourceCache : IDisposable
             {
                 request?.Dispose();
                 e.Error = "The stream link kept redirecting.";
+                _log.LogWarning("AIO Stream: source of {File} kept redirecting", ticket.Filename ?? "stream");
                 return null;
             }
 
@@ -534,6 +534,16 @@ public sealed class SourceCache : IDisposable
                 response.Dispose();
                 request.Dispose();
                 e.Error = $"The stream link answered {status}.";
+
+                // Every read past what's cached ends here when the source refuses: without this line a refusal only
+                // shows as ffmpeg's input ending early.
+                _log.LogWarning(
+                    "AIO Stream: source of {File} refused a read from {MB:0.0} MB with HTTP {Status} after {Seconds:0.00} s ({Link})",
+                    ticket.Filename ?? "stream",
+                    from / 1048576.0,
+                    status,
+                    clock.Elapsed.TotalSeconds,
+                    known ? "the address the link led to before" : "the AIOStreams link");
                 if (status == 416)
                 {
                     return null;
@@ -864,6 +874,7 @@ public sealed class SourceCache : IDisposable
                 // subtitles as text), so they're hidden from it rather than downloaded on every open.
                 Entry entry = EntryFor(ticket);
                 var body = new AttachmentHider(stream, entry, headOnly ? -1 : start);
+                long promised = -1; // one past the last byte promised, once the status line and headers are out
                 int status = await SendAsync(
                     ticket,
                     start,
@@ -871,6 +882,7 @@ public sealed class SourceCache : IDisposable
                     headOnly,
                     async (size, from, last, type) =>
                     {
+                        promised = last + 1;
                         var sb = new StringBuilder();
                         sb.Append(ranged ? "HTTP/1.1 206 Partial Content\r\n" : "HTTP/1.1 200 OK\r\n");
                         sb.Append("Content-Type: ").Append(type ?? "application/octet-stream").Append("\r\n");
@@ -888,9 +900,24 @@ public sealed class SourceCache : IDisposable
                     body,
                     cts.Token).ConfigureAwait(false);
                 await body.CompleteAsync(cts.Token).ConfigureAwait(false);
-                if (status != 0)
+                if (promised < 0)
                 {
-                    await WriteStatusAsync(stream, status, cts.Token).ConfigureAwait(false);
+                    if (status != 0)
+                    {
+                        await WriteStatusAsync(stream, status, cts.Token).ConfigureAwait(false);
+                    }
+                }
+                else if (!headOnly && body.Position < promised)
+                {
+                    // The source couldn't be read past this point. A status line now would land in the middle of the
+                    // file, so the connection just closes: ffmpeg reports that as the stream ending early.
+                    _log.LogWarning(
+                        "AIO Stream: ffmpeg's read of {File} from byte {Start} ended at byte {At} of {End}: {Reason}",
+                        ticket.Filename ?? "stream",
+                        start,
+                        body.Position,
+                        promised,
+                        entry.Error ?? "the source stopped sending");
                 }
             }
             catch (Exception ex) when (ex is IOException or OperationCanceledException or SocketException or ObjectDisposedException)

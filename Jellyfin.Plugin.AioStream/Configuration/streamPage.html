@@ -4694,6 +4694,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
   }
   /** Picks the play method for the current stream/audio and loads it at time at. */
   function begin(at, forced) {
+    P.retry = null; // this start replaces a restart waiting after an early end
     var plan = forced || planFor(P.probe, P.stream.filename, P.audioIndex);
     // Restarts (a stall, an early end, another audio track) don't go back to playing the file as is once that failed.
     if (!forced && plan.mode === 'direct' && P.tries.direct) plan = { mode: remuxable(P.probe) ? 'remux' : 'transcode' };
@@ -5096,14 +5097,23 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     var dur = totalDuration();
     // A repackaged stream that ends early means ffmpeg lost the source; pick up where it stopped.
     if (P.mode !== 'direct' && dur && absTime() < dur - 20) {
+      var at = absTime();
+      log(P.mode + ' ended early at ' + at.toFixed(1) + ' s' + (P.progressed ? '' : ' without playing anything: the server couldn\'t read the source there'));
       if (P.restarts >= 3) {
-        P.earlyEnd = absTime();
+        P.earlyEnd = at;
         saveProgress();
         return fail('The stream ended early at ' + fmtTime(P.earlyEnd) + '. Press play to try again.');
       }
       P.restarts++;
       P.restartWatched = P.watched;
-      return begin(absTime());
+      // One that played lost the source part way: go on at once. One that never played means the server couldn't
+      // read the source at all; asking again at once fails the same way (and asks the source again and again), so
+      // the next tries wait a little. Any other start (a seek, another source) replaces the wait.
+      if (P.progressed) return begin(at);
+      setStatus('Reconnecting…', true);
+      var retry = P.retry = {}, stream = P.stream;
+      setTimeout(function () { if (P && P.retry === retry && P.stream === stream) begin(at); }, P.restarts === 1 ? 2000 : 6000);
+      return;
     }
     saveProgress(true);
     if (P.nextEp) showUpNext(autoNext()); else closePlayer();
