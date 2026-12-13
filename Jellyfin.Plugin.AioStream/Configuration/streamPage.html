@@ -6398,7 +6398,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     stopIndexed();
     var my = P.seq;
     var x = ix = {
-      sel: sel, ticket: P.stream.ticket, state: 'opening', st: {}, tries: {}, retry: {}, loading: 0, inflight: {}, seen: {}, all: [], waiting: [],
+      sel: sel, ticket: P.stream.ticket, state: 'opening', st: {}, tries: {}, retry: {}, loading: 0, inflight: {}, seen: {}, all: [],
       layer: null, layerReady: false, drawing: false, sized: false, driven: 0, started: Date.now(), ctrl: new AbortController()
     };
     fetch(BASE + '/AioStream/SubTrack/' + encodeURIComponent(x.ticket) + '?s=' + sel.index, { cache: 'no-store', signal: x.ctrl.signal })
@@ -6500,8 +6500,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     });
     if (!fresh.length) return;
     x.all = x.all.concat(fresh);
-    if (x.layerReady) feedLayer(x, fresh);
-    else if (x.layer) x.waiting = x.waiting.concat(fresh);
+    if (x.layerReady) feedLayer(x, fresh); // until then they wait in x.all (see startAssLayer)
     // Plain lines until libass draws (or instead of it).
     if (!x.drawing) addPlainCues(x, fresh);
   }
@@ -6628,7 +6627,6 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
       if (x.layer) x.layer.destroy().catch(function () { /* ignore */ });
       x.layer = null;
       x.layerReady = false;
-      x.waiting = [];
     };
     Promise.all([jassubLoad, fontsP]).then(function (res) {
       if (ix !== x) return;
@@ -6700,8 +6698,8 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
         x.layerReady = true;
         if (sizeObserver && x.layer._canvas) sizeObserver.observe(x.layer._canvas);
         fitAss();
-        feedLayer(x, x.waiting);
-        x.waiting = [];
+        // Every line so far, including those that came before the layer existed (the font list can take seconds).
+        feedLayer(x, x.all);
         // The plain lines stay until libass has drawn (see assDrawing).
         log('subtitles: libass ready (' + faces.length + ' attached fonts, ' + initial.length + ' loaded for the opening lines), ' + ((Date.now() - x.started) / 1000).toFixed(1) + ' s after asking');
         // The styles' other fonts follow one at a time a little later, so later lines rarely wait for one.
