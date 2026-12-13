@@ -113,6 +113,23 @@ s.src=b+'/AioStream/Button.js';document.head.appendChild(s);})();</pre>
                     <div class="fieldDescription">0 = use Jellyfin's "Internet streaming bitrate limit" (Dashboard &gt; Playback &gt; Streaming). A user's own remote limit applies too when it's lower. Keep it under your upload speed; 6 to 10 Mbps suits 1080p. Which viewers count as local follows Jellyfin's networking settings (LAN networks, known proxies).</div>
                 </div>
 
+                <h3 class="sectionTitle">AniList</h3>
+                <div class="fieldDescription" style="margin-bottom:1.2em;line-height:1.6">
+                    Lets people connect their AniList account from the Stream page (the AniList button at the top), so anime they watch there updates their list.
+                    Create a client at <a href="https://anilist.co/settings/developer" target="_blank" rel="noopener" style="color:inherit">anilist.co/settings/developer</a>
+                    with this redirect URL: <code id="asAniRedirect" style="user-select:all"></code><br>
+                    It has to be the address people open Jellyfin with: if they use another one, put <code>/AioStream/AniList/Callback</code> after that instead.
+                </div>
+                <div class="inputContainer">
+                    <label class="inputLabel inputLabelUnfocused" for="asAniId">Client ID</label>
+                    <input id="asAniId" type="text" autocomplete="off" is="emby-input" />
+                </div>
+                <div class="inputContainer">
+                    <label class="inputLabel inputLabelUnfocused" for="asAniSecret">Client secret</label>
+                    <input id="asAniSecret" type="password" autocomplete="off" is="emby-input" />
+                    <div class="fieldDescription">Both empty: no AniList button.</div>
+                </div>
+
                 <h3 class="sectionTitle">Advanced</h3>
                 <div class="inputContainer">
                     <label class="inputLabel inputLabelUnfocused" for="asRows">Rows on the Stream home</label>
@@ -150,6 +167,7 @@ s.src=b+'/AioStream/Button.js';document.head.appendChild(s);})();</pre>
             page.addEventListener('pageshow', function () {
                 Dashboard.showLoadingMsg();
                 $('#asOpen').href = ApiClient.getUrl('AioStream/Watch');
+                $('#asAniRedirect').textContent = ApiClient.getUrl('AioStream/AniList/Callback');
                 ApiClient.getPluginConfiguration(pluginId).then(function (c) {
                     $('#asManifest').value = c.ManifestUrl || '';
                     $('#asInject').checked = c.InjectButton !== false;
@@ -165,6 +183,8 @@ s.src=b+'/AioStream/Button.js';document.head.appendChild(s);})();</pre>
                     $('#asRows').value = c.HomeRows || 12;
                     $('#asCache').value = c.CacheMinutes || 30;
                     $('#asTimeout').value = c.AddonTimeoutSeconds || 30;
+                    $('#asAniId').value = c.AniListClientId || '';
+                    $('#asAniSecret').value = c.AniListClientSecret || '';
                     syncPlayback();
                     Dashboard.hideLoadingMsg();
                 });
@@ -236,6 +256,8 @@ s.src=b+'/AioStream/Button.js';document.head.appendChild(s);})();</pre>
                     c.HomeRows = num('#asRows', 12, 1, 50);
                     c.CacheMinutes = num('#asCache', 30, 1, 1440);
                     c.AddonTimeoutSeconds = num('#asTimeout', 30, 5, 300);
+                    c.AniListClientId = $('#asAniId').value.trim();
+                    c.AniListClientSecret = $('#asAniSecret').value.trim();
                     ApiClient.updatePluginConfiguration(pluginId, c).then(Dashboard.processPluginConfigurationUpdateResult);
                 });
                 return false;

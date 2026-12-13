@@ -21,6 +21,7 @@
     <EmbeddedResource Include="Configuration\streamPage.html" />
     <EmbeddedResource Include="Configuration\button.js" />
     <EmbeddedResource Include="Web\jassub\*" LogicalName="jassub/%(Filename)%(Extension)" />
+    <EmbeddedResource Include="Web\icon.png" LogicalName="icon.png" />
   </ItemGroup>
 
 </Project>

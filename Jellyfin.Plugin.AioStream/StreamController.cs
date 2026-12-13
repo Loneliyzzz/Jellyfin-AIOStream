@@ -35,13 +35,15 @@ public class StreamController : ControllerBase
     private readonly MkvSubtitles _mkv;
     private readonly AnimeSchedule _anime;
     private readonly UserDataStore _userData;
+    private readonly AniListAccounts _aniList;
     private readonly IAuthorizationContext _auth;
     private readonly NowPlayingArt _art;
     private readonly IServerApplicationHost _host;
     private readonly ILogger<StreamController> _log;
 
-    public StreamController(AioClient aio, TicketStore tickets, MediaTools media, SourceCache cache, IServerSettings server, MkvSubtitles mkv, AnimeSchedule anime, UserDataStore userData, IAuthorizationContext auth, NowPlayingArt art, IServerApplicationHost host, ILogger<StreamController> log)
+    public StreamController(AioClient aio, TicketStore tickets, MediaTools media, SourceCache cache, IServerSettings server, MkvSubtitles mkv, AnimeSchedule anime, UserDataStore userData, AniListAccounts aniList, IAuthorizationContext auth, NowPlayingArt art, IServerApplicationHost host, ILogger<StreamController> log)
     {
+        _aniList = aniList;
         _art = art;
         _host = host;
         _anime = anime;
@@ -77,6 +79,21 @@ public class StreamController : ControllerBase
 
         Response.Headers.CacheControl = "no-cache";
         return Content(html, MediaTypeNames.Text.Html);
+    }
+
+    /// <summary>The page's tab icon, and its home-screen icon on iOS.</summary>
+    [HttpGet("Icon.png")]
+    [AllowAnonymous]
+    public ActionResult GetIcon()
+    {
+        Stream? stream = typeof(StreamController).Assembly.GetManifestResourceStream("icon.png");
+        if (stream == null)
+        {
+            return NotFound();
+        }
+
+        Response.Headers.CacheControl = "public, max-age=86400";
+        return File(stream, "image/png");
     }
 
     /// <summary>The header button. Loaded by File Transformation's index.html patch or JavaScript Injector.</summary>
@@ -494,6 +511,120 @@ public class StreamController : ControllerBase
 
         string? error = await _userData.ChangeAsync(user, doc, change, ct).ConfigureAwait(false);
         return error == null ? NoContent() : Problem(error, statusCode: StatusCodes.Status400BadRequest);
+    }
+
+    // ---------------------------------------------------------------- AniList (the signed-in user's list)
+
+    /// <summary>Whether AniList can be connected here, and the signed-in user's account: { available, connected, name, avatar, expired }.</summary>
+    [HttpGet("AniList")]
+    [Produces(MediaTypeNames.Application.Json)]
+    public async Task<ActionResult> GetAniList(CancellationToken ct)
+    {
+        if (Forbidden())
+        {
+            return Forbid();
+        }
+
+        if (await SignedInUserAsync().ConfigureAwait(false) is not Guid user)
+        {
+            return Problem("This needs a signed-in user.", statusCode: StatusCodes.Status400BadRequest);
+        }
+
+        JsonObject status = await _aniList.StatusAsync(user, ct).ConfigureAwait(false);
+        return Content(status.ToJsonString(), MediaTypeNames.Application.Json);
+    }
+
+    /// <summary>AniList's sign-in page for the signed-in user: { url }. redirect is the callback's full address as the browser reaches it.</summary>
+    [HttpPost("AniList/Connect")]
+    [Produces(MediaTypeNames.Application.Json)]
+    public async Task<ActionResult> ConnectAniList([FromQuery] string? redirect)
+    {
+        if (Forbidden())
+        {
+            return Forbid();
+        }
+
+        if (await SignedInUserAsync().ConfigureAwait(false) is not Guid user)
+        {
+            return Problem("This needs a signed-in user.", statusCode: StatusCodes.Status400BadRequest);
+        }
+
+        if (!AniListAccounts.Available)
+        {
+            return Problem("AniList isn't set up on this server.", statusCode: StatusCodes.Status404NotFound);
+        }
+
+        string? url = _aniList.StartUrl(user, redirect);
+        return url == null
+            ? Problem("That isn't this server's AniList return address.", statusCode: StatusCodes.Status400BadRequest)
+            : Content(new JsonObject { ["url"] = url }.ToJsonString(), MediaTypeNames.Application.Json);
+    }
+
+    /// <summary>Where AniList sends the browser back after signing in (anonymous: a plain navigation carries no token; the state says who).</summary>
+    [HttpGet("AniList/Callback")]
+    [AllowAnonymous]
+    public async Task<ActionResult> AniListCallback([FromQuery] string? code, [FromQuery] string? state, CancellationToken ct)
+    {
+        bool ok = await _aniList.FinishAsync(state, code, ct).ConfigureAwait(false);
+        return Redirect("../Watch?anilist=" + (ok ? "connected" : "failed"));
+    }
+
+    [HttpPost("AniList/Disconnect")]
+    [Produces(MediaTypeNames.Application.Json)]
+    public async Task<ActionResult> DisconnectAniList(CancellationToken ct)
+    {
+        if (Forbidden())
+        {
+            return Forbid();
+        }
+
+        if (await SignedInUserAsync().ConfigureAwait(false) is not Guid user)
+        {
+            return Problem("This needs a signed-in user.", statusCode: StatusCodes.Status400BadRequest);
+        }
+
+        await _aniList.RemoveAsync(user, ct).ConfigureAwait(false);
+        JsonObject status = await _aniList.StatusAsync(user, ct).ConfigureAwait(false);
+        return Content(status.ToJsonString(), MediaTypeNames.Application.Json);
+    }
+
+    /// <summary>
+    /// An episode (or movie) the signed-in user finished: updates their AniList list (see <see cref="AniListAccounts.TrackAsync"/>);
+    /// { result: "skipped" } for a title AniList doesn't have.
+    /// </summary>
+    [HttpPost("AniList/Track")]
+    [Produces(MediaTypeNames.Application.Json)]
+    public async Task<ActionResult> TrackAniList([FromQuery] string? id, CancellationToken ct)
+    {
+        if (Forbidden())
+        {
+            return Forbid();
+        }
+
+        if (await SignedInUserAsync().ConfigureAwait(false) is not Guid user)
+        {
+            return Problem("This needs a signed-in user.", statusCode: StatusCodes.Status400BadRequest);
+        }
+
+        if (string.IsNullOrWhiteSpace(id) || id.Length > 200)
+        {
+            return Problem("Which episode?", statusCode: StatusCodes.Status400BadRequest);
+        }
+
+        (int AniList, int? Mal, int Episode)? entry;
+        try
+        {
+            entry = await _anime.EpisodeEntryAsync(id, ct).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is HttpRequestException || (ex is TaskCanceledException && !ct.IsCancellationRequested))
+        {
+            return Content(new JsonObject { ["result"] = "error", ["message"] = "Couldn't look the title up on AniList." }.ToJsonString(), MediaTypeNames.Application.Json);
+        }
+
+        JsonObject result = entry is { AniList: > 0 } e
+            ? await _aniList.TrackAsync(user, e.AniList, e.Episode, ct).ConfigureAwait(false)
+            : new JsonObject { ["result"] = "skipped" };
+        return Content(result.ToJsonString(), MediaTypeNames.Application.Json);
     }
 
     /// <summary>The Jellyfin user the request was made as (null for an API key).</summary>

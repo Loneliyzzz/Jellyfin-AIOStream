@@ -18,6 +18,7 @@ public class PluginServiceRegistrator : IPluginServiceRegistrator
         serviceCollection.AddSingleton<MediaTools>();
         serviceCollection.AddSingleton<MkvSubtitles>();
         serviceCollection.AddSingleton<UserDataStore>();
+        serviceCollection.AddSingleton<AniListAccounts>();
         serviceCollection.AddSingleton<NowPlayingArt>();
         serviceCollection.AddSingleton<IStartupFilter>(s => s.GetRequiredService<NowPlayingArt>());
         serviceCollection.AddHostedService<WebInjectionService>();

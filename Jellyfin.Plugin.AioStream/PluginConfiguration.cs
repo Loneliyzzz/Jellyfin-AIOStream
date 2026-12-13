@@ -57,4 +57,13 @@ public class PluginConfiguration : BasePluginConfiguration
 
     /// <summary>Most catalog rows on the Stream home view.</summary>
     public int HomeRows { get; set; } = 12;
+
+    /// <summary>
+    /// The AniList API client (anilist.co/settings/developer) people connect their AniList account through, so what
+    /// they watch updates their list. Both empty: no AniList button.
+    /// </summary>
+    public string AniListClientId { get; set; } = string.Empty;
+
+    /// <summary>The AniList API client's secret (see <see cref="AniListClientId"/>).</summary>
+    public string AniListClientSecret { get; set; } = string.Empty;
 }

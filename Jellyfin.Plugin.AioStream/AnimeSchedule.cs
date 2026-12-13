@@ -499,7 +499,7 @@ public sealed class AnimeSchedule
     /// a MyAnimeList, Kitsu or AniList ID ("kitsu:1:5") is its own entry; an IMDb one ("tt…:2:5") is the part of
     /// that season the episode falls in. Null when it can't be matched.
     /// </summary>
-    private async Task<(int AniList, int? Mal, int Episode)?> EpisodeEntryAsync(string id, CancellationToken ct)
+    public async Task<(int AniList, int? Mal, int Episode)?> EpisodeEntryAsync(string id, CancellationToken ct)
     {
         string? key = LinkKey(id);
         string[] parts = id.Trim().Split(':');
