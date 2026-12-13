@@ -103,10 +103,10 @@ svg.icon { width: 1.5em; height: 1.5em; fill: currentColor; flex: none; display:
   .hsFoot a { flex: none; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--accent); }
   .hsFoot a:hover, .hsFoot a:focus-visible { text-decoration: underline; outline: none; }
 }
-/* AniList: the account's picture once connected; an amber dot when its sign-in has expired. */
-.hdrAniList { position: relative; }
-.hdrAniList img { width: 1.85em; height: 1.85em; border-radius: 50%; object-fit: cover; box-shadow: 0 0 0 2px rgba(61, 180, 242, .55); }
-.hdrAniList.expired::after { content: ""; position: absolute; top: .4em; right: .4em; width: .55em; height: .55em; border-radius: 50%; background: #f5b942; box-shadow: 0 0 0 2px var(--bg); }
+/* The user's picture: their AniList one once connected (ringed), with an amber dot when its sign-in has expired. */
+.headerUser { position: relative; }
+.headerUser.aniOn { box-shadow: 0 0 0 2px rgba(61, 180, 242, .55); }
+.headerUser.expired::after { content: ""; position: absolute; top: -.1em; right: -.1em; width: .55em; height: .55em; border-radius: 50%; background: #f5b942; box-shadow: 0 0 0 2px var(--bg); }
 .headerUser { width: 2.2em; height: 2.2em; border-radius: 50%; background: #2a3a52 center/cover no-repeat; display: inline-flex; align-items: center; justify-content: center; font-size: .95em; margin: 0 .45em; }
 @media (max-width: 860px) {
   .headerLeft, .headerRight { flex: 1 1 auto; }
@@ -1220,7 +1220,6 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
       </div>
     </div>
     <div class="headerRight">
-      <button class="headerButton hdrAniList hide" id="hdrAniList" title="AniList" aria-label="AniList"></button>
       <a class="headerUser" id="btnUser" target="_top" title="Back to Jellyfin"></a>
     </div>
   </div>
@@ -1305,7 +1304,6 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     history: 'M13 3a9 9 0 0 0-9 9H1l3.89 3.89.07.14L9 12H6c0-3.87 3.13-7 7-7s7 3.13 7 7-3.13 7-7 7c-1.93 0-3.68-.79-4.94-2.06l-1.42 1.42A8.954 8.954 0 0 0 13 21a9 9 0 0 0 0-18zm-1 5v5l4.28 2.54.72-1.21-3.5-2.08V8H12z',
     calendar: 'M19 4h-1V2h-2v2H8V2H6v2H5c-1.11 0-1.99.9-1.99 2L3 20a2 2 0 0 0 2 2h14c1.1 0 2-.9 2-2V6c0-1.1-.9-2-2-2zm0 16H5V10h14v10zM9 14H7v-2h2v2zm4 0h-2v-2h2v2zm4 0h-2v-2h2v2zm-8 4H7v-2h2v2zm4 0h-2v-2h2v2zm4 0h-2v-2h2v2z',
     trend: 'M16 6l2.29 2.29-4.88 4.88-4-4L2 16.59 3.41 18l6-6 4 4 6.3-6.29L22 12V6z',
-    listCheck: 'M14 10H2v2h12v-2zm0-4H2v2h12V6zM2 16h8v-2H2v2zm19.5-4.5L23 13l-6.99 7-4.51-4.5L13 14l3.01 3 5.49-5.5z',
     clock: 'M11.99 2C6.47 2 2 6.48 2 12s4.47 10 9.99 10C17.52 22 22 17.52 22 12S17.52 2 11.99 2zM12 20c-4.42 0-8-3.58-8-8s3.58-8 8-8 8 3.58 8 8-3.58 8-8 8zm.5-13H11v6l5.25 3.15.75-1.23-4.5-2.67z',
     fresh: 'M20 4H4c-1.11 0-1.99.89-1.99 2L2 18c0 1.11.89 2 2 2h16c1.11 0 2-.89 2-2V6c0-1.11-.89-2-2-2zM8.5 15H7.3l-2.55-3.5V15H3.5V9h1.25l2.5 3.5V9H8.5v6zm5-4.74H11v1.12h2.5v1.26H11v1.11h2.5V15h-4V9h4v1.26zm7 3.74c0 .55-.45 1-1 1h-4c-.55 0-1-.45-1-1V9h1.25v4.51h1.13V9.99h1.25v3.51h1.12V9h1.25v5z',
     swap: 'M16 17.01V10h-2v7.01h-3L15 21l4-3.99h-3zM9 3L5 6.99h3V14h2V6.99h3L9 3z',
@@ -1723,17 +1721,21 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
   // The user's AniList account (kept on the server): what they finish here updates their list. ANILIST is
   // { available, connected, name, avatar, expired } from /AioStream/AniList.
   var ANILIST = null;
-  var aniButton = document.getElementById('hdrAniList');
-  function drawAniButton() {
+  var userButton = document.getElementById('btnUser');
+  /** The one picture at the top right: the AniList account's once connected, else the Jellyfin user's. */
+  function drawUserButton() {
     var a = ANILIST || {}, avatar = a.connected && safeUrl(a.avatar);
-    aniButton.classList.toggle('hide', !a.available);
-    aniButton.classList.toggle('expired', !!(a.connected && a.expired));
-    aniButton.innerHTML = avatar ? '<img alt="" src="' + esc(avatar) + '">' : icon('listCheck');
-    aniButton.title = !a.connected ? 'Connect AniList' : a.expired ? 'AniList: sign-in expired' : 'AniList: ' + a.name;
-    aniButton.setAttribute('aria-label', aniButton.title);
+    var pic = avatar || (USER && USER.PrimaryImageTag
+      ? BASE + '/Users/' + encodeURIComponent(USER.Id) + '/Images/Primary?height=80&quality=90&tag=' + encodeURIComponent(USER.PrimaryImageTag) : '');
+    userButton.style.backgroundImage = pic ? 'url("' + pic.replace(/["\\]/g, '\\$&') + '")' : '';
+    userButton.textContent = pic ? '' : ((USER && USER.Name) || '?').charAt(0).toUpperCase();
+    userButton.classList.toggle('aniOn', !!avatar);
+    userButton.classList.toggle('expired', !!(a.connected && a.expired));
+    var who = USER ? USER.Name : 'Jellyfin';
+    userButton.title = !a.available ? who + ' - back to Jellyfin' : a.connected && a.expired ? who + ' - AniList sign-in expired' : who;
   }
   function loadAniList() {
-    return api('/AioStream/AniList').then(function (r) { ANILIST = r; drawAniButton(); }, function () { /* no button */ });
+    return api('/AioStream/AniList').then(function (r) { ANILIST = r; drawUserButton(); }, function () { /* the picture stays a link to Jellyfin */ });
   }
   function aniConnect() {
     var back = new URL(BASE + '/AioStream/AniList/Callback', location.href).href;
@@ -1742,17 +1744,22 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
       try { window.top.location.href = r.url; } catch (e) { location.href = r.url; }
     }, function (err) { toast(err.message); });
   }
-  aniButton.addEventListener('click', function () {
+  // With AniList set up on the server, the picture opens a menu (back to Jellyfin, and AniList); without, it's just the link.
+  userButton.addEventListener('click', function (e) {
     var a = ANILIST || {};
-    var items = !a.connected ? [{ label: 'Connect AniList', secondary: 'Anime you watch here updates your AniList list.', value: 'connect' }]
-      : [a.expired ? { label: 'Reconnect', secondary: 'The sign-in for ' + a.name + ' has expired.', value: 'connect' }
-        : { label: 'Connected as ' + a.name, secondary: 'Episodes you finish here update your list. Opens it on AniList.', value: 'profile' },
-        { label: 'Disconnect', value: 'disconnect' }];
-    listSheet('AniList', items, function (v) {
-      if (v === 'connect') aniConnect();
+    if (!a.available) return;
+    e.preventDefault();
+    var items = [{ label: 'Back to Jellyfin', value: 'jellyfin' }].concat(!a.connected
+      ? [{ label: 'Connect AniList', secondary: 'Anime you watch here updates your AniList list.', value: 'connect' }]
+      : [a.expired ? { label: 'Reconnect AniList', secondary: 'The sign-in for ' + a.name + ' has expired.', value: 'connect' }
+        : { label: 'AniList: ' + a.name, secondary: 'Episodes you finish here update your list. Opens it on AniList.', value: 'profile' },
+        { label: 'Disconnect AniList', value: 'disconnect' }]);
+    listSheet(USER ? USER.Name : 'Account', items, function (v) {
+      if (v === 'jellyfin') { try { window.top.location.href = userButton.href; } catch (err) { location.href = userButton.href; } }
+      else if (v === 'connect') aniConnect();
       else if (v === 'profile') window.open('https://anilist.co/user/' + encodeURIComponent(a.name) + '/animelist', '_blank', 'noopener');
       else if (v === 'disconnect') {
-        api('/AioStream/AniList/Disconnect', { method: 'POST' }).then(function (r) { ANILIST = r; drawAniButton(); toast('AniList disconnected.'); },
+        api('/AioStream/AniList/Disconnect', { method: 'POST' }).then(function (r) { ANILIST = r; drawUserButton(); toast('AniList disconnected.'); },
           function (err) { toast(err.message); });
       }
     });
@@ -1762,7 +1769,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     if (!id || !ANILIST || !ANILIST.connected || ANILIST.expired) return;
     api('/AioStream/AniList/Track?' + qs({ id: id }), { method: 'POST' }).then(function (r) {
       if (r.result === 'updated') toast('AniList: ' + r.title + ' · ' + (r.status === 'COMPLETED' ? 'Completed' : 'Episode ' + r.progress));
-      else if (r.result === 'reconnect') { ANILIST.expired = true; drawAniButton(); toast('Your AniList sign-in has expired: reconnect it from the button at the top.'); }
+      else if (r.result === 'reconnect') { ANILIST.expired = true; drawUserButton(); toast('Your AniList sign-in has expired: reconnect it from your picture at the top.'); }
       else if (r.result === 'error') toast('Couldn\'t update AniList: ' + r.message);
     }, function (err) { toast('Couldn\'t update AniList: ' + err.message); });
   }
@@ -2989,6 +2996,8 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     if (document.hidden) { pushDocs(true); return; }
     if (Date.now() - sync.pulledAt > 60 * 1000) pullDocs().then(function (changed) { if (changed) updateBell(); });
     checkSubs();
+    // The Jellyfin apps may open AniList's sign-in in the phone's browser: the account is saved on the server, so look again.
+    if (ANILIST && ANILIST.available) loadAniList();
   });
   window.addEventListener('pagehide', function () { pushDocs(true); });
 
@@ -3161,6 +3170,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
   // ------------------------------------------------------------------ search panel
   var spEl = document.getElementById('searchPanel'), spScrim = document.getElementById('searchScrim'), spInput = document.getElementById('spInput');
   var searchOpen = false, spTimer = 0, spSeq = 0, spReturn = null;
+  var spShown = 0, spLast = { text: '', types: [], byType: {} };   // the search whose answer is on screen, and that answer
   document.getElementById('spClose').innerHTML = icon('close');
   document.getElementById('spIcon').outerHTML = icon('search');
   function recentSearches() {
@@ -3197,10 +3207,25 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
       if (spReturn && spReturn.isConnected && spReturn !== document.body) spReturn.focus({ preventScroll: true }); else document.activeElement.blur();
     }
   }
+  /** Draws results found for the text `from` (by type). If the box now holds other text (typed since), only those whose name still fits stay, until its own answer comes. */
+  function spPaint(types, byType, pending, from) {
+    var text = spInput.value.trim(), t = text.toLowerCase(), stale = from !== text, html = '';
+    if (!text || !searchOpen) return;   // emptied: panelSearch('') shows the recent searches
+    types.forEach(function (ty) {
+      var list = byType[ty] || [], waiting = stale || pending[ty];
+      if (stale) list = list.filter(function (m) { return String(m.name || '').toLowerCase().indexOf(t) >= 0; });
+      if (!list.length && !waiting) return;
+      html += '<div class="spGroup"><span>' + esc(typeLabel(ty)) + '</span>' + (list.length ? '<span>' + list.length + '</span>' : '') + '</div>' +
+        (list.length ? list.slice(0, 6).map(function (m) { return mRowHtml(m, false); }).join('') : skeletonRows(2));
+    });
+    document.getElementById('spBody').innerHTML = html || (stale ? skeletonRows(5) : '<div class="spHint">Nothing matched “' + esc(text) + '”.</div>');
+  }
   function panelSearch(text) {
     var body = document.getElementById('spBody'), foot = document.getElementById('spFoot'), all = document.getElementById('spAll');
     var my = ++spSeq;
     if (!text) {
+      spShown = my;
+      spLast = { text: '', types: [], byType: {} };
       foot.classList.add('hide');
       var recent = recentSearches();
       body.innerHTML = (recent.length ? '<div class="spGroup"><span>Recent searches</span><button class="hMore" data-clear-recent>Clear</button></div>' +
@@ -3216,21 +3241,18 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     foot.classList.remove('hide');
     all.innerHTML = 'See all results for “' + esc(text) + '”' + icon('chevron');
     all.href = '#/search?' + qs({ q: text });
-    body.innerHTML = skeletonRows(5);
-    searchCatalogs(text, function () { return my === spSeq && searchOpen; }, function (types, byType, pending) {
-      var html = '';
-      types.forEach(function (t) {
-        var list = byType[t];
-        if (!list.length && !pending[t]) return;
-        html += '<div class="spGroup"><span>' + esc(typeLabel(t)) + '</span>' + (list.length ? '<span>' + list.length + '</span>' : '') + '</div>' +
-          (list.length ? list.slice(0, 6).map(function (m) { return mRowHtml(m, false); }).join('') : skeletonRows(2));
-      });
-      body.innerHTML = html || '<div class="spHint">Nothing matched “' + esc(text) + '”.</div>';
+    spPaint(spLast.types, spLast.byType, {}, spLast.text);
+    // An answer to an earlier text is still shown (narrowed) when it comes before this one's; only older ones are dropped.
+    searchCatalogs(text, function () { return my >= spShown && searchOpen; }, function (types, byType, pending) {
+      spShown = my;
+      spLast = { text: text, types: types, byType: byType };
+      spPaint(types, byType, pending, text);
     });
   }
   spInput.addEventListener('input', function () {
     clearTimeout(spTimer);
-    spTimer = setTimeout(function () { panelSearch(spInput.value.trim()); }, 300);
+    if (spInput.value.trim() && spLast.text) spPaint(spLast.types, spLast.byType, {}, spLast.text);   // narrows at once, before the server answers
+    spTimer = setTimeout(function () { panelSearch(spInput.value.trim()); }, 150);
   });
   spInput.addEventListener('keydown', function (e) {
     var text = spInput.value.trim();
@@ -7130,21 +7152,13 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
       CONFIG.catalogs.forEach(function (c) { c.fullName = c.name; c.name = cleanCatalogName(c.name || c.id); });
       USER = res[1];
       renderRail();
+      if (USER) drawUserButton();
       loadAniList();
       // Back from AniList's sign-in (see AniListCallback): say how it went, and take it off the address.
       var aniBack = /[?&]anilist=(\w+)/.exec(location.search);
       if (aniBack) {
         history.replaceState(null, '', location.pathname + location.hash);
-        toast(aniBack[1] === 'connected' ? 'AniList connected: anime you finish here updates your list.' : 'AniList wasn\'t connected. Try again from the AniList button.');
-      }
-      if (USER) {
-        var u = document.getElementById('btnUser');
-        u.title = USER.Name + ' - back to Jellyfin';
-        if (USER.PrimaryImageTag) {
-          u.style.backgroundImage = 'url("' + BASE + '/Users/' + encodeURIComponent(USER.Id) + '/Images/Primary?height=80&quality=90&tag=' + encodeURIComponent(USER.PrimaryImageTag) + '")';
-        } else {
-          u.textContent = (USER.Name || '?').charAt(0).toUpperCase();
-        }
+        toast(aniBack[1] === 'connected' ? 'AniList connected: anime you finish here updates your list.' : 'AniList wasn\'t connected. Try again from your picture at the top.');
       }
       // The user's data from the server first (their progress from other devices), but not waiting long for it.
       var routed = false;
