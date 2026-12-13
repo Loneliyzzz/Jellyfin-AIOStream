@@ -4514,6 +4514,8 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
   /** Picks the play method for the current stream/audio and loads it at time at. */
   function begin(at, forced) {
     var plan = forced || planFor(P.probe, P.stream.filename, P.audioIndex);
+    // Restarts (a stall, an early end, another audio track) don't go back to playing the file as is once that failed.
+    if (!forced && plan.mode === 'direct' && P.tries.direct) plan = { mode: remuxable(P.probe) ? 'remux' : 'transcode' };
     if (plan.mode !== 'direct' && !CONFIG.remux) plan = { mode: 'direct', unsupported: true };
     if (plan.mode === 'transcode' && !CONFIG.transcode) plan = { mode: 'remux', risky: true };
     if (plan.mode === 'direct' && !CONFIG.proxy && !P.stream.url) plan = { mode: 'remux' };
