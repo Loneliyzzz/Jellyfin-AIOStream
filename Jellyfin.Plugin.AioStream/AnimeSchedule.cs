@@ -63,7 +63,7 @@ public sealed class AnimeSchedule
     private const int FranchiseMaxAsks = 6;
 
     private static readonly TimeSpan FranchiseFor = TimeSpan.FromHours(12);
-    private static readonly TimeSpan FranchiseFailedFor = TimeSpan.FromMinutes(5);
+    private static readonly TimeSpan FranchiseFailedFor = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan LinksFor = TimeSpan.FromHours(24);
     private static readonly TimeSpan LinksFailedFor = TimeSpan.FromMinutes(10);
     private static readonly TimeSpan MediaFor = TimeSpan.FromMinutes(30);
@@ -222,7 +222,11 @@ public sealed class AnimeSchedule
         }
         else
         {
-            IReadOnlyList<Link> links = await LinksAsync(key).WaitAsync(ct).ConfigureAwait(false);
+            IReadOnlyList<Link> links = await LinksAsync(key, forSeasons: true).WaitAsync(ct).ConfigureAwait(false);
+            if (_links.TryGetValue(key, out var match) && !match.Ok)
+            {
+                result["retryAfter"] = (int)FranchiseFailedFor.TotalSeconds;
+            }
 
             // An IMDb show starts from the season asked for, else its first TV season (not specials, season 0).
             start = links.Where(l => season is > 0 && l.Season == season).Select(l => (int?)l.AniList).FirstOrDefault()
@@ -241,6 +245,10 @@ public sealed class AnimeSchedule
         }
 
         IReadOnlyList<Entry> franchise = await FranchiseAsync(first).WaitAsync(ct).ConfigureAwait(false);
+        if (_franchises.TryGetValue(first, out var lookup) && !lookup.Ok)
+        {
+            result["retryAfter"] = (int)FranchiseFailedFor.TotalSeconds;
+        }
         // One-episode web specials linked as sequels (One Piece has some) aren't seasons.
         List<Entry> seasons = franchise
             .Where(e => e.Id == first || (e.Format is "TV" or "TV_SHORT" or "ONA" && e.Status is not (null or "NOT_YET_RELEASED") && e.Episodes is not 1))
@@ -256,15 +264,21 @@ public sealed class AnimeSchedule
         var arm = new Dictionary<int, Link?>();
         if (scheme is "kitsu" or "imdb")
         {
-            var tasks = seasons.ToDictionary(e => e.Id, e => LinksAsync("anilist:" + e.Id.ToString(CultureInfo.InvariantCulture)));
+            var tasks = seasons.ToDictionary(e => e.Id, e => LinksAsync("anilist:" + e.Id.ToString(CultureInfo.InvariantCulture), forSeasons: true));
             await Task.WhenAll(tasks.Values).WaitAsync(ct).ConfigureAwait(false);
             foreach (var (aniList, task) in tasks)
             {
                 arm[aniList] = task.Result.FirstOrDefault(l => l.AniList == aniList);
+                if (_links.TryGetValue("anilist:" + aniList.ToString(CultureInfo.InvariantCulture), out var mapping) && !mapping.Ok)
+                {
+                    result["retryAfter"] = (int)FranchiseFailedFor.TotalSeconds;
+                }
             }
         }
 
-        string? IdOf(Entry e) => scheme switch
+        // The requested title already has a usable ID. Do not lose it when
+        // the reverse mapping is missing, unless converting to another scheme.
+        string? IdOf(Entry e) => e.Id == first && key.StartsWith(scheme + ":", StringComparison.Ordinal) ? self : scheme switch
         {
             "anilist" => prefix + ":" + e.Id.ToString(CultureInfo.InvariantCulture),
             "mal" => e.Mal is int mal ? prefix + ":" + mal.ToString(CultureInfo.InvariantCulture) : null,
@@ -909,7 +923,7 @@ public sealed class AnimeSchedule
             return hit.Value(CancellationToken.None);
         }
 
-        var lookup = new Lookup<IReadOnlyList<Entry>>(DateTime.UtcNow, WalkAsync(id));
+        var lookup = new Lookup<IReadOnlyList<Entry>>(DateTime.UtcNow, KeepOnFailure(WalkAsync(id), hit));
         _franchises[id] = lookup;
         if (_franchises.Count > 5000)
         {
@@ -947,13 +961,13 @@ public sealed class AnimeSchedule
             next = next.Take(50).ToList();
             asked.UnionWith(next);
             JsonObject? data = await AniListAsync(RelationsQuery, new JsonObject { ["ids"] = new JsonArray(next.Select(i => (JsonNode)i).ToArray()) }).ConfigureAwait(false);
-            if (data == null)
+            if (data?["Page"]?["media"] is not JsonArray { Count: > 0 } media)
             {
                 return (found.Values.ToList(), false);
             }
 
             var reached = new List<int>();
-            foreach (JsonObject m in (data["Page"]?["media"] as JsonArray ?? []).OfType<JsonObject>())
+            foreach (JsonObject m in media.OfType<JsonObject>())
             {
                 Visit(m, found, reached);
             }
@@ -1136,14 +1150,25 @@ public sealed class AnimeSchedule
         return null;
     }
 
-    private Task<IReadOnlyList<Link>> LinksAsync(string key)
+    // A temporary outage must not replace a working season list or ID mapping
+    // with an empty response. Keep the failure TTL so we still refresh it.
+    private static async Task<(IReadOnlyList<T> Value, bool Ok)> KeepOnFailure<T>(
+        Task<(IReadOnlyList<T> Value, bool Ok)> refresh, Lookup<IReadOnlyList<T>>? previous)
     {
-        if (_links.TryGetValue(key, out var hit) && hit.Fresh(LinksFor, LinksFailedFor))
+        var result = await refresh.ConfigureAwait(false);
+        if (result.Ok || previous == null) return result;
+        var earlier = await previous.Value(CancellationToken.None).ConfigureAwait(false);
+        return earlier.Count > result.Value.Count ? (earlier, false) : result;
+    }
+
+    private Task<IReadOnlyList<Link>> LinksAsync(string key, bool forSeasons = false)
+    {
+        if (_links.TryGetValue(key, out var hit) && hit.Fresh(LinksFor, forSeasons ? FranchiseFailedFor : LinksFailedFor))
         {
             return hit.Value(CancellationToken.None);
         }
 
-        var lookup = new Lookup<IReadOnlyList<Link>>(DateTime.UtcNow, FetchLinksAsync(key));
+        var lookup = new Lookup<IReadOnlyList<Link>>(DateTime.UtcNow, KeepOnFailure(FetchLinksAsync(key), hit));
         _links[key] = lookup;
         if (_links.Count > 5000)
         {

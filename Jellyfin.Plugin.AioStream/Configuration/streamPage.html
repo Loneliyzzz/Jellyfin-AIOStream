@@ -1396,7 +1396,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
   var REDUCED = window.matchMedia ? matchMedia('(prefers-reduced-motion: reduce)') : { matches: false };
   var REVEAL = '.card, .pCard, .lCard, .wCard, .wMore, .mRow, .calRow, .listItem, .noteRow, .noteEmpty, .epRow, .srcRow, .actionSheetItem, .trk, ' +
     '.message, .hEmpty, .sEmpty, .spHint, .spGroup, .spRecent, .rowMessage, .detailImageContainer, .detailLogo, .itemName, .itemMiscInfo, ' +
-    '.mainDetailButtons, .airNote, .sourceRow, .overview, .detailsGroup, .seasonHeader, .wiKicker, .wiTitle, .wiMeta, .wiOverview';
+    '.mainDetailButtons, .airNote, .sourceRow, .overview, .detailsGroup, .wiKicker, .wiTitle, .wiMeta, .wiOverview';
   var KEY_ATTRS = ['data-video', 'data-id', 'data-note', 'data-sub', 'data-src', 'data-i', 'data-anilist', 'id', 'href'];
   /** What an element shows, to know it again when its list is drawn anew: its kind and its title's ID, else its text. */
   function motionKey(el) {
@@ -3563,7 +3563,9 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
       var guide = episodeGuide(m);   // alongside the IMDb show's details, for what those don't cover
       return Promise.resolve(m.__aired && m.__aired.imdb ? borrowDetails(m, m.__aired.imdb) : null).then(function () { return guide; }).then(function (g) {
         if (g) fillFromGuide(m, g);
-        m.__full = true;
+        // A partial catalog preview can stand in for a missing metadata response.
+        // Ask again next time if it didn't contain the show's episodes.
+        m.__full = type === 'movie' || isSeries(m);
         metaCache[key] = m;
         return m;
       });
@@ -3581,6 +3583,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
       if (!m) throw new Error('No details for this title.');
       if (!m.type) m.type = type;
       if (!m.id) m.id = id;
+      if (type !== 'movie') normalizeSeasonNumbers(m);
       return airing.then(function (a) {
         if (a) addAired(m, a, id);
         if (a) numberSeasons(m, a, id);
@@ -3737,6 +3740,20 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     });
   }
   var TVMAZE_CREDIT = '<div class="epCredit">Some episode details from <a href="https://www.tvmaze.com/" target="_blank" rel="noopener noreferrer">TVmaze</a></div>';
+  // Select controls return strings, while episode grouping uses numeric seasons.
+  // Some addons only supply the season in a title:season:episode video ID.
+  function normalizeSeasonNumbers(meta) {
+    (meta.videos || []).forEach(function (v) {
+      if (!v || !v.id) return;
+      var parts = String(v.id).slice(String(meta.id).length).match(/^:(\d+):(\d+)$/);
+      if (parts && String(v.id).startsWith(meta.id)) {
+        if (v.season == null || v.season === '') v.season = +parts[1];
+        if (v.episode == null) v.episode = +parts[2];
+      }
+      if (/^\d+$/.test(v.season)) v.season = +v.season;
+      if (/^\d+$/.test(v.episode)) v.episode = +v.episode;
+    });
+  }
   function episodesOf(meta) {
     var vids = (meta.videos || []).filter(function (v) { return v && v.id; }).slice();
     vids.sort(function (a, b) {
@@ -3871,9 +3888,9 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
       episodesOf(meta).forEach(function (v) { if (own.indexOf(v.season || 0) < 0) own.push(v.season || 0); });
       if (!/^tt\d+$/.test(id) || !(itemSeason > 0) || own.length > 1 || own.indexOf(itemSeason) >= 0) return show();
       var season = itemSeason;
-      relatedSeasons(id, type, season).then(function (items) {
+      relatedSeasons(id, type, season).then(function (result) {
         if (seq !== routeSeq) return;
-        var cur = items.filter(function (r) { return r.current; })[0];
+        var cur = result.items.filter(function (r) { return r.current; })[0];
         if (!cur || cur.id === id) return show();
         history.replaceState(null, '', '#/item?' + qs({ type: cur.type, id: cur.id, from: id, fs: season }));
         route();
@@ -3977,7 +3994,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
       (!series && !soon ? '<div class="sourceRow"><label class="selectLabel">Source<select class="emby-select" id="selSource" aria-busy="true" disabled><option>Finding sources…</option></select></label></div>' : '') +
       (meta.description ? '<p class="overview">' + esc(meta.description) + '</p>' : '') +
       (details.length ? '<div class="detailsGroup">' + details.map(function (d) { return '<div class="label">' + esc(d[0]) + '</div><div>' + esc(d[1]) + '</div>'; }).join('') + '</div>' : '') +
-      (series ? '<div id="seasons"></div>' : '') +
+      (meta.type !== 'movie' ? '<div id="seasons"></div>' : '') +
       '</div>';
     var detail = document.getElementById('detail');
     detail.innerHTML = html;
@@ -3994,10 +4011,10 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
       sb.querySelector('span:last-child').textContent = on ? 'Subscribed' : 'Subscribe';
       toast(!on ? 'Unsubscribed from ' + meta.name + '.' : premiere(meta) ? 'Subscribed. You\'ll get a notification when it premieres.' : 'Subscribed. You\'ll get a notification for each new episode.');
     });
+    if (meta.type !== 'movie') renderSeasons(meta, itemSeason != null ? itemSeason : up ? up.video.season : null);
     if (soon) {
       // Nothing to play or find sources for yet.
     } else if (series) {
-      renderSeasons(meta, itemSeason != null ? itemSeason : up ? up.video.season : null);
       document.getElementById('btnPlay').addEventListener('click', function () {
         if (!up) return toast('No episodes have aired yet.');
         play(Object.assign({}, info, episodeInfo(meta, up.video)), { startAt: up.resume > 30 ? up.resume : 0 });
@@ -4080,24 +4097,47 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
       video: v
     };
   }
+  // Both episode lists use local seasons immediately. Specials are not a second
+  // regular season and must not suppress a lookup for separately listed titles.
+  function seasonChoices(seasons, related) {
+    function local(n, label) { return { season: n, label: label || (n === 0 ? 'Specials' : 'Season ' + n) }; }
+    if (!related || !related.length) return seasons.map(function (n) { return local(n); });
+    var choices = related.map(function (r, index) {
+      var label = r.label || r.title || 'Season ' + (index + 1);
+      return r.current ? local(seasons[0], label) : { title: r, label: label };
+    });
+    if (seasons.length > 1) choices.push(local(0));
+    return choices;
+  }
+  function loadSeasonChoices(meta, seasons, preferred, visible, update) {
+    if (seasons.filter(function (s) { return s > 0; }).length > 1) return;
+    function check(retry) {
+      if (!visible()) return;
+      relatedSeasons(meta.id, meta.type, preferred || seasons[0]).then(function (result) {
+        if (!visible()) return;
+        if (result.items.some(function (r) { return r.current; })) update(seasonChoices(seasons, result.items));
+        else if (retry && result.retryAfter) setTimeout(function () { check(false); }, result.retryAfter * 1000);
+      });
+    }
+    check(true);
+  }
   function renderSeasons(meta, preferSeason) {
     // Only what's out, and under it a hollow row for the next episode while the show is airing.
     var eps = airedOnly(meta), up = upcomingEpisode(meta);
     var seasons = seasonsWith(meta, up);
     var current = seasons.indexOf(preferSeason) >= 0 ? preferSeason : seasons[0];
     var box = document.getElementById('seasons');
-    var related = null;   // the show's other seasons, when the metadata has each season as its own title
+    var choices = seasonChoices(seasons);
     function headHtml() {
-      if (related) {
-        return '<div class="seasonHeader"><h2>Seasons</h2><div>' + related.map(function (r) {
-          return '<a class="chip' + (r.current ? ' active' : '') + '" href="' + esc('#/item?' + qs({ type: r.type, id: r.id })) + '"' +
-            ' title="' + esc((r.title || '') + (r.year ? ' (' + r.year + ')' : '') + (r.episodes ? ' · ' + r.episodes + ' episodes' : '')) + '"' +
-            (r.current ? ' aria-current="page"' : '') + '>' + esc(r.label || r.title || '') + '</a>';
-        }).join('') + '</div></div>';
-      }
-      return '<div class="seasonHeader"><h2>' + (seasons.length > 1 ? 'Seasons' : (current === 0 ? 'Specials' : 'Episodes')) + '</h2>' +
-        (seasons.length > 1 ? '<div>' + seasons.map(function (s) {
-          return '<button class="chip' + (s === current ? ' active' : '') + '" data-season="' + s + '">' + (s === 0 ? 'Specials' : 'Season ' + s) + '</button>';
+      if (!choices.length) return '';
+      return '<div class="seasonHeader"><h2>' + (choices.length > 1 ? 'Seasons' : (current === 0 ? 'Specials' : 'Episodes')) + '</h2>' +
+        (choices.length > 1 ? '<div>' + choices.map(function (choice) {
+          var r = choice.title, label = esc(choice.label);
+          if (r) return '<a class="chip" href="' + esc('#/item?' + qs({ type: r.type, id: r.id })) + '"' +
+            ' title="' + esc((r.title || '') + (r.year ? ' (' + r.year + ')' : '') + (r.episodes ? ' · ' + r.episodes + ' episodes' : '')) + '">' + label + '</a>';
+          var active = choice.season === current;
+          return '<button class="chip' + (active ? ' active' : '') + '" aria-pressed="' + active + '"' +
+            (choice.season == null ? ' disabled' : ' data-season="' + esc(choice.season) + '"') + '>' + label + '</button>';
         }).join('') + '</div>' : '') + '</div>';
     }
     function draw() {
@@ -4135,11 +4175,11 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
         (d.text ? '<div class="listItemOverview">' + esc(d.text) + '</div>' : '') + '</div></div>';
     }
     draw();
-    if (seasons.length <= 1) relatedSeasons(meta.id, meta.type, preferSeason > 0 ? preferSeason : current).then(function (items) {
-      if (!items.length || !box.isConnected) return;
-      related = items;
+    loadSeasonChoices(meta, seasons, preferSeason, function () { return box.isConnected; }, function (items) {
+      choices = items;
       var head = box.querySelector('.seasonHeader');
       if (head) head.outerHTML = headHtml();
+      else box.insertAdjacentHTML('afterbegin', headHtml());
     });
     box.addEventListener('click', function (e) {
       var chip = e.target.closest('[data-season]');
@@ -4169,23 +4209,41 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     });
   }
   /**
-   * An anime's seasons when its metadata (MyAnimeList, Kitsu, AniList IDs) has one title per season; [] if not.
+   * An anime's seasons when its metadata (MyAnimeList, Kitsu, AniList IDs) has one title per season.
    * An IMDb title (one played before, say) gets its seasons as the user's kind of ID, opened at `season`.
    * Each has the meta type to open it with.
    */
   var relatedCache = {};
   function relatedSeasons(id, type, season) {
-    if (!/^(?:tt\d+|(?:mal|myanimelist|kitsu|anilist):\d+)$/i.test(id || '')) return Promise.resolve([]);
+    if (!/^(?:tt\d+|(?:mal|myanimelist|kitsu|anilist):\d+)$/i.test(id || '')) return Promise.resolve({ items: [] });
     var imdb = /^tt/.test(id);
     return (imdb ? showsLoaded() : Promise.resolve()).then(function () {
-      var scheme = imdb ? idScheme() : null, key = id + '|' + (scheme ? scheme.prefix : '') + '|' + (imdb && season > 0 ? season : '');
+      var scheme = imdb ? idScheme() : null, key = type + '|' + id + '|' + (scheme ? scheme.prefix : '') + '|' + (imdb && season > 0 ? season : '');
       var hit = relatedCache[key];
-      if (hit && Date.now() - hit.at < 30 * 60 * 1000) return hit.p;
+      if (hit && Date.now() - hit.at < 30 * 60 * 1000) {
+        if (!hit.items) return hit.p;
+        return { items: hit.items.map(function (r) { return Object.assign({}, r, { current: r.id === id }); }) };
+      }
+      function missing(retryAfter) {
+        // A sibling lookup may have filled our cache while this request was pending.
+        if (relatedCache[key] && relatedCache[key].items) return relatedSeasons(id, type, season);
+        delete relatedCache[key];
+        return { items: [], retryAfter: retryAfter };
+      }
       var p = api('/AioStream/Related?' + qs({ id: id, as: scheme && scheme.prefix, season: imdb && season > 0 ? season : null })).then(function (r) {
         var items = (r && r.items) || [];
         items.forEach(function (x) { x.type = scheme && !/^tt/.test(x.id) ? scheme.type : type; });
-        return items.length > 1 ? items : [];
-      }, function () { delete relatedCache[key]; return []; });
+        // Keep the whole selector when following a season link, even if a
+        // second provider lookup would time out or return a partial result.
+        if (items.length < 2) return missing(r && r.retryAfter);
+        items.forEach(function (target) {
+          if (/^tt/.test(target.id)) return;
+          var siblingKey = target.type + '|' + target.id + '||';
+          if (siblingKey === key) return;
+          relatedCache[siblingKey] = { at: Date.now(), items: items };
+        });
+        return { items: items };
+      }, function () { return missing(3); });
       relatedCache[key] = { at: Date.now(), p: p };
       return p;
     });
@@ -4376,8 +4434,6 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
   })();
   var probeVideo = document.createElement('video');
   function canPlay(mime) { try { return !!probeVideo.canPlayType(mime); } catch (e) { return false; } }
-  // Keep the existing macOS Firefox workaround for HEVC freezes after seeking.
-  var blockHevc = /Firefox\//.test(navigator.userAgent) && /Macintosh|Mac OS X/.test(navigator.userAgent);
   // Apple's players (Safari, every browser on iOS, the Jellyfin iOS app) play MP4 only when they can request it by
   // byte range, which a stream the server is still writing can't offer: they get repackaged streams as HLS.
   // localStorage aioStream.hls = 1 or 0 turns that on or off whatever the browser.
@@ -4427,7 +4483,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
   function videoOk(v, format) {
     if (!v) return true;
     var codec = videoCodec(v);
-    if (!codec || (v.codec === 'hevc' && blockHevc)) return false;
+    if (!codec) return false;
     var mime = videoMime(v, format);
     var rejected = rejectedFormats.get(v);
     if (rejected && rejected.has(mime)) return false;
@@ -5557,13 +5613,13 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     sizeObserver.observe(playerEl);
     if (osdBottomEl) sizeObserver.observe(osdBottomEl);
   }
-  function playEpisode(v) {
+  function playEpisode(v, selectedMeta) {
     if (!P) return;
-    var meta = P.info.meta;
+    var meta = selectedMeta || P.info.meta;
     var e = watchEntry(meta.type, meta.id, v.id);
     var info = Object.assign(baseInfo(meta), episodeInfo(meta, v));
     // The sources prepareNext found (their tickets are the ones the server has opened); asked for again if they failed.
-    var ready = P.prepared && P.prepared.videoId === v.id ? P.prepared.promise.then(function (r) {
+    var ready = meta === P.info.meta && P.prepared && P.prepared.videoId === v.id ? P.prepared.promise.then(function (r) {
       return r.streams.length ? r : loadStreams(info.type, info.streamId);
     }, function () { return loadStreams(info.type, info.streamId); }) : null;
     play(info, { startAt: e && !e.played && e.pos > 30 ? e.pos : 0, streamsPromise: ready });
@@ -5896,7 +5952,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
   });
 
   // Beside the player: the show's episodes (a season at a time), or a movie's sources.
-  var side = { metaId: null, season: 0, filter: '' };
+  var side = {};
   function renderWatchSide() {
     var info = P.info, meta = info.meta, box = $('wSide');
     if (!(meta && isSeries(meta))) {
@@ -5911,18 +5967,27 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
       return;
     }
     var seasons = seasonsWith(meta, upcomingEpisode(meta));
-    if (side.metaId !== meta.id) side = { metaId: meta.id, season: 0, filter: '' };
-    side.season = info.video ? (info.video.season || 0) : seasons[0];
+    side = { meta: meta, choices: seasonChoices(seasons), filter: '', season: info.video ? (info.video.season || 0) : seasons[0] };
     box.innerHTML = '<div class="sideHead"><div class="sideHeadRow"><h2>Episodes</h2>' +
-      (seasons.length > 1 ? '<select class="sideSeason" id="wSeason" aria-label="Season">' + seasons.map(function (n) {
-        return '<option value="' + n + '"' + (n === side.season ? ' selected' : '') + '>' + (n === 0 ? 'Specials' : 'Season ' + n) + '</option>';
-      }).join('') + '</select>' : '<span class="sideCount" id="wCount"></span>') + '</div>' +
+      seasonMenu() + '</div>' +
       '<div class="sideSearch">' + icon('search') + '<input type="search" id="wFilter" placeholder="Filter episodes…" aria-label="Filter episodes" autocomplete="off" value="' + esc(side.filter) + '"></div></div>' +
       '<div class="sideList" id="wList" role="list"></div>';
     drawEpisodes(true);
+    var browsing = side;
+    loadSeasonChoices(meta, seasons, side.season, function () { return P && P.info === info && browsing === side; }, function (items) {
+      side.choices = items;
+      ($('wSeason') || $('wCount')).outerHTML = seasonMenu();
+    });
+  }
+  function seasonMenu() {
+    if (side.choices.length < 2) return '<span class="sideCount" id="wCount"></span>';
+    return '<select class="sideSeason" id="wSeason" aria-label="Season">' + side.choices.map(function (choice, index) {
+      var selected = choice.title ? choice.title.id === side.meta.id : side.meta === P.info.meta && choice.season === side.season;
+      return '<option value="' + index + '"' + (selected ? ' selected' : '') + '>' + esc(choice.label) + '</option>';
+    }).join('') + '</select>';
   }
   function drawEpisodes(toCurrent) {
-    var meta = P.info.meta, w = loadWatch(), q = side.filter.trim().toLowerCase().replace(/^(ep|episode)\s*/, '');
+    var meta = side.meta, w = loadWatch(), q = side.filter.trim().toLowerCase().replace(/^(ep|episode)\s*/, '');
     var list = airedOnly(meta).filter(function (v) { return (v.season || 0) === side.season; });
     var shown = list.filter(function (v) { return !q || String(v.episode) === q || epTitle(v).toLowerCase().indexOf(q) >= 0; });
     var count = $('wCount');
@@ -5932,7 +5997,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     el.innerHTML = (shown.length ? shown.map(function (v) {
       var e = w[meta.type + '|' + meta.id + '|' + v.id];
       var pct = e && !e.played && e.dur ? e.pos / e.dur : 0;
-      var current = v.id === P.info.videoId;
+      var current = meta.id === P.info.meta.id && v.id === P.info.videoId;
       var thumb = safeUrl(v.thumbnail);
       var d = v.released ? new Date(v.released) : null, bits = [];
       if (d && !isNaN(d)) bits.push(aired(v) ? d.toLocaleDateString([], { year: 'numeric', month: 'short', day: 'numeric' }) : 'Airs ' + d.toLocaleDateString([], { month: 'short', day: 'numeric' }));
@@ -5969,10 +6034,29 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     });
   }
   $('wSide').addEventListener('change', function (e) {
-    if (e.target.id !== 'wSeason') return;
-    side.season = +e.target.value;
-    drawEpisodes(false);
-    $('wList').scrollTop = 0;
+    if (!P || e.target.id !== 'wSeason') return;
+    var menu = e.target, choice = side.choices[+menu.value], target = choice.title;
+    var request = side.request = {};
+    side.filter = $('wFilter').value = '';
+    function show(meta, season) {
+      side.meta = meta;
+      side.season = season;
+      $('wFilter').disabled = false;
+      drawEpisodes(false);
+      $('wList').scrollTop = 0;
+    }
+    if (!target) return show(P.info.meta, choice.season);
+    $('wFilter').disabled = true;
+    $('wList').innerHTML = skeletonRows(4);
+    loadMeta(target.type, target.id).then(function (meta) {
+      if (!P || side.request !== request || !menu.isConnected) return;
+      show(meta, seasonsWith(meta, upcomingEpisode(meta))[0]);
+    }, function (err) {
+      if (!P || side.request !== request || !menu.isConnected) return;
+      menu.outerHTML = seasonMenu();
+      show(side.meta, side.season);
+      toast(err.message);
+    });
   });
   $('wSide').addEventListener('input', function (e) {
     if (e.target.id !== 'wFilter') return;
@@ -5985,10 +6069,10 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     if (src) return switchSource(+src.getAttribute('data-src'));
     var row = e.target.closest('.epRow');
     if (!row || row.classList.contains('current') || row.classList.contains('upcoming')) return;
-    var v = episodesOf(P.info.meta).filter(function (x) { return x.id === row.getAttribute('data-video'); })[0];
+    var v = episodesOf(side.meta).filter(function (x) { return x.id === row.getAttribute('data-video'); })[0];
     if (!v) return;
     if (!aired(v)) return toast('This episode hasn\'t aired yet.');
-    playEpisode(v);
+    playEpisode(v, side.meta);
   });
 
   $('oAudio').addEventListener('click', function () { openTrackPanel('audio'); });

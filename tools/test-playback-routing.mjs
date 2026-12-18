@@ -23,6 +23,7 @@ const profiles = [
   { name: 'Android WebView', app: true },
   { name: 'macOS Safari', apple: true, hevc: true },
   { name: 'macOS Firefox', firefox: true, hevc: true },
+  { name: 'macOS Firefox without HEVC', firefox: true },
   { name: 'macOS Chrome without MKV', hevc: true }
 ];
 let count = 0;
@@ -74,7 +75,11 @@ for (const profile of profiles) {
   await check('MKV', copy);
   await check('DTS audio', 'remux', { audio: 'dts' });
   await check('H264 High 10', 'transcode', { depth: 10 });
-  await check('HEVC', hevc && !firefox ? copy : 'transcode', { codec: 'hevc' });
+  await check('HEVC', hevc ? copy : 'transcode', { codec: 'hevc' });
+  if (firefox) {
+    await check('HEVC MP4', hevc ? 'direct' : 'transcode', { codec: 'hevc', container: 'mp4' });
+    await check('HEVC Main 10 MKV', hevc ? 'remux' : 'transcode', { codec: 'hevc', depth: 10 });
+  }
   await check('unsupported AV1', 'transcode', { codec: 'av1' });
   if (apple) {
     storage.set(ctx.hevcFailureKey({ codec: 'hevc' }), '1');
