@@ -4339,18 +4339,8 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
   })();
   var probeVideo = document.createElement('video');
   function canPlay(mime) { try { return !!probeVideo.canPlayType(mime); } catch (e) { return false; } }
-  var SUPPORT = {
-    // Firefox on macOS freezes HEVC's picture (the sound plays on) after any seek, including the one it makes itself
-    // when resuming a video paused for 5 s (media.dormant-on-pause-timeout-ms): it's converted there instead.
-    hevc: (canPlay('video/mp4; codecs="hvc1.1.6.L120.90"') || canPlay('video/mp4; codecs="hev1.1.6.L120.90"')) &&
-      !(/Firefox\//.test(navigator.userAgent) && /Macintosh|Mac OS X/.test(navigator.userAgent)),
-    av1: canPlay('video/mp4; codecs="av01.0.08M.08"'),
-    vp9: canPlay('video/webm; codecs="vp9"'),
-    ac3: canPlay('audio/mp4; codecs="ac-3"'),
-    eac3: canPlay('audio/mp4; codecs="ec-3"'),
-    flac: canPlay('audio/mp4; codecs="flac"') || canPlay('audio/flac'),
-    opus: canPlay('audio/webm; codecs="opus"') || canPlay('audio/mp4; codecs="opus"')
-  };
+  // Keep the existing macOS Firefox workaround for HEVC freezes after seeking.
+  var blockHevc = /Firefox\//.test(navigator.userAgent) && /Macintosh|Mac OS X/.test(navigator.userAgent);
   // Apple's players (Safari, every browser on iOS, the Jellyfin iOS app) play MP4 only when they can request it by
   // byte range, which a stream the server is still writing can't offer: they get repackaged streams as HLS.
   // localStorage aioStream.hls = 1 or 0 turns that on or off whatever the browser.
@@ -4358,43 +4348,133 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     try { var o = localStorage.getItem('aioStream.hls'); if (o === '1' || o === '0') return o === '1'; } catch (e) { /* ignore */ }
     return /Apple/.test(navigator.vendor || '') && canPlay('application/vnd.apple.mpegurl');
   })();
-  function videoOk(v) {
+  // Match the source profile and level, including Main 10, instead of asking about one 8-bit sample.
+  function videoCodec(v) {
+    if (!v) return '';
+    var profile = v.profile || '', depth = v.bitDepth || 8, level = v.level;
+    if ((depth !== 8 && depth !== 10) || /4:2:2|4:4:4|RExt|Professional/i.test(profile) ||
+        /yuv[aj]?(422|444)|^gbr|^p[24]\d\d/.test(v.pixFmt || '')) return '';
+    var uhd = v.width > 1920 || v.height > 1088;
+    var fast = v.frameRate > 30;
+    switch (v.codec) {
+      case 'h264':
+        if (depth > 8 || /10/.test(profile)) return '';
+        var avc = /baseline/i.test(profile) ? '42E0' : /^main$/i.test(profile) ? '4D40' : '6400';
+        return 'avc1.' + avc + (level > 0 && level <= 62 ? level : 31).toString(16).padStart(2, '0').toUpperCase();
+      case 'hevc':
+        var main10 = depth > 8 || /main\s*10/i.test(profile);
+        if (!(level > 0 && level <= 186)) level = uhd ? (fast ? 153 : 150) : (fast ? 123 : 120);
+        return 'hvc1.' + (main10 ? '2.4' : '1.6') + '.L' + level + '.90';
+      case 'av1':
+        if (/high/i.test(profile)) return '';
+        if (!(level != null && level >= 0 && level <= 23)) level = (uhd ? 12 : 8) + (fast ? 1 : 0);
+        return 'av01.0.' + String(level).padStart(2, '0') + 'M.' + (depth > 8 ? '10' : '08');
+      case 'vp9':
+        if (/profile\s*[13]/i.test(profile)) return '';
+        var vp10 = depth > 8 || /profile\s*2/i.test(profile);
+        if (!(level >= 10 && level <= 62)) level = (uhd ? 50 : 40) + (fast ? 1 : 0);
+        return 'vp09.' + (vp10 ? '02' : '00') + '.' + level + (vp10 ? '.10' : '.08');
+      case 'vp8': return depth === 8 ? 'vp8' : '';
+      default: return '';
+    }
+  }
+  function videoMime(v, format) {
+    var codec = videoCodec(v);
+    // A direct MP4 retains its tag. The server always writes hvc1 when copying HEVC.
+    if (format === 'original' && v.codec === 'hevc' &&
+        (v.tag === 'hev1' || (!v.tag && !canPlay('video/mp4; codecs="' + codec + '"')))) {
+      codec = codec.replace(/^hvc1/, 'hev1');
+    }
+    return 'video/' + (format === 'webm' ? 'webm' : 'mp4') + '; codecs="' + codec + '"';
+  }
+  function videoOk(v, format) {
     if (!v) return true;
-    if (v.codec === 'h264') return (v.bitDepth || 8) <= 8 && !/10|4:4:4|4:2:2/.test(v.profile || '');
-    if (v.codec === 'hevc') return SUPPORT.hevc;
-    if (v.codec === 'av1') return SUPPORT.av1;
-    if (v.codec === 'vp9' || v.codec === 'vp8') return SUPPORT.vp9;
-    return false;
+    var codec = videoCodec(v);
+    if (!codec || (v.codec === 'hevc' && blockHevc)) return false;
+    var mime = videoMime(v, format);
+    var rejected = rejectedFormats.get(v);
+    if (rejected && rejected.has(mime)) return false;
+    if (format === 'webm') {
+      if (!/^(vp8|vp9|av1)$/.test(v.codec)) return false;
+      return canPlay(mime) || (codec.indexOf('vp09.00.') === 0 && canPlay('video/webm; codecs="vp9"'));
+    }
+    if (v.codec === 'vp8') return false;
+    return canPlay(mime);
   }
-  function audioOk(a) {
+
+  // Only explicit negative reports override the MIME checks. An absent API, an unrecognised
+  // configuration or a slow reply must not block playback. Keep results local to the probed file.
+  var rejectedFormats = new WeakMap(), capabilityChecks = new WeakMap();
+  function checkVideoCapabilities(probe) {
+    var v = probe && probe.video, api = navigator.mediaCapabilities;
+    if (!v || !api || !api.decodingInfo || !v.width || !v.height || !v.frameRate || !probe.bitrate ||
+        !(v.hdr || v.bitDepth > 8 || v.width > 1920 || v.height > 1088)) return Promise.resolve(probe);
+    if (capabilityChecks.has(v)) return capabilityChecks.get(v);
+    var formats = ['original', 'remux'];
+    if (/matroska|webm/.test(probe.container)) formats.push('webm');
+    var types = new Set();
+    formats.forEach(function (format) {
+      if (videoOk(v, format)) types.add(videoMime(v, format));
+    });
+    if (!types.size) return Promise.resolve(probe);
+    var rejected = new Set();
+    var checks = Array.from(types, function (mime) {
+      var config = { contentType: mime, width: v.width, height: v.height, bitrate: probe.bitrate, framerate: v.frameRate };
+      if (v.range === 'PQ' || v.range === 'HLG') config.transferFunction = v.range.toLowerCase();
+      if (v.primaries === 'bt2020') config.colorGamut = 'rec2020';
+      return Promise.resolve().then(function () {
+        return api.decodingInfo({ type: 'file', video: config });
+      }).then(function (answer) {
+        if (answer.supported === false) rejected.add(mime);
+      }).catch(function () { return null; });
+    });
+    var timer;
+    var timeout = new Promise(function (resolve) { timer = setTimeout(function () { resolve([]); }, 250); });
+    var done = Promise.race([Promise.all(checks), timeout]).then(function () {
+      clearTimeout(timer);
+      if (rejected.size) {
+        // Snapshot completed checks. Late answers must not change the route during playback.
+        rejectedFormats.set(v, new Set(rejected));
+        log('browser rejected video configuration', Array.from(rejected).join(', '), v.range || '', v.width + 'x' + v.height);
+      }
+      return probe;
+    });
+    capabilityChecks.set(v, done);
+    return done;
+  }
+  function audioOk(a, format) {
     if (!a) return true;
-    var c = a.codec;
-    return c === 'aac' || c === 'mp3' || (c === 'opus' && SUPPORT.opus) || (c === 'flac' && SUPPORT.flac) || c === 'vorbis' ||
-      (c === 'ac3' && SUPPORT.ac3) || (c === 'eac3' && SUPPORT.eac3);
+    var codec = audioCodec(a);
+    if (!codec) return false;
+    if (format === 'webm' && a.codec !== 'opus' && a.codec !== 'vorbis') return false;
+    return canPlay('audio/' + format + '; codecs="' + codec + '"');
   }
-  var CODEC_STRINGS = {
-    h264: 'avc1.64001F', hevc: 'hvc1.1.6.L120.90', av1: 'av01.0.08M.08', vp9: 'vp09.00.10.08', vp8: 'vp8',
+  function audioCodec(a) {
+    if (a.codec === 'aac') {
+      if (/HE-AACv2/i.test(a.profile)) return 'mp4a.40.29';
+      if (/HE-AAC/i.test(a.profile)) return 'mp4a.40.5';
+    }
+    return AUDIO_CODECS[a.codec];
+  }
+  var AUDIO_CODECS = {
     aac: 'mp4a.40.2', mp3: 'mp3', opus: 'opus', vorbis: 'vorbis', flac: 'flac', ac3: 'ac-3', eac3: 'ec-3'
   };
   /** Whether the browser says it can play this Matroska file's video and (default) audio as they are. */
   function mkvPlayable(probe) {
     var v = probe.video, a = (probe.audio || []).filter(function (x) { return x.index === defaultAudio(probe); })[0];
-    var codecs = [v && CODEC_STRINGS[v.codec], a && CODEC_STRINGS[a.codec]];
+    var codecs = [videoCodec(v), a && audioCodec(a)];
     if (!codecs[0] || (a && !codecs[1])) return false;
     try { return probeVideo.canPlayType('video/x-matroska; codecs="' + codecs.filter(Boolean).join(', ') + '"') === 'probably'; } catch (e) { return false; }
   }
-  function containerOk(probe, filename) {
-    var c = probe.container || '';
-    if (/mp4|mov/.test(c)) return true;
-    if (/webm/.test(c) && /\.webm$/i.test(filename || '')) return true;
-    if (/matroska|webm/.test(c)) {
-      var v = probe.video;
-      // WebM-style Matroska (VP9/AV1 + Opus/Vorbis) opens everywhere.
-      if (!!v && (v.codec === 'vp9' || v.codec === 'av1' || v.codec === 'vp8') && (probe.audio || []).every(function (a) { return a.codec === 'opus' || a.codec === 'vorbis'; })) return true;
-      // Newer Chrome also plays MKV with H.264/HEVC and AAC etc. itself: no ffmpeg, so it starts much sooner.
-      return mkvPlayable(probe);
+  function containerOk(probe, filename, audio) {
+    var c = probe.container || '', v = probe.video;
+    if (/mp4|mov/.test(c)) return videoOk(v, 'original') && audioOk(audio, 'mp4');
+    if (!/matroska|webm/.test(c)) return false;
+    // ffprobe reports "matroska,webm" for either. A .mkv still needs Matroska support.
+    if (c === 'webm' || /\.webm$/i.test(filename || '')) {
+      return videoOk(v, 'webm') && audioOk(audio, 'webm');
     }
-    return false;
+    return videoOk(v, 'remux') && mkvPlayable(probe);
   }
   function defaultAudio(probe) {
     var list = (probe && probe.audio) || [];
@@ -4415,10 +4495,9 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     var limit = bitrateLimit();
     if (limit && probe.bitrate > limit * 1.05 && CONFIG.transcode) return { mode: 'transcode', bitrate: limit };
     var audio = (probe.audio || []).filter(function (a) { return a.index === audioIndex; })[0];
-    var vOk = videoOk(probe.video);
-    var direct = vOk && audioOk(audio) && containerOk(probe, filename) && (audioIndex === defaultAudio(probe) || (probe.audio || []).length <= 1);
+    var direct = containerOk(probe, filename, audio) && (audioIndex === defaultAudio(probe) || (probe.audio || []).length <= 1);
     if (direct) return { mode: 'direct' };
-    if (vOk && remuxable(probe)) return { mode: 'remux' };
+    if (remuxable(probe)) return { mode: 'remux' };
     return { mode: 'transcode' };
   }
 
@@ -4654,7 +4733,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
       P.plan = { mode: 'direct', early: true };
       setSource(s.url, 'direct', 0, at);
     }
-    probeP.then(function (probe) {
+    probeP.then(checkVideoCapabilities).then(function (probe) {
       if (!P || P.seq !== my || P.stream !== s) return;
       if (probe && probe.unavailable) {
         P.probing = false;
@@ -4772,7 +4851,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
             if (j && j.repeats >= 10) {
               log('the player asked for the same HLS segment ' + j.repeats + ' times in a row: it can\'t play this ' + (j.ts ? 'MPEG-TS' : 'MP4') + ' stream');
               if (!j.ts && P.probe && P.probe.video && P.probe.video.codec === 'hevc') {
-                try { localStorage.setItem(HEVC_HLS_KEY, '1'); } catch (e) { /* ignore */ }
+                try { localStorage.setItem(hevcFailureKey(P.probe.video), '1'); } catch (e) { /* ignore */ }
               }
               return onMediaError('Your device can\'t play this stream.');
             }
@@ -4781,12 +4860,19 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
       }, 1500);
     })();
   }
-  // HEVC repackaged as HLS that this device's player couldn't play: later ones are converted straight away. The key
-  // names the MP4 layout the server writes, so a new layout gets a new try.
-  var HEVC_HLS_KEY = 'aioStream.hevcHlsFails.3';
+  // A failed Main 10 HDR stream must not disable ordinary 8-bit HEVC on this device.
+  var HEVC_HLS_KEY = 'aioStream.hevcHlsFails.4.';
+  function hevcFailureKey(v) {
+    return HEVC_HLS_KEY + videoCodec(v) + '.' + (v.range || (v.hdr ? 'HDR' : 'SDR'));
+  }
   function remuxable(probe) {
-    if (!HLS || !probe || !probe.video || probe.video.codec !== 'hevc') return true;
-    try { return localStorage.getItem(HEVC_HLS_KEY) !== '1'; } catch (e) { return true; }
+    var v = probe && probe.video;
+    if (!v) return true;
+    if (!videoOk(v, 'remux')) return false;
+    if (!HLS || v.codec === 'h264') return true;
+    // HlsAsTs only packages H.264 in TS and HEVC in fragmented MP4 for Apple playback.
+    if (v.codec !== 'hevc') return false;
+    try { return localStorage.getItem(hevcFailureKey(v)) !== '1'; } catch (e) { return true; }
   }
   /** Tells the server an HLS stream is no longer needed (it also stops by itself once nothing asks for it). */
   function stopHls(id) {
@@ -4920,10 +5006,10 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     var at = P.pendingSeek || absTime() || P.startAt || 0;
     var plan = P.plan || { mode: 'direct' };
     P.tries[plan.mode] = true;
-    if (CONFIG.remux && plan.mode === 'direct' && !P.tries.remux && (!P.probe || videoOk(P.probe.video) && remuxable(P.probe))) return begin(at, { mode: 'remux' });
+    if (CONFIG.remux && plan.mode === 'direct' && !P.tries.remux && remuxable(P.probe)) return begin(at, { mode: 'remux' });
     if (CONFIG.transcode && !P.tries.transcode && plan.mode !== 'transcode') return begin(at, { mode: 'transcode' });
     // Converting only to fit the bitrate limit failed: playing the original beats not playing at all.
-    if (plan.bitrate && CONFIG.remux && !P.tries.remux && P.probe && videoOk(P.probe.video)) return begin(at, { mode: 'remux' });
+    if (plan.bitrate && CONFIG.remux && !P.tries.remux && P.probe && remuxable(P.probe)) return begin(at, { mode: 'remux' });
     fail(reason || 'Your browser can\'t play this source.', {});
   }
   video.addEventListener('error', function () {
@@ -4972,20 +5058,13 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     updatePlayButton();
     scheduleHide();
   });
-  /**
-   * Starting fast can mean the picture is there before the subtitles: then it waits on its first frame for the
-   * lines at that point (the video keeps loading meanwhile), and for libass to have drawn that frame (its
-   * fonts loaded: asked to draw it here, as a paused video reports no frames). Plain lines stand in if libass
-   * takes past SUB_WAIT_STYLED. When the browser opened the file before the server had read it, that includes
-   * waiting for the file info, as long as the viewer's settings will likely turn subtitles on: which track to
-   * show is known only then. Not forever: past SUB_WAIT_LINES it plays with what there is.
-   */
-  var SUB_WAIT_LINES = 12000, SUB_WAIT_STYLED = 5000;
+  // Start with plain cues while libass prepares styled text.
+  var SUB_WAIT_LINES = 2000;
   function holdForSubtitles() {
     if (P.subGate) return false;
     P.subGate = true;
-    if (subtitleState(absTime()) === 2) return false;
-    var my = P.seq, started = P.loadStarted, since = Date.now(), plainSince = 0;
+    if (subtitleState(absTime())) return false;
+    var my = P.seq, started = P.loadStarted, since = Date.now();
     P.holding = true;
     try { video.pause(); } catch (e) { /* ignore */ }
     setStatus('Loading subtitles…', true);
@@ -4994,9 +5073,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
       // The viewer pressed play: theirs to decide.
       if (!video.paused) { P.holding = false; return; }
       var now = Date.now(), waited = now - since, state = subtitleState(absTime());
-      if (state === 1 && !plainSince) plainSince = now;
-      if (state === 1) drawHeldFrame();
-      if (state === 2 || (state === 1 && now - plainSince >= SUB_WAIT_STYLED) || waited >= SUB_WAIT_LINES) {
+      if (state || waited >= SUB_WAIT_LINES) {
         P.holding = false;
         log('waited ' + (waited / 1000).toFixed(1) + ' s for subtitles: ' + (state === 2 ? 'ready' : state === 1 ? 'plain lines (libass still starting)' :
           P.probing ? 'the file info isn\'t in yet, playing without' : 'not there yet, playing without'));
@@ -5009,12 +5086,6 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
       setTimeout(check, 100);
     })();
     return true;
-  }
-  /** libass draws when the video reports a frame, which a video held paused doesn't: it's asked to draw this one. */
-  function drawHeldFrame() {
-    var x = ix;
-    if (!x || !x.layerReady || !x.layer || x.drawing || x.layer.busy || !video.videoWidth || !video.videoHeight) return;
-    x.layer.manualRender({ mediaTime: video.currentTime, width: video.videoWidth, height: video.videoHeight, expectedDisplayTime: performance.now() }).catch(function () { /* ignore */ });
   }
   /**
    * Whether the selected subtitles can show at time t: 2 yes (or none chosen), 1 as plain lines until libass has
@@ -5030,7 +5101,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
       if (x.state !== 'ready') return 0;
       var k = Math.floor(Math.max(0, t) / IX_SPAN);
       if (k > x.last) return 2;
-      if (!(x.st[k] === 2 || x.tries[k])) return 0;
+      if (!(x.st[k] === 2 || x.tries[k] || x.partial === k)) return 0;
       return !x.styled || x.drawing ? 2 : 1;
     }
     var ex = extraction;
@@ -5476,7 +5547,10 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
         .then(function (res) { return res.ok ? res.json() : null; })
         .then(function (probe) {
           if (!probe || !probe.container) return;
-          if (!s.__probe) s.__probe = probe;
+          if (!s.__probe) {
+            s.__probe = probe;
+            checkVideoCapabilities(probe);
+          }
           log(what + ' ready after ' + ((Date.now() - started) / 1000).toFixed(1) + ' s: ' + (s.filename || s.name));
           if ((probe.subs || []).some(function (x) { return x.codec === 'ass' || x.codec === 'ssa'; })) warmLibass(info.metaId);
         });
@@ -6180,7 +6254,8 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
   function showDetails() {
     document.querySelectorAll('.logSheet').forEach(function (n) { n.remove(); });
     var text = 'Browser: ' + navigator.userAgent + '\nHLS: ' + (HLS ? 'yes' : 'no') + ', MKV: ' + (canPlay('video/x-matroska') ? 'yes' : 'no') +
-      ', HEVC: ' + (SUPPORT.hevc ? 'yes' : 'no') + '\n\n' + LOGS.join('\n');
+      ', HEVC Main: ' + (videoOk({ codec: 'hevc' }) ? 'yes' : 'no') +
+      ', Main 10: ' + (videoOk({ codec: 'hevc', bitDepth: 10 }) ? 'yes' : 'no') + '\n\n' + LOGS.join('\n');
     var box = document.createElement('div');
     box.className = 'logSheet';
     box.setAttribute('role', 'dialog');
@@ -6293,14 +6368,17 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     var rows = [
       ['Play method', method],
       ['Container', p.container || '-'],
-      ['Video', [String(v.codec || '').toUpperCase(), v.profile, v.width ? v.width + 'x' + v.height : '', v.bitDepth ? v.bitDepth + '-bit' : '', v.hdr ? 'HDR' : ''].filter(Boolean).join(' ') || '-'],
+      ['Video', [String(v.codec || '').toUpperCase(), v.profile, v.width ? v.width + 'x' + v.height : '', v.bitDepth ? v.bitDepth + '-bit' : '', v.range || (v.hdr ? 'HDR' : '')].filter(Boolean).join(' ') || '-'],
       ['Audio', [String(a.codec || '').toUpperCase(), channelsLabel(a.channels), langName(a.lang)].filter(Boolean).join(' ') || '-'],
       ['Source', P.stream.filename || P.stream.name || '-'],
       ['Size', fmtSize(P.stream.size) || '-']
     ];
+    if (v.hdr && window.matchMedia && window.matchMedia('(dynamic-range: standard)').matches) {
+      rows.push(['Display', 'Standard dynamic range']);
+    }
     if (P.mode === 'remux') rows.push(['Reason', 'Container or audio not supported by this browser']);
     if (P.mode === 'transcode') {
-      rows.push(['Reason', P.plan && P.plan.bitrate ? 'Above the bitrate limit (' + (P.plan.bitrate / 1e6).toFixed(1) + ' Mbps)' : 'Video codec not supported by this browser']);
+      rows.push(['Reason', P.plan && P.plan.bitrate ? 'Above the bitrate limit (' + (P.plan.bitrate / 1e6).toFixed(1) + ' Mbps)' : 'Video format unsupported or previous playback attempt failed']);
       rows.push(['Encoder', CONFIG.hardware ? 'Hardware (' + CONFIG.hardware.toUpperCase() + ', CPU if it fails)' : 'CPU (x264)']);
     }
     if (p.bitrate) rows.push(['Source bitrate', (p.bitrate / 1e6).toFixed(1) + ' Mbps']);
@@ -6442,7 +6520,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
   }
   var extraction = null;
   function stopExtraction() {
-    if (extraction) { extraction.ctrl.abort(); extraction = null; }
+    if (extraction) { clearTimeout(extraction.watchdog); extraction.ctrl.abort(); extraction = null; }
   }
   /**
    * Some reverse proxies (nginx's default buffering, compressing CDNs) hold a streamed response back until
@@ -6487,6 +6565,10 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     var q = remux
       ? { s: sel.index, t: from.toFixed(3), p: PLAYER_ID, r: P.offset.toFixed(3) } // read from the running remux
       : { s: sel.index, t: from.toFixed(3), p: PLAYER_ID };
+    // timeupdate stops while paused or buffering.
+    if (!ex.pieces) ex.watchdog = setTimeout(function () {
+      if (extraction === ex && P && P.seq === my && P.subSel === sel && !ex.got && !ex.done) checkSubtitles();
+    }, 8100);
     if (subPieces) q.d = len; // a remux sends what it has written so far; otherwise len seconds of the file
     fetch(BASE + '/AioStream/EmbeddedSub/' + encodeURIComponent(P.stream.ticket) + '?' + qs(q), { signal: ctrl.signal, cache: 'no-store' })
       .then(function (r) {
@@ -6545,11 +6627,11 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     var ex = extraction;
     if (!ex || !P || !P.subSel || P.subSel.kind !== 'embedded' || P.subSel.index !== ex.index) return;
     if (!ex.pieces) {
-      if (!ex.got && !video.paused && Date.now() - ex.started > 8000) {
-        log('no subtitle data arrived in ' + ((Date.now() - ex.started) / 1000).toFixed(0) + ' s: something between this page and the server holds streamed responses back; loading them in pieces');
+      if (!ex.got && !ex.done && Date.now() - ex.started > 8000) {
+        log('no subtitle data arrived in ' + ((Date.now() - ex.started) / 1000).toFixed(0) + ' s: possible proxy buffering or slow source; loading them in pieces');
         subPieces = true;
         try { localStorage.setItem(SUB_PIECES_KEY, String(Date.now())); } catch (e) { /* ignore */ }
-        fetchSubtitles(Math.max(0, absTime() - 3), 15);
+        fetchSubtitles(Math.max(0, (P.pendingSeek != null ? P.pendingSeek : absTime()) - 3), 15);
         return;
       }
       checkSubtitlePace();
@@ -6666,10 +6748,12 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     // Before playback starts (lines are asked for while the file is opened): where it will start.
     var t = P.pendingSeek != null ? P.pendingSeek : P.mode == null ? P.startAt || 0 : absTime();
     var cur = Math.floor(Math.max(0, t) / IX_SPAN), now = Date.now();
+    // On slow sources concentrate the two download slots on nearby windows.
+    var slow = x.latency > 1200, ahead = slow ? 12 : 6;
     // After a jump, requests for where playback was give way to where it is now.
     if (!x.st[cur]) {
       Object.keys(x.inflight).forEach(function (k) {
-        if (k < cur - 1 || k > cur + 6) { x.inflight[k].abort(); delete x.inflight[k]; x.st[k] = 0; x.loading--; }
+        if (k < cur - 1 || k > cur + ahead) { x.inflight[k].abort(); delete x.inflight[k]; x.st[k] = 0; x.loading--; }
       });
     }
     // The lines at the playhead come first, on their own: the server reads them with all its lanes.
@@ -6683,37 +6767,53 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
         if (d < score) { best = k; score = d; }
       }
       if (best < 0) return;
-      // Beyond the next minute, one request at a time: the video comes first on the same source.
-      var far = best < cur - 1 || best > cur + 6;
-      if (x.loading && far) return;
-      ixLoad(x, best, far);
+      // Limit distant reads to one on fast sources and defer them on slow ones.
+      var far = best < cur - 1 || best > cur + ahead;
+      if (far && (x.loading || slow)) return;
+      ixLoad(x, best, far, best === cur ? t : null);
     }
   }
-  function ixLoad(x, k, far) {
+  function ixLoad(x, k, far, position) {
     x.st[k] = 1;
     x.loading++;
     var ctrl = x.inflight[k] = new AbortController();
     var from = k * IX_SPAN * 1000;
-    fetch(BASE + '/AioStream/SubLines/' + encodeURIComponent(x.ticket) + '?' + qs({ s: x.sel.index, from: from, to: from + IX_SPAN * 1000, bg: far ? 1 : null }), { cache: 'no-store', signal: ctrl.signal })
-      .then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
-      .then(function (j) {
+    var end = from + IX_SPAN * 1000, started = performance.now();
+    function read(a, b) {
+      var query = qs({ s: x.sel.index, from: a, to: b, bg: far ? 1 : null });
+      return fetch(BASE + '/AioStream/SubLines/' + encodeURIComponent(x.ticket) + '?' + query, { cache: 'no-store', signal: ctrl.signal })
+        .then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
+        .then(function (j) {
+          if (ix !== x || x.inflight[k] !== ctrl) return false;
+          ixAdd(x, j.lines || []);
+          if (position != null && a === from && !j.missing) x.partial = k;
+          if (!x.firstLogged && (x.all.length || (x.pgs && x.pgs.sets.length))) {
+            x.firstLogged = true;
+            log('subtitles: first lines ' + ((Date.now() - P.t0) / 1000).toFixed(1) + ' s after pressing play, ' + ((Date.now() - x.started) / 1000).toFixed(1) + ' s after asking');
+          }
+          return !!j.missing;
+        });
+    }
+    // Deliver the opening text independently of later lines. Keep picture sets together.
+    var cut = position == null || x.pgs ? end : Math.floor(position * 1000) + 3000;
+    var parts = cut < end - 1000 ? [read(from, cut), read(cut, end)] : [read(from, end)];
+    Promise.all(parts)
+      .then(function (missing) {
         if (ix !== x || x.inflight[k] !== ctrl) return;
+        var elapsed = performance.now() - started;
+        x.latency = x.latency == null ? elapsed : x.latency * 0.7 + elapsed * 0.3;
         delete x.inflight[k];
         x.loading--;
         // Lines the source didn't give this time are asked for again a little later (a few times).
-        x.st[k] = j.missing && (x.tries[k] = (x.tries[k] || 0) + 1) < 5 ? 0 : 2;
+        x.st[k] = missing.some(Boolean) && (x.tries[k] = (x.tries[k] || 0) + 1) < 5 ? 0 : 2;
         if (!x.st[k]) { x.retry[k] = Date.now() + 4000; setTimeout(ixPump, 4100); }
-        ixAdd(x, j.lines || []);
         if (x.onLines) x.onLines();
-        if (!x.firstLogged && (x.all.length || (x.pgs && x.pgs.sets.length))) {
-          x.firstLogged = true;
-          log('subtitles: first lines ' + ((Date.now() - P.t0) / 1000).toFixed(1) + ' s after pressing play, ' + ((Date.now() - x.started) / 1000).toFixed(1) + ' s after asking');
-        }
         ixPump();
       }, function (e) {
         if (ix !== x || x.inflight[k] !== ctrl) return; // stopped, or given way (see ixPump)
         delete x.inflight[k];
         x.loading--;
+        ctrl.abort();
         x.st[k] = 0;
         x.retry[k] = Date.now() + 5000;
         setTimeout(ixPump, 5100);
@@ -6851,6 +6951,28 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
       check(false);
     });
   }
+  // Identical attachments can have different names and ticket URLs in the next episode.
+  var fontCache = new Map(), fontBytes = 0, fontBudget = 24 * 1024 * 1024;
+  function fontData(url, hash, signal) {
+    if (!hash) return Promise.resolve(url);
+    if (fontCache.has(hash)) return Promise.resolve(fontCache.get(hash).slice());
+    return fetch(url, { signal: signal }).then(function (r) {
+      if (!r.ok) throw new Error('font unavailable');
+      return r.arrayBuffer();
+    }).then(function (buffer) {
+      var bytes = new Uint8Array(buffer);
+      if (bytes.length && bytes.length <= fontBudget && !fontCache.has(hash)) {
+        while (fontBytes + bytes.length > fontBudget && fontCache.size) {
+          var key = fontCache.keys().next().value;
+          fontBytes -= fontCache.get(key).length;
+          fontCache.delete(key);
+        }
+        fontCache.set(hash, bytes.slice());
+        fontBytes += bytes.length;
+      }
+      return bytes;
+    }).catch(function () { return url; });
+  }
   function startAssLayer(x) {
     x.styled = true; // until libass fails: plain lines only stand in for it
     loadJassub();
@@ -6868,6 +6990,15 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
       if (ix !== x) return;
       var JASSUB = res[0], faces = res[1].faces || [];
       var fontUrl = function (i) { return new URL(BASE + '/AioStream/SubFont/' + encodeURIComponent(x.ticket) + '/' + i, location.href).href; };
+      var hashes = new Map();
+      (res[1].hashes || []).forEach(function (hash, i) { hashes.set(fontUrl(i), hash); });
+      function loadFonts(urls) {
+        return Promise.all(urls.map(function (url) {
+          return fontData(url, hashes.get(url), x.ctrl.signal);
+        })).then(function (data) {
+          if (ix === x && x.layer) return layer.renderer.addFonts(data);
+        });
+      }
       // libass asks for a family by name (and weight); the regular face of each comes first.
       var available = { 'liberation sans': jassubUrl('default.woff2') };
       faces.slice().sort(function (a, b) { return (a.italic - b.italic) || (Math.abs(a.weight - 400) - Math.abs(b.weight - 400)); }).forEach(function (f) {
@@ -6928,7 +7059,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
         // Without the opening lines in time: every style's fonts, as before.
         initial = facesOf(o.timedOut ? all : lineFamilies(x.all, styles, o.t));
         rest = facesOf(all).filter(function (u) { return initial.indexOf(u) < 0; });
-        return initial.length ? layer.renderer.addFonts(initial) : null;
+        return initial.length ? loadFonts(initial) : null;
       }).then(function () {
         if (ix !== x) return;
         x.layerReady = true;
@@ -6939,7 +7070,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
         // The styles' other fonts follow one at a time a little later, so later lines rarely wait for one.
         var next = function () {
           if (ix !== x || !x.layer || !rest.length) return;
-          layer.renderer.addFonts([rest.shift()]).then(next, next);
+          loadFonts([rest.shift()]).then(next, next);
         };
         setTimeout(next, 3000);
       }, fail);

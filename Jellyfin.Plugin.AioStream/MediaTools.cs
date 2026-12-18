@@ -452,7 +452,10 @@ public sealed class MediaTools
             throw new StaleStartException();
         }
 
-        var hls = new HlsStream(Path.Combine(SubtitleDir, "hls-" + session.Id), HlsAsTs(ticket, transcodeVideo));
+        JsonNode? video = ticket.Probe == null ? null : JsonNode.Parse(ticket.Probe)?["video"];
+        bool ts = HlsAsTs(video?["codec"]?.ToString(), transcodeVideo);
+        string? range = ts ? null : video?["range"]?.ToString();
+        var hls = new HlsStream(Path.Combine(SubtitleDir, "hls-" + session.Id), ts, range);
         session.Hls = hls;
         List<string> subtitleArgs = SubtitleArgs(ticket, session);
         _hls[session.Id] = session;
@@ -643,16 +646,8 @@ public sealed class MediaTools
     /// HLS as MPEG-TS, the format Apple's players handle best, for H.264 (converted video always is); HEVC as
     /// fragmented MP4, the only way they take it.
     /// </summary>
-    private static bool HlsAsTs(StreamTicket ticket, bool transcodeVideo)
-    {
-        if (transcodeVideo || ticket.Probe == null)
-        {
-            return true;
-        }
-
-        string codec = (JsonNode.Parse(ticket.Probe) as JsonObject)?["video"]?["codec"]?.GetValue<string>() ?? string.Empty;
-        return codec is not ("hevc" or "h265");
-    }
+    private static bool HlsAsTs(string? codec, bool transcodeVideo)
+        => transcodeVideo || codec is not ("hevc" or "h265");
 
     private List<string> RemuxArgs(StreamTicket ticket, double start, int audio, bool transcodeVideo, long maxBitrate, HardwareChoice? hw, bool hls, out string kind)
     {
@@ -699,7 +694,9 @@ public sealed class MediaTools
 
         // Copied audio would start at the demuxer's position rather than the seek point, so it's only
         // copied alongside copied video (both start at the keyframe).
-        if (!transcodeVideo && audioCodec == "aac" && channels is > 0 and <= 2)
+        // A browser can accept AAC-LC but reject HE-AAC. Copying HE-AAC would repeat the failure.
+        string audioProfile = audioTrack?["profile"]?.ToString() ?? string.Empty;
+        if (!transcodeVideo && audioCodec == "aac" && channels is > 0 and <= 2 && audioProfile is "LC" or "")
         {
             args.AddRange(["-c:a", "copy"]);
         }
@@ -712,7 +709,7 @@ public sealed class MediaTools
             "-sn", "-dn", "-map_metadata", "-1", "-map_chapters", "-1", "-max_muxing_queue_size", "2048",
             "-output_ts_offset", (-start).ToString("0.###", CultureInfo.InvariantCulture),
         ]);
-        if (hls && HlsAsTs(ticket, transcodeVideo))
+        if (hls && HlsAsTs(videoCodec, transcodeVideo))
         {
             args.AddRange(["-f", "mpegts"]);
         }
@@ -1485,6 +1482,38 @@ public sealed class MediaTools
         return text.Length > 600 ? text[^600..] : text;
     }
 
+    private static double FrameRate(JsonObject stream)
+    {
+        foreach (string key in new[] { "avg_frame_rate", "r_frame_rate" })
+        {
+            string[] parts = (stream[key]?.ToString() ?? string.Empty).Split('/');
+            if (parts.Length == 2 && int.TryParse(parts[0], out int num) && int.TryParse(parts[1], out int den)
+                && num > 0 && den > 0 && (double)num / den <= 1000)
+            {
+                return (double)num / den;
+            }
+        }
+
+        return 0;
+    }
+
+    private static int VideoDepth(string? bits, string pix, string profile)
+    {
+        // Some decoders return "0" or "N/A". Match the depth suffix, not the 10 in yuv410p.
+        if (int.TryParse(bits, out int depth) && depth is >= 8 and <= 16)
+        {
+            return depth;
+        }
+
+        Match match = Regex.Match(pix, @"(?:p|p0|p2|p4|gray)(9|10|12|14|16)(?:le|be)?$", RegexOptions.CultureInvariant);
+        if (match.Success)
+        {
+            return int.Parse(match.Groups[1].Value, CultureInfo.InvariantCulture);
+        }
+
+        return profile.Contains("10", StringComparison.Ordinal) ? 10 : 8;
+    }
+
     /// <summary>ffprobe JSON down to what the player decides with.</summary>
     private static JsonObject? Normalise(JsonObject? root)
     {
@@ -1531,16 +1560,23 @@ public sealed class MediaTools
                 case "video" when result["video"] == null && !picture:
                 {
                     string pix = stream["pix_fmt"]?.GetValue<string>() ?? string.Empty;
-                    string? bits = stream["bits_per_raw_sample"]?.GetValue<string>();
+                    string profile = stream["profile"]?.GetValue<string>() ?? string.Empty;
+                    string transfer = stream["color_transfer"]?.ToString() ?? string.Empty;
+                    string range = transfer switch { "smpte2084" => "PQ", "arib-std-b67" => "HLG", _ => string.Empty };
                     result["video"] = new JsonObject
                     {
                         ["codec"] = codec,
-                        ["profile"] = stream["profile"]?.GetValue<string>() ?? string.Empty,
+                        ["profile"] = profile,
+                        ["level"] = stream["level"]?.GetValue<int>() ?? -1,
+                        ["tag"] = stream["codec_tag_string"]?.ToString() ?? string.Empty,
                         ["pixFmt"] = pix,
-                        ["bitDepth"] = int.TryParse(bits, out int b) ? b : (pix.Contains("10", StringComparison.Ordinal) ? 10 : pix.Contains("12", StringComparison.Ordinal) ? 12 : 8),
+                        ["bitDepth"] = VideoDepth(stream["bits_per_raw_sample"]?.ToString(), pix, profile),
+                        ["frameRate"] = FrameRate(stream),
+                        ["range"] = range,
+                        ["primaries"] = stream["color_primaries"]?.ToString() ?? string.Empty,
                         ["width"] = stream["width"]?.GetValue<int>() ?? 0,
                         ["height"] = stream["height"]?.GetValue<int>() ?? 0,
-                        ["hdr"] = (stream["color_transfer"]?.GetValue<string>() ?? string.Empty) is "smpte2084" or "arib-std-b67",
+                        ["hdr"] = range.Length > 0,
                     };
                     break;
                 }

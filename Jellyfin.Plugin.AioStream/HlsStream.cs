@@ -55,6 +55,7 @@ public sealed class HlsStream : IDisposable
     private byte[]? _init;
     private string? _codecs;
     private string? _resolution;
+    private readonly string? _videoRange;
     private bool _ended;
     private int _requested = -1;
     private int _playlistRequests;
@@ -64,8 +65,9 @@ public sealed class HlsStream : IDisposable
     private int _repeats;
     private long _lastAccess = Environment.TickCount64;
 
-    public HlsStream(string folder, bool ts)
+    public HlsStream(string folder, bool ts, string? videoRange = null)
     {
+        _videoRange = videoRange;
         Folder = folder;
         Ts = ts;
     }
@@ -199,6 +201,11 @@ public sealed class HlsStream : IDisposable
             sb.Append(bandwidth.ToString(CultureInfo.InvariantCulture))
                 .Append(",AVERAGE-BANDWIDTH=").Append(average.ToString(CultureInfo.InvariantCulture))
                 .Append(",CODECS=\"").Append(_codecs).Append('"');
+            if (_videoRange is "PQ" or "HLG")
+            {
+                sb.Append(",VIDEO-RANGE=").Append(_videoRange);
+            }
+
             if (_resolution != null)
             {
                 sb.Append(",RESOLUTION=").Append(_resolution);

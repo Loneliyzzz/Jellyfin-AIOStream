@@ -32,6 +32,13 @@ The browser and the player fall back to the next method if one fails. Remux and 
 Jellyfin's own ffmpeg. Audio and subtitle choices follow each user's Jellyfin playback
 preferences (preferred languages, subtitle mode), and the last choice per show is remembered.
 
+The player checks the video profile, bit depth, level, container and audio format before choosing a
+play method. For 10-bit, HDR and high-resolution sources it also asks the browser about decoding at
+the file's dimensions, frame rate and bitrate when that information is available. The extra check
+waits up to 250 ms, then uses the browser's format support and normal playback fallback.
+Playback Info identifies PQ and HLG sources. An SDR display alone does not trigger transcoding
+because the browser may handle the conversion and the plugin does not tone-map HDR.
+
 ## Install from repository
 1. Dashboard → Plugins → Repositories (Catalog → gear icon) → add:
    - Name: `AIO Stream`
@@ -119,17 +126,20 @@ instead of pausing again and again.
 
 **Subtitles from MKV files** are read from the file's index when it lists each subtitle line (mkvmerge,
 which muxes nearly every release, does by default, and so does ffmpeg): the server reads just those few
-bytes from the debrid server, nearest the playhead first and the rest of the file in the background, so a
-track's lines arrive within a second or two of starting or seeking instead of as fast as ffmpeg reads
-through the whole file. ASS tracks are then drawn by libass in the browser (JASSUB, bundled in the plugin);
-the fonts attached to the file are downloaded once, together. The console says `subtitles: reading track
+bytes from the debrid server, nearest the playhead first and the rest of the file in the background, with nearby windows prioritised on slow sources.
+The player waits up to two seconds for subtitles before playback. Late cues may miss opening dialogue.
+Indexed text can appear in plain form while JASSUB loads ASS styles. The current text window is split
+so the first few seconds can arrive independently. The server keeps a bounded in-memory cache of
+indexed text for the same stream ticket for up to 12 hours or until restart. The player reuses up to
+24 MiB of matching font data across episodes in the same page. The server still reads each file's
+attachments to identify them. The console says `subtitles: reading track
 <n> … from the file's index` and `libass drawing`; the server log has `read the subtitle index of <file>`.
 Files without such an index (and MP4) fall back to ffmpeg, described next.
 
 Subtitles from the file are otherwise streamed to the page line by line by ffmpeg. Some reverse proxies hold a streamed
 response back until a buffer fills, which for subtitles can take many minutes (nginx's default
 buffering, Cloudflare). The plugin asks proxies not to (`X-Accel-Buffering: no`,
-`Cache-Control: no-transform`). If nothing arrives anyway, the page loads subtitles in one-minute pieces
+`Cache-Control: no-transform`). If no bytes arrive for eight seconds, even while paused, the page loads subtitles in short pieces
 instead and remembers that for a day; the browser console then says "no subtitle data arrived".
 
 The Jellyfin server log has a line for each ffmpeg run: `AIO Stream: remux started for <file> at <n> s`,

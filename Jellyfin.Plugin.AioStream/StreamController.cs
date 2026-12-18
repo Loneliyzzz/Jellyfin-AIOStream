@@ -1097,7 +1097,7 @@ public class StreamController : ControllerBase
         FontSet? fonts = await _mkv.FontsAsync(st, ct).ConfigureAwait(false);
         Response.Headers.CacheControl = "no-store";
         return Content(
-            JsonSerializer.Serialize(new { faces = (fonts?.Faces ?? []).Select(f => new { file = f.File, family = f.Family, names = f.Names, weight = f.Weight, italic = f.Italic }) }),
+            JsonSerializer.Serialize(new { hashes = fonts?.Hashes, faces = (fonts?.Faces ?? []).Select(f => new { file = f.File, family = f.Family, names = f.Names, weight = f.Weight, italic = f.Italic }) }),
             MediaTypeNames.Application.Json);
     }
 

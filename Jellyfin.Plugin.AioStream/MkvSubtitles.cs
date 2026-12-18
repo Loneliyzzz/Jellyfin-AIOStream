@@ -4,6 +4,7 @@ using System.Collections.Concurrent;
 using System.IO.Compression;
 using System.Text;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Caching.Memory;
 
 namespace Jellyfin.Plugin.AioStream;
 
@@ -17,7 +18,7 @@ namespace Jellyfin.Plugin.AioStream;
 /// near the playhead first, instead of ffmpeg reading through the whole file (video and all) to reach
 /// them. Files without that index fall back to ffmpeg (see <see cref="MediaTools.ExtractSubtitleAsync"/>).
 /// </remarks>
-public sealed class MkvSubtitles
+public sealed class MkvSubtitles : IDisposable
 {
     private const uint EbmlId = 0x1A45DFA3, SegmentId = 0x18538067, SeekHeadId = 0x114D9B74, InfoId = 0x1549A966, TracksId = 0x1654AE6B;
     private const uint CuesId = 0x1C53BB6B, AttachmentsId = 0x1941A469, ClusterId = 0x1F43B675;
@@ -44,6 +45,12 @@ public sealed class MkvSubtitles
     private const int MergeSpan = 768 * 1024;
 
     private const int MaxFiles = 4;
+
+    // Retain text across reopenings even after the four-file index cache rotates.
+    // The ticket scopes each entry to the same source and server lifetime.
+    private readonly MemoryCache _text = new(new MemoryCacheOptions { SizeLimit = 16 * 1024 * 1024 });
+
+    public void Dispose() => _text.Dispose();
 
     private readonly SourceCache _cache;
     private readonly ILogger<MkvSubtitles> _log;
@@ -110,7 +117,15 @@ public sealed class MkvSubtitles
         {
             if (cues[i].Rel >= 0 && !track.Lines.ContainsKey(cues[i].Key))
             {
-                wanted.Add(cues[i]);
+                Cue cue = cues[i];
+                if (track.Kind != "pgs" && _text.TryGetValue((ticket.Id, track.Number, cue.Key, cue.TimeMs), out SubLine? cached))
+                {
+                    track.Lines.TryAdd(cue.Key, cached);
+                }
+                else
+                {
+                    wanted.Add(cue);
+                }
             }
         }
 
@@ -239,12 +254,12 @@ public sealed class MkvSubtitles
 
     /// <summary>
     /// The lines of the 20 seconds from where playback starts, for the tracks the page will likely show (those
-    /// in its language, else the first few). Its first requests for lines then cost no round trip to the source,
+    /// in its language, else the first two). Its first requests for lines then cost no round trip to the source,
     /// so the opening lines are there by the time the picture is.
     /// </summary>
     private async Task ReadOpeningLinesAsync(StreamTicket ticket, MkvFile file, long fromMs, string? language)
     {
-        const int MaxTracks = 4;
+        const int MaxTracks = 2;
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         var readable = new List<SubTrack>();
         for (int i = 0; i < file.Subtitles.Count; i++)
@@ -264,7 +279,8 @@ public sealed class MkvSubtitles
         // The page asks for lines in windows of 10 s from a multiple of 10 s (IX_SPAN): its first two.
         long from = fromMs - (fromMs % 10_000);
         var clock = System.Diagnostics.Stopwatch.StartNew();
-        await Task.WhenAll(wanted.Take(MaxTracks).Select(t => LinesAsync(ticket, t, from, from + 20_000, false, cts.Token))).ConfigureAwait(false);
+        // Reserve foreground read slots for the track actually selected by the viewer.
+        await Task.WhenAll(wanted.Take(MaxTracks).Select(t => LinesAsync(ticket, t, from, from + 20_000, true, cts.Token))).ConfigureAwait(false);
         _log.LogInformation(
             "AIO Stream: read the opening subtitle lines ({From:0} s on) of {Tracks} in {Seconds:0.0} s",
             from / 1000.0,
@@ -757,7 +773,20 @@ public sealed class MkvSubtitles
             }
 
             SubLine? line = block.Ok ? MakeLine(track, cue, block) : null;
-            if (track.Lines.TryAdd(cue.Key, line) && line?.Data != null)
+            if (!track.Lines.TryAdd(cue.Key, line) || line == null)
+            {
+                continue;
+            }
+
+            if (line.Data == null)
+            {
+                _text.Set((ticket.Id, track.Number, cue.Key, cue.TimeMs), line, new MemoryCacheEntryOptions
+                {
+                    AbsoluteExpirationRelativeToNow = TimeSpan.FromHours(12),
+                    Size = 320L + 2L * line.Text.Length,
+                });
+            }
+            else
             {
                 track.AddPictureBytes(line.Data.Length);
             }
@@ -1017,6 +1046,7 @@ public sealed class MkvSubtitles
                 set.Faces.Add(new FontFace(set.Data.Count, face.Family, face.Names, face.Weight, face.Italic));
             }
 
+            set.Hashes.Add(Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(data)));
             set.Data.Add(data);
         }
 
@@ -1192,6 +1222,8 @@ internal sealed class MkvFile
 public sealed class FontSet
 {
     public List<byte[]> Data { get; } = [];
+
+    public List<string> Hashes { get; } = [];
 
     public List<FontFace> Faces { get; } = [];
 }
