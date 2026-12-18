@@ -5155,7 +5155,9 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
       P.heldAt = null;
     }
     if (!P.pendingSeek) updateSlider();
-    if (Date.now() - lastSave > 10000) { lastSave = Date.now(); saveProgress(); reportPlayback('Progress'); }
+    if (Date.now() - lastSave > 10000) { lastSave = Date.now(); saveProgress(); }
+    // Stay below the achievement tracker's 15-second seek cutoff at faster playback speeds.
+    if (Date.now() - P.lastReport > (P.tracking ? 4000 : 10000)) reportPlayback('Progress');
     checkSubtitles();
     if (P.nextEp && totalDuration() && totalDuration() - absTime() < 1 && !P.upNextShown) showUpNext();
     prepareNext();
@@ -5187,6 +5189,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
       return;
     }
     saveProgress(true);
+    reportPlayback('Stopped');
     if (P.nextEp) showUpNext(autoNext()); else closePlayer();
   });
 
@@ -5196,7 +5199,10 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
   function reportPlayback(what) {
     if (!P || !AUTH || (what ? !P.reported : !P.stream)) return;
     P.reported = what !== 'Stopped';
+    P.lastReport = Date.now();
+    var ticket = P.stream && P.stream.ticket, authorization = authHeader();
     var i = P.info, v = i.video, dur = totalDuration();
+    var player = P;
     if (!what) P.jfIds = api('/AioStream/NowPlaying?' + qs({ type: i.type, id: i.metaId, video: i.videoId || '' })).catch(function () { return null; });
     var body = {
       PositionTicks: Math.round(absTime() * 1e7), IsPaused: video.paused, CanSeek: true, PlaySessionId: 'aiostream-' + P.t0,
@@ -5208,13 +5214,24 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     if (dur) item.RunTimeTicks = Math.round(dur * 1e7);
     P.jfIds.then(function (ids) {
       if (!ids || !ids.item) return;
+      if (ids.tracking && ticket) {
+        player.tracking = true;
+        fetch(BASE + '/AioStream/Playback', {
+          method: 'POST', keepalive: true, headers: { Authorization: authorization, 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            session: ids.tracking, ticket: ticket,
+            season: item.ParentIndexNumber, episode: item.IndexNumber,
+            position: body.PositionTicks, runtime: item.RunTimeTicks || 0, stopped: what === 'Stopped'
+          })
+        }).catch(function () { /* optional achievement tracking */ });
+      }
       item.Id = body.ItemId = body.MediaSourceId = ids.item;
       item.ServerId = ids.serverId;
       item.ImageTags = { Primary: 'aiostream' };
       if (v) { item.SeriesId = ids.series; item.SeriesPrimaryImageTag = 'aiostream'; }
       body.Item = item;
       return fetch(BASE + '/Sessions/Playing' + (what ? '/' + what : ''), {
-        method: 'POST', keepalive: true, headers: { Authorization: authHeader(), 'Content-Type': 'application/json' }, body: JSON.stringify(body)
+        method: 'POST', keepalive: true, headers: { Authorization: authorization, 'Content-Type': 'application/json' }, body: JSON.stringify(body)
       });
     }).catch(function () { /* the dashboard just won't show it */ });
   }

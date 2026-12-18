@@ -624,7 +624,7 @@ public sealed class MediaTools
     }
 
     /// <summary>The file's length in seconds from its probe, if known.</summary>
-    private static double? DurationOf(StreamTicket ticket)
+    internal static double? DurationOf(StreamTicket ticket)
     {
         try
         {

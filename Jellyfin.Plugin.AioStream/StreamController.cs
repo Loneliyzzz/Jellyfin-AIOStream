@@ -10,7 +10,12 @@ using MediaBrowser.Controller.Net;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.Caching.Memory;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+// Optional in-process contract. Only framework types cross Jellyfin's plugin load contexts.
+using AioPlayback = System.Action<(System.Guid User, string? Device, System.Guid Session,
+    System.Guid Item, System.Guid? Series, int? Season, int? Episode, long Position, long Runtime, bool Stopped)>;
 
 namespace Jellyfin.Plugin.AioStream;
 
@@ -382,7 +387,7 @@ public class StreamController : ControllerBase
     /// <summary>The IDs the page reports playback with, so Jellyfin's session shows the title's poster (see <see cref="NowPlayingArt"/>).</summary>
     [HttpGet("NowPlaying")]
     [Produces(MediaTypeNames.Application.Json)]
-    public ActionResult GetNowPlaying([FromQuery] string? type, [FromQuery] string? id, [FromQuery] string? video)
+    public async Task<ActionResult> GetNowPlaying([FromServices] IMemoryCache cache, [FromQuery] string? type, [FromQuery] string? id, [FromQuery] string? video)
     {
         if (Forbidden())
         {
@@ -395,7 +400,57 @@ public class StreamController : ControllerBase
         }
 
         (Guid item, Guid series) = _art.Register(type, id, video);
-        return Content(new JsonObject { ["item"] = item.ToString(), ["series"] = series.ToString(), ["serverId"] = _host.SystemId }.ToJsonString(), MediaTypeNames.Application.Json);
+        var ids = new JsonObject { ["item"] = item.ToString(), ["series"] = series.ToString(), ["serverId"] = _host.SystemId };
+        if (PlaybackSink() != null && await SignedInUserAsync().ConfigureAwait(false) is Guid user)
+        {
+            var session = Guid.NewGuid();
+            cache.Set(("AioStream", session), new Viewing(user, item, string.IsNullOrEmpty(video) ? null : series),
+                new MemoryCacheEntryOptions { SlidingExpiration = TimeSpan.FromHours(12), Size = 1 });
+            ids["tracking"] = session.ToString();
+        }
+
+        return Content(ids.ToJsonString(), MediaTypeNames.Application.Json);
+    }
+
+    private sealed record Viewing(Guid User, Guid Item, Guid? Series);
+
+    private AioPlayback? PlaybackSink() =>
+        HttpContext.RequestServices.GetKeyedService<AioPlayback>("AioStream.Playback.v1");
+
+    public sealed record PlaybackReport(Guid Session, string Ticket,
+        int? Season, int? Episode, long Position, long Runtime, bool Stopped);
+
+    [HttpPost("Playback")]
+    public async Task<ActionResult> ReportPlayback([FromServices] IMemoryCache cache, [FromBody] PlaybackReport report)
+    {
+        var auth = await _auth.GetAuthorizationInfo(HttpContext).ConfigureAwait(false);
+        if (Forbidden() || !auth.IsAuthenticated || auth.IsApiKey || auth.UserId == Guid.Empty)
+        {
+            return Forbid();
+        }
+
+        var key = ("AioStream", report.Session);
+        if (report.Position < 0 || report.Runtime < 0 ||
+            !cache.TryGetValue<Viewing>(key, out var viewing) || viewing?.User != auth.UserId ||
+            _tickets.Get(report.Ticket) is not { IsSubtitle: false } ticket)
+        {
+            return BadRequest();
+        }
+
+        // Prefer the actual file duration, including for remuxes and resumed streams.
+        long runtime = report.Runtime;
+        if (report.Stopped)
+        {
+            cache.Remove(key);
+            if (MediaTools.DurationOf(ticket) is double seconds && seconds < TimeSpan.MaxValue.TotalSeconds)
+            {
+                runtime = TimeSpan.FromSeconds(seconds).Ticks;
+            }
+        }
+
+        PlaybackSink()?.Invoke((auth.UserId, auth.DeviceId, report.Session, viewing.Item,
+            viewing.Series, report.Season, report.Episode, report.Position, runtime, report.Stopped));
+        return NoContent();
     }
 
     [HttpGet("Details")]

@@ -9,6 +9,7 @@ public class PluginServiceRegistrator : IPluginServiceRegistrator
 {
     public void RegisterServices(IServiceCollection serviceCollection, IServerApplicationHost applicationHost)
     {
+        serviceCollection.AddMemoryCache();
         serviceCollection.AddSingleton<AioClient>();
         serviceCollection.AddSingleton<AnimeSchedule>();
         serviceCollection.AddSingleton<TicketStore>();
