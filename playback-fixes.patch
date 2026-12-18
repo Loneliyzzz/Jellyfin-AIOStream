@@ -1,0 +1,229 @@
+diff --git a/Jellyfin.Plugin.AioStream/Configuration/streamPage.html b/Jellyfin.Plugin.AioStream/Configuration/streamPage.html
+index 68eea8f..d09b904 100644
+--- a/Jellyfin.Plugin.AioStream/Configuration/streamPage.html
++++ b/Jellyfin.Plugin.AioStream/Configuration/streamPage.html
+@@ -4998,8 +4998,10 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
+     if (hlsId) watchHlsStart(hlsId);
+     clearStall();
+     var previousMode = P.mode;
++    clearTimeout(resumeTimer);
+     P.mode = mode;
+     P.offset = offset || 0;
++    P.seekWait = null;
+     P.pendingSeek = mode === 'direct' && seekTo > 0 ? seekTo : null;
+     P.loadStarted = Date.now();
+     P.rebuffers = [];
+@@ -5026,6 +5028,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
+   }
+   function absTimeAfter(seekTo) { return seekTo > 0 ? seekTo : P.offset; }
+   function stopMedia() {
++    clearTimeout(resumeTimer);
+     clearStall();
+     stopExtraction();
+     stopIndexed();
+@@ -5139,7 +5142,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
+   var videoUnlocked = false;
+   video.addEventListener('playing', function () {
+     videoUnlocked = true;
+-    if (!P) return;
++    if (!P || P.seekWait) return;
+     clearStall();
+     if (!P.logged) { P.logged = true; log('playing (' + P.mode + ') after ' + ((Date.now() - P.loadStarted) / 1000).toFixed(1) + ' s'); }
+     P.hadData = P.gotData = true;
+@@ -5201,6 +5204,23 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
+     if (ex && ex.index === sel.index) return ex.done || ex.reached > t + 2 ? 2 : 0;
+     return 0;
+   }
++  // A stale remux can report 'playing' after a pause without advancing or firing 'waiting'.
++  // Check the media clock separately from the buffering timer, even if play() never settles.
++  var resumeTimer;
++  function watchResume() {
++    clearTimeout(resumeTimer);
++    if (!P || !P.gotData || P.mode === 'direct' || P.seekWait || P.holding) return;
++    var player = P, token = P.beginToken, at = absTime();
++    resumeTimer = setTimeout(function () {
++      if (P !== player || P.beginToken !== token || P.userPaused || P.seekWait || P.holding ||
++          video.paused || video.ended || video.seeking || Math.abs(absTime() - at) >= 0.25) return;
++      log('resume stalled at ' + at.toFixed(1) + ' s; restarting stream');
++      clearStall();
++      video.pause();
++      restartAt(at);
++    }, 3000);
++  }
++
+   // Stuck buffering (the source or the server stopped sending): restart at the same spot, then fall back.
+   var stallTimer;
+   function clearStall() { clearTimeout(stallTimer); stallTimer = null; }
+@@ -5230,7 +5250,13 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
+   video.addEventListener('canplay', function () { if (P) { P.hadData = P.gotData = true; if (!video.paused || P.userPaused) setStatus('', false); } });
+   video.addEventListener('pause', function () { if (P && P.holding) return; updatePlayButton(); showOsd(); saveProgress(); reportPlayback('Progress'); watchEl.classList.add('paused'); });
+   // Playing again by any means (picture-in-picture, the system's media keys, the element itself) ends a pause the viewer made.
+-  video.addEventListener('play', function () { if (P) P.userPaused = false; updatePlayButton(); watchEl.classList.remove('paused'); });
++  video.addEventListener('play', function () {
++    if (P && P.seekWait) { video.pause(); return; }
++    if (P && P.progressed && !video.paused) watchResume();
++    if (P) P.userPaused = false;
++    updatePlayButton();
++    watchEl.classList.remove('paused');
++  });
+   var lastSave = 0, lastPosition = 0;
+   video.addEventListener('timeupdate', function () {
+     if (!P) return;
+@@ -5465,21 +5491,40 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
+       updateSlider();
+       return;
+     }
+-    // Repackaged: jump within what's already buffered, otherwise restart ffmpeg at the new spot.
++    // Freeze the old stream before seeking, without changing the viewer's pause preference.
++    clearTimeout(resumeTimer);
++    clearStall();
++    P.holding = false;
++    video.pause();
+     var rel = t - P.offset;
+-    if (rel >= 0) {
++    // Once a restart is underway the server may already have retired this buffer's stream.
++    if (P.seekWait !== 'restart' && rel >= 0) {
+       for (var i = 0; i < video.buffered.length; i++) {
+         if (rel >= video.buffered.start(i) && rel <= video.buffered.end(i) - 1) {
++          P.seekWait = 'buffer';
+           video.currentTime = rel;
+           updateSlider();
++          if (!video.seeking) finishBufferedSeek();
+           return;
+         }
+       }
+     }
++    restartAt(t);
++  }
++  function restartAt(t) {
++    P.seekWait = 'restart';
+     P.pendingSeek = t;
+     updateSlider();
+     begin(t, P.plan && P.plan.mode !== 'direct' ? P.plan : null);
+   }
++  function finishBufferedSeek() {
++    if (!P || P.seekWait !== 'buffer' || video.seeking) return;
++    P.seekWait = null;
++    if (P.userPaused) return;
++    var pr = video.play();
++    if (pr && pr.catch) pr.catch(function (e) { if (e && e.name === 'NotAllowedError') showBigPlay(true); });
++  }
++  video.addEventListener('seeked', finishBufferedSeek);
+   function skip(by) { if (P) seekTo((P.pendingSeek != null ? P.pendingSeek : absTime()) + by); }
+ 
+   // ---- OSD visibility
+@@ -5539,6 +5584,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
+   }
+   function pauseVideo() {
+     if (!P) return;
++    clearTimeout(resumeTimer);
+     P.userPaused = true;
+     clearStall();
+     video.pause();
+@@ -5546,13 +5592,18 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
+   function resumeVideo() {
+     if (!P) return;
+     P.userPaused = false;
++    if (P.seekWait) return;
+     if (P.earlyEnd != null) {
+       var at = P.earlyEnd;
+       P.earlyEnd = null;
+       removeOverlays();
+       return begin(at);
+     }
+-    video.play();
++    watchResume();
++    var pr = video.play();
++    if (pr && pr.catch) pr.catch(function (e) {
++      if (e && e.name === 'NotAllowedError') showBigPlay(true);
++    });
+   }
+   function togglePlay() {
+     if (!P || !P.stream) return;
+diff --git a/tools/test-playback-routing.mjs b/tools/test-playback-routing.mjs
+index a2c235f..16ef45d 100644
+--- a/tools/test-playback-routing.mjs
++++ b/tools/test-playback-routing.mjs
+@@ -136,3 +136,82 @@ for (const profile of profiles) {
+   console.log('PASS', name);
+ }
+ console.log(count, 'simulated routing cases passed');
++
++// Record the order of media operations while the browser or server completes a jump.
++{
++  const events = [], listeners = {};
++  const noop = () => {};
++  let timer, position = 180;
++  const video = {
++    buffered: { length: 1, start: () => 0, end: () => 50 },
++    addEventListener(name, fn) { listeners[name] = fn; },
++    pause() { this.paused = true; events.push('pause'); },
++    play() { this.paused = false; events.push('play'); },
++    set currentTime(t) { events.push(t); this.seeking = true; },
++    set src(url) { events.push(url); }
++  };
++  const P = { stream: {}, mode: 'remux', offset: 100, plan: { mode: 'remux' } };
++  const player = vm.createContext({
++    absTime: () => position, log: noop,
++    setTimeout(fn, ms) { assert.equal(ms, 3000); return timer = fn; },
++    clearTimeout(id) { if (id === timer) timer = null; },
++    P, video, totalDuration: () => 500, updateSlider: noop, clearStall: noop,
++    begin: t => events.push('start ' + t), cancelStart: noop,
++    BASE: '', ix: null, armWatchdog: noop
++  });
++  vm.runInContext([
++    section('  var resumeTimer;', '  // Stuck buffering'),
++    section('  function pauseVideo()', '  function togglePlay()'),
++    section('  function seekTo(t)', '  function skip(by)'),
++    section('  function skip(by)', '\n'),
++    section('  function setSource(', '  function absTimeAfter(')
++  ].join('\n'), player);
++  player.seekTo(120);
++  assert.deepEqual(events.splice(0), ['pause', 20]);
++  video.seeking = false;
++  listeners.seeked();
++  assert.deepEqual(events.splice(0), ['play']);
++
++  player.seekTo(130);
++  player.seekTo(180);
++  player.skip(-10);
++  video.seeking = false;
++  listeners.seeked();
++  assert.deepEqual(events.splice(0), ['pause', 30, 'pause', 'start 180', 'pause', 'start 170']);
++  player.setSource('replacement', 'remux', 170);
++  assert.deepEqual(events.splice(0), ['replacement', 'play']);
++
++  P.userPaused = true;
++  player.seekTo(180);
++  video.seeking = false;
++  listeners.seeked();
++  player.seekTo(300);
++  player.setSource('paused', 'remux', 300);
++  assert.deepEqual(events.splice(0), ['pause', 10, 'pause', 'start 300', 'paused']);
++  player.setSource('episode', 'remux', 170);
++  P.gotData = true;
++  events.length = 0;
++  player.resumeVideo();
++  position += 3;
++  timer();
++  assert.deepEqual(events.splice(0), ['play']);
++  player.pauseVideo();
++  player.resumeVideo();
++  player.pauseVideo();
++  assert.equal(timer, null);
++  events.length = 0;
++  player.resumeVideo();
++  timer();
++  // Even a position inside the old buffer must get a fresh stream on a frozen resume.
++  assert.deepEqual(events.splice(0), ['play', 'pause', 'start 183']);
++  player.setSource('recovered', 'remux', 182);
++  assert.deepEqual(events.splice(0), ['recovered', 'play']);
++  assert.equal(timer, null);
++  P.mode = 'direct';
++  P.gotData = true;
++  player.resumeVideo();
++  assert.equal(timer, null);
++  player.seekTo(30);
++  assert.deepEqual(events, ['play', 30]);
++  console.log('PASS remux seek order, pause state and frozen resume recovery');
++}

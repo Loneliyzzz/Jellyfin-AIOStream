@@ -136,3 +136,82 @@ for (const profile of profiles) {
   console.log('PASS', name);
 }
 console.log(count, 'simulated routing cases passed');
+
+// Record the order of media operations while the browser or server completes a jump.
+{
+  const events = [], listeners = {};
+  const noop = () => {};
+  let timer, position = 180;
+  const video = {
+    buffered: { length: 1, start: () => 0, end: () => 50 },
+    addEventListener(name, fn) { listeners[name] = fn; },
+    pause() { this.paused = true; events.push('pause'); },
+    play() { this.paused = false; events.push('play'); },
+    set currentTime(t) { events.push(t); this.seeking = true; },
+    set src(url) { events.push(url); }
+  };
+  const P = { stream: {}, mode: 'remux', offset: 100, plan: { mode: 'remux' } };
+  const player = vm.createContext({
+    absTime: () => position, log: noop,
+    setTimeout(fn, ms) { assert.equal(ms, 3000); return timer = fn; },
+    clearTimeout(id) { if (id === timer) timer = null; },
+    P, video, totalDuration: () => 500, updateSlider: noop, clearStall: noop,
+    begin: t => events.push('start ' + t), cancelStart: noop,
+    BASE: '', ix: null, armWatchdog: noop
+  });
+  vm.runInContext([
+    section('  var resumeTimer;', '  // Stuck buffering'),
+    section('  function pauseVideo()', '  function togglePlay()'),
+    section('  function seekTo(t)', '  function skip(by)'),
+    section('  function skip(by)', '\n'),
+    section('  function setSource(', '  function absTimeAfter(')
+  ].join('\n'), player);
+  player.seekTo(120);
+  assert.deepEqual(events.splice(0), ['pause', 20]);
+  video.seeking = false;
+  listeners.seeked();
+  assert.deepEqual(events.splice(0), ['play']);
+
+  player.seekTo(130);
+  player.seekTo(180);
+  player.skip(-10);
+  video.seeking = false;
+  listeners.seeked();
+  assert.deepEqual(events.splice(0), ['pause', 30, 'pause', 'start 180', 'pause', 'start 170']);
+  player.setSource('replacement', 'remux', 170);
+  assert.deepEqual(events.splice(0), ['replacement', 'play']);
+
+  P.userPaused = true;
+  player.seekTo(180);
+  video.seeking = false;
+  listeners.seeked();
+  player.seekTo(300);
+  player.setSource('paused', 'remux', 300);
+  assert.deepEqual(events.splice(0), ['pause', 10, 'pause', 'start 300', 'paused']);
+  player.setSource('episode', 'remux', 170);
+  P.gotData = true;
+  events.length = 0;
+  player.resumeVideo();
+  position += 3;
+  timer();
+  assert.deepEqual(events.splice(0), ['play']);
+  player.pauseVideo();
+  player.resumeVideo();
+  player.pauseVideo();
+  assert.equal(timer, null);
+  events.length = 0;
+  player.resumeVideo();
+  timer();
+  // Even a position inside the old buffer must get a fresh stream on a frozen resume.
+  assert.deepEqual(events.splice(0), ['play', 'pause', 'start 183']);
+  player.setSource('recovered', 'remux', 182);
+  assert.deepEqual(events.splice(0), ['recovered', 'play']);
+  assert.equal(timer, null);
+  P.mode = 'direct';
+  P.gotData = true;
+  player.resumeVideo();
+  assert.equal(timer, null);
+  player.seekTo(30);
+  assert.deepEqual(events, ['play', 30]);
+  console.log('PASS remux seek order, pause state and frozen resume recovery');
+}

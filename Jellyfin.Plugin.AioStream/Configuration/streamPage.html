@@ -4998,8 +4998,10 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     if (hlsId) watchHlsStart(hlsId);
     clearStall();
     var previousMode = P.mode;
+    clearTimeout(resumeTimer);
     P.mode = mode;
     P.offset = offset || 0;
+    P.seekWait = null;
     P.pendingSeek = mode === 'direct' && seekTo > 0 ? seekTo : null;
     P.loadStarted = Date.now();
     P.rebuffers = [];
@@ -5026,6 +5028,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
   }
   function absTimeAfter(seekTo) { return seekTo > 0 ? seekTo : P.offset; }
   function stopMedia() {
+    clearTimeout(resumeTimer);
     clearStall();
     stopExtraction();
     stopIndexed();
@@ -5139,7 +5142,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
   var videoUnlocked = false;
   video.addEventListener('playing', function () {
     videoUnlocked = true;
-    if (!P) return;
+    if (!P || P.seekWait) return;
     clearStall();
     if (!P.logged) { P.logged = true; log('playing (' + P.mode + ') after ' + ((Date.now() - P.loadStarted) / 1000).toFixed(1) + ' s'); }
     P.hadData = P.gotData = true;
@@ -5201,6 +5204,23 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     if (ex && ex.index === sel.index) return ex.done || ex.reached > t + 2 ? 2 : 0;
     return 0;
   }
+  // A stale remux can report 'playing' after a pause without advancing or firing 'waiting'.
+  // Check the media clock separately from the buffering timer, even if play() never settles.
+  var resumeTimer;
+  function watchResume() {
+    clearTimeout(resumeTimer);
+    if (!P || !P.gotData || P.mode === 'direct' || P.seekWait || P.holding) return;
+    var player = P, token = P.beginToken, at = absTime();
+    resumeTimer = setTimeout(function () {
+      if (P !== player || P.beginToken !== token || P.userPaused || P.seekWait || P.holding ||
+          video.paused || video.ended || video.seeking || Math.abs(absTime() - at) >= 0.25) return;
+      log('resume stalled at ' + at.toFixed(1) + ' s; restarting stream');
+      clearStall();
+      video.pause();
+      restartAt(at);
+    }, 3000);
+  }
+
   // Stuck buffering (the source or the server stopped sending): restart at the same spot, then fall back.
   var stallTimer;
   function clearStall() { clearTimeout(stallTimer); stallTimer = null; }
@@ -5230,7 +5250,13 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
   video.addEventListener('canplay', function () { if (P) { P.hadData = P.gotData = true; if (!video.paused || P.userPaused) setStatus('', false); } });
   video.addEventListener('pause', function () { if (P && P.holding) return; updatePlayButton(); showOsd(); saveProgress(); reportPlayback('Progress'); watchEl.classList.add('paused'); });
   // Playing again by any means (picture-in-picture, the system's media keys, the element itself) ends a pause the viewer made.
-  video.addEventListener('play', function () { if (P) P.userPaused = false; updatePlayButton(); watchEl.classList.remove('paused'); });
+  video.addEventListener('play', function () {
+    if (P && P.seekWait) { video.pause(); return; }
+    if (P && P.progressed && !video.paused) watchResume();
+    if (P) P.userPaused = false;
+    updatePlayButton();
+    watchEl.classList.remove('paused');
+  });
   var lastSave = 0, lastPosition = 0;
   video.addEventListener('timeupdate', function () {
     if (!P) return;
@@ -5465,21 +5491,40 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
       updateSlider();
       return;
     }
-    // Repackaged: jump within what's already buffered, otherwise restart ffmpeg at the new spot.
+    // Freeze the old stream before seeking, without changing the viewer's pause preference.
+    clearTimeout(resumeTimer);
+    clearStall();
+    P.holding = false;
+    video.pause();
     var rel = t - P.offset;
-    if (rel >= 0) {
+    // Once a restart is underway the server may already have retired this buffer's stream.
+    if (P.seekWait !== 'restart' && rel >= 0) {
       for (var i = 0; i < video.buffered.length; i++) {
         if (rel >= video.buffered.start(i) && rel <= video.buffered.end(i) - 1) {
+          P.seekWait = 'buffer';
           video.currentTime = rel;
           updateSlider();
+          if (!video.seeking) finishBufferedSeek();
           return;
         }
       }
     }
+    restartAt(t);
+  }
+  function restartAt(t) {
+    P.seekWait = 'restart';
     P.pendingSeek = t;
     updateSlider();
     begin(t, P.plan && P.plan.mode !== 'direct' ? P.plan : null);
   }
+  function finishBufferedSeek() {
+    if (!P || P.seekWait !== 'buffer' || video.seeking) return;
+    P.seekWait = null;
+    if (P.userPaused) return;
+    var pr = video.play();
+    if (pr && pr.catch) pr.catch(function (e) { if (e && e.name === 'NotAllowedError') showBigPlay(true); });
+  }
+  video.addEventListener('seeked', finishBufferedSeek);
   function skip(by) { if (P) seekTo((P.pendingSeek != null ? P.pendingSeek : absTime()) + by); }
 
   // ---- OSD visibility
@@ -5539,6 +5584,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
   }
   function pauseVideo() {
     if (!P) return;
+    clearTimeout(resumeTimer);
     P.userPaused = true;
     clearStall();
     video.pause();
@@ -5546,13 +5592,18 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
   function resumeVideo() {
     if (!P) return;
     P.userPaused = false;
+    if (P.seekWait) return;
     if (P.earlyEnd != null) {
       var at = P.earlyEnd;
       P.earlyEnd = null;
       removeOverlays();
       return begin(at);
     }
-    video.play();
+    watchResume();
+    var pr = video.play();
+    if (pr && pr.catch) pr.catch(function (e) {
+      if (e && e.name === 'NotAllowedError') showBigPlay(true);
+    });
   }
   function togglePlay() {
     if (!P || !P.stream) return;
