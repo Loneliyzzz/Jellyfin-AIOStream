@@ -251,7 +251,8 @@ body.railWide .railLabel { opacity: 1; }
   position: relative; height: clamp(19rem, 29vw, 31rem); margin-bottom: 1.1rem; border-radius: 1rem; overflow: hidden; isolation: isolate;
   background: var(--card); box-shadow: 0 .8rem 2.4rem rgba(0, 0, 0, .35); touch-action: pan-y; outline: none;
 }
-.hero.skeleton { animation: pulse 1.4s ease-in-out infinite; }
+.hero.skeleton :is(.heroTop, .heroActions) { display: none; }
+.hero.skeleton .heroBody { display: grid; justify-items: center; gap: .9rem; }
 .heroArt { position: absolute; inset: 0; z-index: -2; background: var(--card) center 22% / cover no-repeat; opacity: 0; transform: scale(1.05); transition: opacity .8s ease, transform 8s ease-out; }
 .heroArt.on { opacity: 1; transform: none; }
 .hero::before {
@@ -520,6 +521,27 @@ a.sectionTitle:hover { color: var(--accent); }
 .card.skeleton .cardScalable { animation: pulse 1.4s ease-in-out infinite; }
 .card.skeleton .cardText span { display: inline-block; width: 70%; height: .8em; border-radius: .2em; background: #1f2b3d; }
 @keyframes pulse { 0%, 100% { opacity: .55; } 50% { opacity: 1; } }
+.skeleton { pointer-events: none; }
+.skBlock, .skActions::before, .skActions::after, .skActions span {
+  display: block; background: #26364b; border-radius: .35em; animation: pulse 1.4s ease-in-out infinite;
+}
+.skBlock { height: .85em; width: 95%; }
+.skTitle { height: 2.2em; width: min(80%, 24rem); }
+.skShort { width: 55%; }
+.skHeading { width: min(11rem, 60%); height: 1.35rem; margin: 1.5rem 0 1rem; }
+.skDetail { display: grid; gap: 1em; max-width: 53em; }
+.skPoster { width: 100%; height: auto; }
+.skActions { display: flex; gap: .9em; margin: .5em 0 1em; }
+.skActions::before, .skActions::after, .skActions span { content: ""; width: 3.4em; height: 3.4em; border-radius: 50%; }
+.skSources { display: grid; gap: .3em; flex: none; }
+.skSource { display: grid; gap: .58em; padding: .8em .7em; }
+.actionSheetScroller .skSource { padding-left: 3.3em; }
+.skSource:nth-child(even) .skBlock:not(.skShort) { width: 78%; }
+.skSource .skShort { width: 30%; height: .7em; }
+.skBadges { display: flex; gap: .4em; }
+.skBadges .skBlock { width: 3.8em; height: 1.2em; }
+.skBadges .skBlock + .skBlock { width: 5em; }
+.sourceRow select[aria-busy="true"] { background: #26364b; color: transparent; animation: pulse 1.4s ease-in-out infinite; }
 
 .grid {
   display: grid; padding: .5em calc(var(--pad) - .6em);
@@ -552,7 +574,6 @@ a.sectionTitle:hover { color: var(--accent); }
   width: 2.8em; height: 2.8em; border-radius: 50%; border: .25em solid rgba(255, 255, 255, .12); border-top-color: var(--accent);
   animation: spin .85s linear infinite;
 }
-.centerSpinner { display: flex; justify-content: center; padding: 18vh 0; }
 @keyframes spin { to { transform: rotate(360deg); } }
 .rowMessage { padding: 1.4em var(--pad); color: var(--dim); }
 
@@ -1147,8 +1168,6 @@ body.pseudoFs .playerFrame { z-index: 1000; }
 .pageIn { animation: pageIn .5s var(--ease) backwards; }
 .rvWait { opacity: 0; }
 .rv { animation: rise .6s var(--ease) backwards; animation-delay: calc(var(--i, 0) * 45ms); }
-/* Loading spinners only show when loading takes a moment, and fade in then. */
-.centerSpinner { animation: fadeIn .4s ease .25s backwards; }
 
 /* The watch page rises over the page it was opened from, and sinks away when closed. */
 #watch.opening { animation: watchIn .45s var(--ease) backwards; }
@@ -1187,6 +1206,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
   transition-delay: var(--d, 0ms) !important;
 }
 @media (prefers-reduced-motion: reduce) {
+  .skeleton, .skeleton *, .skBlock, .skActions *, .skActions::before, .skActions::after, .calSkel, .sourceRow select[aria-busy="true"] { animation: none !important; }
   *, *::before, *::after { transition: none !important; animation-duration: .01ms !important; animation-delay: 0s !important; }
   .rvWait { opacity: 1; }
 }
@@ -1419,7 +1439,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     added.forEach(function (x) {
       if (!x.isConnected) return;
       eachReveal(x, function (el) {
-        if (el.classList.contains('rv') || el.classList.contains('rvWait') || el.classList.contains('skeleton')) return;
+        if (el.classList.contains('rv') || el.classList.contains('rvWait') || el.closest('.skeleton')) return;
         if (el.parentNode === view || gone[motionKey(el)]) return;            // the page itself eases in; this was there already
         if (el.parentElement.closest('.rv, .rvWait')) return;                  // inside something rising already
         if (revealIo) { el.classList.add('rvWait'); revealIo.observe(el); } else riseNow(el, n++);
@@ -2224,6 +2244,11 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     var pick = function (re) { return cats.filter(function (c) { return re.test(c.name); })[0]; };
     return pick(/trend/i) || pick(/airing|popular|hot|top/i) || cats[0] || null;
   }
+  function spotlightSkeleton() {
+    return '<span class="skBlock skShort"></span><span class="skBlock skTitle"></span>' +
+      '<span class="skBlock"></span><span class="skBlock skShort"></span>';
+  }
+
   function renderHero(box, c) {
     if (hero) clearInterval(hero.timer);
     var h = hero = { box: box, items: [], i: 0, front: 0, timer: 0, hold: 0, seasons: {} };
@@ -2232,7 +2257,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
       '<button class="heroGlass" data-hero="-1" title="Previous" aria-label="Previous">' + icon('chevronLeft') + '</button>' +
       '<span class="heroGlass heroCount" id="heroCount" aria-live="polite"></span>' +
       '<button class="heroGlass" data-hero="1" title="Next" aria-label="Next">' + icon('chevron') + '</button></div></div>' +
-      '<div class="heroBody" id="heroBody"></div>' +
+      '<div class="heroBody" id="heroBody">' + spotlightSkeleton() + '</div>' +
       '<div class="heroActions" id="heroActions"><a class="heroBtn" id="heroDetails">' + icon('info') + 'Details</a>' +
       '<button class="heroBtn primary" data-play>' + icon('play') + 'Watch now</button></div>';
     box.querySelector('.heroNav').addEventListener('click', function (e) {
@@ -2260,6 +2285,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
       var art = items.filter(function (m) { return safeUrl(m.background); });
       h.items = (art.length >= 3 ? art : items.filter(function (m) { return safeUrl(m.background) || safeUrl(m.poster); })).slice(0, 10);
       if (!h.items.length) { box.remove(); return; }
+      box.querySelector('#heroBody').innerHTML = '';
       box.classList.remove('skeleton');
       heroShow(0);
       h.timer = setInterval(function () {
@@ -3435,7 +3461,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     function load() {
       if (busy || done) return Promise.resolve();
       busy = true;
-      more.innerHTML = skip ? '<div class="centerSpinner" style="padding:2em 0"><div class="spinner"></div></div>' : '';
+      more.innerHTML = skip ? '<div class="grid skeleton" role="status" aria-label="Loading more titles">' + skeletonCards(6) + '</div>' : '';
       return api('/AioStream/Catalog?' + qs({ type: cat.type, id: cat.id, genre: genre, skip: skip || null })).then(function (r) {
         if (seq !== routeSeq) return;
         var metas = (r.metas || []).filter(function (m) { if (seen[m.id]) return false; seen[m.id] = 1; return true; });
@@ -3828,7 +3854,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
   function renderItem(type, id, seq) {
     var preview = metaCache[metaKey(type, id)];
     view.innerHTML = '<div class="detailPage"><div class="itemBackdrop" id="backdrop"></div><div class="detailPageContent" id="detail">' +
-      (preview ? detailSkeleton(preview) : '<div></div><div class="centerSpinner"><div class="spinner"></div></div>') + '</div></div>';
+      detailSkeleton(preview) + '</div></div>';
     header.classList.remove('solid');
     var from = itemFrom;
     loadMeta(type, id).then(function (meta) {
@@ -3875,8 +3901,12 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     if (moved) saveWatch(w);
   }
   function detailSkeleton(m) {
-    return '<div class="detailImageContainer">' + posterCard(m) + '</div><div><h1 class="itemName">' + esc(m.name || '') + '</h1>' +
-      '<div class="centerSpinner" style="padding:3em 0;justify-content:flex-start"><div class="spinner"></div></div></div>';
+    return '<div class="detailImageContainer skeleton" aria-hidden="true">' +
+      (m && m.poster ? posterCard(m) : '<div class="cardScalable skBlock skPoster"></div>') + '</div>' +
+      '<div class="skDetail skeleton" role="status" aria-label="Loading title details">' +
+      (m && m.name ? '<h1 class="itemName">' + esc(m.name) + '</h1>' : '<span class="skBlock skTitle"></span>') +
+      '<span class="skBlock skShort"></span><div class="skActions"><span></span><span></span></div>' +
+      '<span class="skBlock"></span><span class="skBlock"></span><span class="skBlock skShort"></span></div>';
   }
   function posterCard(m) {
     var img = safeUrl(m.poster);
@@ -3944,7 +3974,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
       (series && airedOnly(meta).length ? detailButton('btnAllPlayed', 'check', allDone ? 'All watched' : 'Mark all as watched', allDone ? 'on' : '') : '') +
       '</div>' +
       (soon ? '<div class="airNote">' + icon('clock') + '<span>' + esc(soon.text) + '</span></div>' : '') +
-      (!series && !soon ? '<div class="sourceRow"><label class="selectLabel">Source<select class="emby-select" id="selSource" disabled><option>Finding sources…</option></select></label></div>' : '') +
+      (!series && !soon ? '<div class="sourceRow"><label class="selectLabel">Source<select class="emby-select" id="selSource" aria-busy="true" disabled><option>Finding sources…</option></select></label></div>' : '') +
       (meta.description ? '<p class="overview">' + esc(meta.description) + '</p>' : '') +
       (details.length ? '<div class="detailsGroup">' + details.map(function (d) { return '<div class="label">' + esc(d[0]) + '</div><div>' + esc(d[1]) + '</div>'; }).join('') + '</div>' : '') +
       (series ? '<div id="seasons"></div>' : '') +
@@ -3994,6 +4024,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
       var sel = document.getElementById('selSource');
       streamsPromise.then(function (r) {
         if (seq !== routeSeq) return;
+        sel.removeAttribute('aria-busy');
         if (!r.streams.length) {
           sel.innerHTML = '<option>' + esc(r.error || 'No sources found') + '</option>';
           return;
@@ -4005,6 +4036,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
         sel.disabled = false;
       }, function (err) {
         if (seq !== routeSeq) return;
+        sel.removeAttribute('aria-busy');
         sel.innerHTML = '<option>' + esc(err.message) + '</option>';
       });
       var picked = false;
@@ -4247,8 +4279,13 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     if (s.service) badges.push('<span class="badge ' + (s.cached === true ? 'cached' : s.cached === false ? 'uncached' : '') + '">' + esc(String(s.service).toUpperCase()) + (s.cached === true ? ' ⚡' : s.cached === false ? ' ⏳' : '') + '</span>');
     return badges;
   }
+  function sourceSkeleton() {
+    var row = '<div class="skSource" aria-hidden="true"><div class="skBadges"><span class="skBlock"></span><span class="skBlock"></span></div>' +
+      '<span class="skBlock"></span><span class="skBlock skShort"></span></div>';
+    return '<div class="skSources skeleton" role="status" aria-label="Finding sources">' + row.repeat(5) + '</div>';
+  }
   function sourceSheet(streamsPromise, selected, onPick) {
-    var sheet = openSheet('Sources', '<div class="centerSpinner" style="padding:3em 0"><div class="spinner"></div></div>', true);
+    var sheet = openSheet('Sources', sourceSkeleton(), true);
     streamsPromise.then(function (r) {
       if (!sheet.isConnected) return;
       var scroller = sheet.querySelector('.actionSheetScroller');
@@ -5864,7 +5901,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     var info = P.info, meta = info.meta, box = $('wSide');
     if (!(meta && isSeries(meta))) {
       box.innerHTML = '<div class="sideHead"><div class="sideHeadRow"><h2>Sources</h2><span class="sideCount">' + (P.streams ? P.streams.length + ' found' : '') + '</span></div></div>' +
-        '<div class="sideList" id="wList">' + (!P.streams ? '<div class="centerSpinner" style="padding:3em 0"><div class="spinner"></div></div>'
+        '<div class="sideList" id="wList">' + (!P.streams ? sourceSkeleton()
           : P.streams.length ? P.streams.map(function (s, i) {
             var b = sourceBadges(s);
             return '<button class="srcRow" data-src="' + i + '">' + (b.length ? '<span class="sourceBadges">' + b.join('') + '</span>' : '') +
@@ -7382,9 +7419,22 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
   };
 
   // ------------------------------------------------------------------ start
+  function startupSkeleton(hash) {
+    if (/^#\/item\b/.test(hash)) {
+      return '<div class="detailPage"><div class="itemBackdrop"></div><div class="detailPageContent">' + detailSkeleton() + '</div></div>';
+    }
+    if (/^#\/(browse|search)\b/.test(hash)) {
+      return '<div class="grid skeleton" role="status" aria-label="Loading titles">' + skeletonCards(18) + '</div>';
+    }
+    var home = !hash || /^#\/?(\?|$)/.test(hash);
+    return '<div class="home skeleton" role="status" aria-label="Loading Stream">' +
+      (home ? '<div class="hero skeleton"><div class="heroBody">' + spotlightSkeleton() + '</div></div>' : '') +
+      '<div class="skBlock skHeading"></div><div class="pGrid">' + skeletonPosters(12) + '</div></div>';
+  }
+
   function start() {
     if (!AUTH) { showSignIn(); return; }
-    view.innerHTML = '<div class="centerSpinner"><div class="spinner"></div></div>';
+    view.innerHTML = startupSkeleton(location.hash);
     Promise.all([
       api('/AioStream/Config'),
       api('/Users/' + encodeURIComponent(AUTH.userId)).catch(function () { return null; })
