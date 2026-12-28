@@ -1,0 +1,174 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import vm from 'node:vm';
+
+// The Quality menu: what it offers, what is saved, what the server is asked for, and going back when converting fails.
+const page = readFileSync(new URL('../Jellyfin.Plugin.AioStream/Configuration/streamPage.html', import.meta.url), 'utf8');
+const section = (start, end) => {
+  const i = page.indexOf(start), j = page.indexOf(end, i);
+  assert.ok(i >= 0 && j > i, start);
+  return page.slice(i, j);
+};
+const source = [
+  section('  var ANDROID_APP =', '  var playerOpen ='),
+  section('  var HEVC_HLS_KEY =', '  function stopHls('),
+  section('  function begin(at, forced)', '  /**'),
+  section('  function backToDirect(', "  video.addEventListener('error'"),
+  section('  function pickQuality(', '  function pickSubtitle(')
+].join('\n');
+
+function player({ apple = false, storage = new Map(), localStorage } = {}) {
+  const noop = () => {};
+  const calls = { sources: [], fetched: [], toasts: [], failed: [] };
+  const canPlayType = mime => /avc1|mp4a\.40\.2|wav/.test(mime) || (apple && /mpegurl/.test(mime)) ? 'probably' : '';
+  const ctx = vm.createContext({
+    navigator: { vendor: apple ? 'Apple Computer, Inc.' : 'Google Inc.', userAgent: 'test' }, window: {},
+    document: { createElement: () => ({ canPlayType }) },
+    localStorage: localStorage || {
+      getItem: k => storage.has(k) ? storage.get(k) : null, setItem: (k, v) => storage.set(k, String(v)), removeItem: k => storage.delete(k)
+    },
+    setTimeout, clearTimeout, URLSearchParams, BASE: '', PLAYER_ID: 'test', startGeneration: 0, USER: null,
+    video: { paused: false, pause() { this.paused = true; } },
+    CONFIG: { proxy: true, remux: true, transcode: true, maxHeight: 1080 },
+    qs: q => new URLSearchParams(Object.entries(q).filter(([, v]) => v != null && v !== '')).toString(),
+    log: noop, setStatus: noop, cancelStart: noop, absTime: () => 100, toast: t => calls.toasts.push(t), fail: r => calls.failed.push(r),
+    fetchWithin: async url => { calls.fetched.push(url); return { ok: true, json: async () => ({ id: 'mock' }) }; },
+    keyframeAt: async (_, at) => at
+  });
+  vm.runInContext(source, ctx);
+  ctx.setSource = (url, mode) => { ctx.P.mode = mode; calls.sources.push({ url, mode }); };
+  ctx.start = probe => {
+    ctx.P = { stream: { ticket: 'test', filename: 'a.mp4' }, probe, audioIndex: 0, tries: {}, seq: 1, mode: null };
+    ctx.begin(0);
+    return settle();
+  };
+  return { ctx, calls, storage };
+}
+const settle = () => new Promise(r => setTimeout(r, 5));
+const film = (width, height, bitrate) => ({ container: 'mp4', bitrate, video: { codec: 'h264', bitDepth: 8, width, height }, audio: [] });
+
+// What's offered.
+{
+  const { ctx } = player();
+  ctx.P = {};
+  const heights = p => Array.from(ctx.qualityOptions(p), o => o.height); // Array.from: vm arrays fail strict deepEqual
+  assert.deepEqual(heights(film(1920, 1080, 12e6)), [720, 480, 360]);
+  assert.deepEqual(heights(film(1920, 800, 12e6)), [720, 480, 360], 'a wide 1080p film');
+  assert.deepEqual(heights(film(1296, 728, 4e6)), [480, 360], 'a hair over 720p is 720p');
+  assert.deepEqual(heights(film(3840, 2160, 40e6)), [1080, 720, 480, 360], '1440p is above the server\'s size');
+  ctx.CONFIG.maxHeight = 2160;
+  assert.deepEqual(heights(film(3840, 2160, 40e6)), [1440, 1080, 720, 480, 360]);
+  ctx.CONFIG.maxHeight = 1080;
+  assert.deepEqual(heights(film(640, 360, 1e6)), []);
+  assert.deepEqual(heights(film(0, 0, 1e6)), [], 'size unknown');
+  assert.deepEqual(heights(null), [], 'details not read');
+  assert.equal(ctx.qualityOptions(film(1920, 1080, 12e6))[0].bitrate, 3e6);
+  assert.equal(ctx.qualityOptions(film(1920, 1080, 2e6))[0].bitrate, 2e6, 'never above the original');
+  assert.equal(ctx.qualityOptions(film(1920, 1080, 0))[0].bitrate, 3e6, 'bitrate unknown');
+  ctx.CONFIG.maxBitrate = 1e6;
+  assert.equal(ctx.qualityOptions(film(1920, 1080, 12e6))[0].bitrate, 1e6, 'the viewer\'s limit still applies');
+  ctx.CONFIG.maxBitrate = 0;
+  ctx.CONFIG.transcode = false;
+  assert.deepEqual(heights(film(1920, 1080, 12e6)), [], 'converting is off');
+}
+
+// What's saved, as a maximum.
+{
+  const { ctx, storage } = player();
+  ctx.P = {};
+  ctx.saveQuality(480);
+  assert.equal(storage.get('aioStream.quality'), '480');
+  assert.deepEqual({ ...ctx.planFor(film(1920, 1080, 12e6), 'a.mp4', 0) }, { mode: 'transcode', quality: 480, bitrate: 1.5e6 });
+  assert.equal(ctx.planFor(film(854, 480, 2e6), 'a.mp4', 0).mode, 'direct', 'already that small');
+  assert.equal(ctx.planFor(film(0, 0, 2e6), 'a.mp4', 0).mode, 'direct', 'size unknown: as is');
+  assert.equal(ctx.aboveQuality({ resolution: '1080p' }), true);
+  assert.equal(ctx.aboveQuality({}), true, 'unknown: don\'t start the full file early');
+  assert.equal(ctx.aboveQuality({ resolution: '480p' }), false);
+  ctx.saveQuality(1080);
+  ctx.CONFIG.maxHeight = 720;
+  assert.equal(ctx.planFor(film(3840, 2160, 40e6), 'a.mp4', 0).quality, 720, 'the server\'s size was lowered since');
+  ctx.saveQuality(0);
+  assert.equal(storage.has('aioStream.quality'), false);
+  assert.equal(ctx.aboveQuality({ resolution: '2160p' }), false);
+  for (const bad of ['abc', '9999', '-1', '']) {
+    storage.set('aioStream.quality', bad);
+    assert.equal(ctx.savedQuality(), 0, 'saved ' + bad);
+  }
+  const blocked = () => { throw new Error('blocked'); };
+  const none = player({ localStorage: { getItem: blocked, setItem: blocked, removeItem: blocked } }).ctx;
+  none.P = {};
+  none.saveQuality(480);
+  assert.equal(none.savedQuality(), 0);
+  assert.equal(none.planFor(film(1920, 1080, 12e6), 'a.mp4', 0).mode, 'direct');
+}
+
+// The menu.
+{
+  const { ctx } = player();
+  ctx.P = { probe: film(1920, 800, 12.4e6), plan: { mode: 'transcode', quality: 480 } };
+  assert.deepEqual(Array.from(ctx.qualityItems(), i => [i.label, i.aside, i.selected, i.value]), [
+    ['Original (1080p)', '12.4 Mbps', false, 0], ['720p', '~3 Mbps', false, 720], ['480p', '~1.5 Mbps', true, 480], ['360p', '~0.8 Mbps', false, 360]
+  ]);
+  ctx.P = { probe: film(1920, 1080, 0), plan: { mode: 'direct' } };
+  assert.deepEqual([ctx.qualityItems()[0].aside, ctx.qualityItems()[0].selected], ['', true]);
+}
+
+// What the server is asked for.
+for (const apple of [false, true]) {
+  const { ctx, calls } = player({ apple });
+  ctx.saveQuality(480);
+  await ctx.start(film(1920, 1080, 12e6));
+  const url = apple ? calls.fetched[0] : calls.sources[0].url;
+  assert.match(url, apple ? /\/HlsStart\// : /\/Remux\//);
+  assert.match(url, /[?&]q=480(&|$)/);
+  assert.match(url, /[?&]b=1500000(&|$)/);
+  assert.match(url, /[?&]vt=1(&|$)/);
+}
+{
+  const { ctx, calls } = player();
+  ctx.CONFIG.maxBitrate = 8e6;
+  await ctx.start(film(1920, 1080, 12e6));
+  assert.doesNotMatch(calls.sources[0].url, /[?&]q=/, 'converted for the limit alone: as before');
+  assert.match(calls.sources[0].url, /[?&]b=8000000(&|$)/);
+}
+
+// Converting fails: the original plays, once, and a message says so.
+{
+  const { ctx, calls, storage } = player();
+  ctx.saveQuality(480);
+  await ctx.start(film(1920, 1080, 12e6));
+  ctx.onMediaError('no picture');
+  await settle();
+  assert.equal(calls.sources.at(-1).mode, 'direct');
+  assert.deepEqual(calls.toasts, ['Couldn\'t convert to 480p, so the original is playing.']);
+  assert.equal(storage.get('aioStream.quality'), '480', 'the choice stays for the next video');
+  ctx.onMediaError('no picture'); await settle();
+  assert.equal(calls.sources.at(-1).mode, 'remux');
+  ctx.onMediaError('no picture'); await settle();
+  assert.equal(calls.sources.at(-1).mode, 'transcode', 'the original has its own steps still');
+  assert.doesNotMatch(calls.sources.at(-1).url, /[?&]q=/);
+  ctx.onMediaError('no picture'); await settle();
+  assert.equal(calls.failed.length, 1);
+  assert.equal(calls.toasts.length, 1);
+}
+
+// Picking one.
+{
+  const { ctx, calls, storage } = player();
+  await ctx.start(film(1920, 1080, 12e6));
+  assert.equal(calls.sources.length, 1);
+  ctx.P.switchedFrom = { audio: 0, url: 'the full-size file' };
+  ctx.pickQuality(480);
+  await settle();
+  assert.equal(ctx.video.paused, true, 'the picture holds while the new one is prepared');
+  assert.equal(ctx.P.switchedFrom, null, 'a stall must not go back to the full-size file');
+  assert.match(calls.sources.at(-1).url, /[?&]t=100\.000&.*q=480/, 'from the same spot');
+  ctx.pickQuality(480);
+  await settle();
+  assert.equal(calls.sources.length, 2, 'already playing: nothing restarts');
+  ctx.pickQuality(0);
+  await settle();
+  assert.equal(calls.sources.at(-1).mode, 'direct');
+  assert.equal(storage.has('aioStream.quality'), false);
+}
+console.log('PASS quality options, saved choice, requests, fallback and switching');

@@ -4582,8 +4582,65 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     var own = CONFIG && CONFIG.remote && USER && USER.Policy ? USER.Policy.RemoteClientBitrateLimit || 0 : 0;
     return own > 0 && (!limit || own < limit) ? own : limit;
   }
+
+  // ---- quality: a smaller picture than the file's, converted by the server (Settings > Quality)
+  var QUALITIES = [
+    { height: 1440, bitrate: 10e6 }, { height: 1080, bitrate: 6e6 }, { height: 720, bitrate: 3e6 }, { height: 480, bitrate: 1.5e6 }, { height: 360, bitrate: 0.8e6 }
+  ];
+  /** A picture's size as qualities are named, after 16:9 ones: a wide 1920x800 film is 1080p. 0 when unknown. */
+  function videoClass(v) { return v && v.width && v.height ? Math.max(v.height, v.width * 9 / 16) : 0; }
+  function sizeName(v) {
+    var size = videoClass(v);
+    return size ? [2160, 1440, 1080, 720, 480, 360].sort(function (a, b) { return Math.abs(a - size) - Math.abs(b - size); })[0] + 'p' : '';
+  }
+  function mbps(bitrate) { return (bitrate / 1e6).toFixed(1).replace(/\.0$/, '') + ' Mbps'; }
+  /** The qualities below a file's own, largest first; none when the server doesn't convert or the size isn't known. */
+  function qualityOptions(probe) {
+    var size = videoClass(probe && probe.video), limit = bitrateLimit();
+    if (!CONFIG.transcode) return [];
+    return QUALITIES.filter(function (q) {
+      // Sizes vary a little (1296x728 is 720p too): only clearly smaller ones.
+      return q.height < size * 0.95 && q.height <= (CONFIG.maxHeight || 1080);
+    }).map(function (q) {
+      // Small HEVC files can be under these figures already: a smaller picture shouldn't take more.
+      return { height: q.height, bitrate: Math.min(q.bitrate, probe.bitrate || Infinity, limit || Infinity) };
+    });
+  }
+  // Kept on the device, not with the account: it's about this device's connection.
+  var QUALITY_KEY = 'aioStream.quality';
+  /** The largest picture the viewer wants on this device; 0 for the original, whatever its size. */
+  function savedQuality() {
+    try {
+      var height = +localStorage.getItem(QUALITY_KEY);
+      return QUALITIES.some(function (q) { return q.height === height; }) ? height : 0;
+    } catch (e) { return 0; }
+  }
+  function saveQuality(height) {
+    try { if (height) localStorage.setItem(QUALITY_KEY, String(height)); else localStorage.removeItem(QUALITY_KEY); } catch (e) { /* ignore */ }
+  }
+  /** What to convert a file to for the saved quality; null to play it as it is. */
+  function qualityFor(probe) {
+    var saved = savedQuality();
+    if (!saved || (P && P.noQuality) || videoClass(probe && probe.video) * 0.95 <= saved) return null;
+    return qualityOptions(probe).filter(function (q) { return q.height <= saved; })[0] || null;
+  }
+  /** Whether a source looks larger than the saved quality, before its file has been read. */
+  function aboveQuality(s) {
+    var saved = CONFIG.transcode ? savedQuality() : 0;
+    return !!saved && !(parseInt(s.resolution, 10) <= saved);
+  }
+  /** The Quality menu's rows. */
+  function qualityItems() {
+    var now = (P.plan && P.plan.quality) || 0, own = sizeName(P.probe.video);
+    return [{ label: 'Original' + (own ? ' (' + own + ')' : ''), aside: P.probe.bitrate ? mbps(P.probe.bitrate) : '', selected: !now, value: 0 }]
+      .concat(qualityOptions(P.probe).map(function (q) {
+        return { label: q.height + 'p', aside: '~' + mbps(q.bitrate), selected: q.height === now, value: q.height };
+      }));
+  }
   function planFor(probe, filename, audioIndex) {
     if (!probe || !probe.container) return { mode: 'direct', unknown: true };
+    var smaller = qualityFor(probe);
+    if (smaller) return { mode: 'transcode', quality: smaller.height, bitrate: smaller.bitrate };
     // Over the bitrate limit: convert down to it, whatever the browser could play.
     var limit = bitrateLimit();
     if (limit && probe.bitrate > limit * 1.05 && CONFIG.transcode) return { mode: 'transcode', bitrate: limit };
@@ -4797,14 +4854,16 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     P.restarts = P.stallRetries = 0;
     P.earlyEnd = null;
     P.switchedFrom = null;
+    P.noQuality = false;
     if (!keepTracks) { P.audioIndex = null; P.subSel = null; P.cues = []; renderSubs(true); stopExtraction(); stopIndexed(); pgsStop(); }
     removeOverlays();
     setStatus('Opening ' + (s.resolution && s.resolution !== 'Unknown' ? s.resolution + ' ' : '') + 'source…', true);
     if (!CONFIG.proxy && !s.url && !CONFIG.remux) return fail('This source can\'t be played directly.');
     // Not playing through the server: the browser starts loading the file from the debrid service right away
     // while the server reads its details; most files just keep playing, others switch once the details are in.
-    // Not MKV in a browser that can't open it at all (Safari, iOS): that only fails, after a while.
-    var early = !CONFIG.proxy && !!s.url && !s.__probe && !(/\.mkv$/i.test(s.filename || '') && !canPlay('video/x-matroska'));
+    // Not MKV in a browser that can't open it at all (Safari, iOS): that only fails, after a while. Nor a file larger
+    // than the quality picked: it would show for a moment, then be replaced.
+    var early = !CONFIG.proxy && !!s.url && !s.__probe && !aboveQuality(s) && !(/\.mkv$/i.test(s.filename || '') && !canPlay('video/x-matroska'));
     log('source ' + i + ':', s.filename || s.name);
     var probeStarted = Date.now();
     // Resuming: look up the start keyframe while the file is probed (each costs seconds on remote files).
@@ -4894,7 +4953,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     var go = P.hlsGo = HLS ? { pending: true } : null;
     kf.then(function (k) {
       if (!P || P.seq !== my || P.hlsGo !== go || P.beginToken !== mine) return;
-      var q = { t: k.toFixed(3), a: P.audioIndex || 0, vt: vt, p: PLAYER_ID, g: ++startGeneration, b: bitrateLimit() || null };
+      var q = { t: k.toFixed(3), a: P.audioIndex || 0, vt: vt, p: PLAYER_ID, g: ++startGeneration, b: plan.bitrate || bitrateLimit() || null, q: plan.quality || null };
       if (!go) return setSource(BASE + '/AioStream/Remux/' + ticket + '?' + qs(q), mode, k, 0);
       // HLS: the server answers once the stream has enough segments to play (the player then fetches them itself).
       fetchWithin(BASE + '/AioStream/HlsStart/' + ticket + '?' + qs(q), 90000, go).then(function (r) {
@@ -5104,6 +5163,13 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     P.tries[plan.mode] = true;
     if (CONFIG.remux && plan.mode === 'direct' && !P.tries.remux && remuxable(P.probe)) return begin(at, { mode: 'remux' });
     if (CONFIG.transcode && !P.tries.transcode && plan.mode !== 'transcode') return begin(at, { mode: 'transcode' });
+    // Converting to the quality picked failed: the original, with all its own steps still to try.
+    if (plan.quality) {
+      P.noQuality = true;
+      P.tries.transcode = false;
+      toast('Couldn\'t convert to ' + plan.quality + 'p, so the original is playing.');
+      return begin(at);
+    }
     // Converting only to fit the bitrate limit failed: playing the original beats not playing at all.
     if (plan.bitrate && CONFIG.remux && !P.tries.remux && P.probe && remuxable(P.probe)) return begin(at, { mode: 'remux' });
     fail(reason || 'Your browser can\'t play this source.', {});
@@ -6152,6 +6218,20 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     begin(at);
     if (hold) setStatus('Switching audio…', true);
   }
+  /** Plays at another quality (0: the original) from the same spot, now and from here on. */
+  function pickQuality(height) {
+    saveQuality(height);
+    if (!P || !P.stream || ((P.plan && P.plan.quality) || 0) === height) return;
+    P.noQuality = false;
+    P.tries.transcode = false;
+    P.stallRetries = 0;
+    P.switchedFrom = null; // a stall would go back to the full-size file (see backToDirect)
+    var at = P.pendingSeek != null ? P.pendingSeek : absTime();
+    log('switching to ' + (height ? height + 'p' : 'the original') + ' at ' + at.toFixed(1) + ' s');
+    if (P.mode === 'direct') video.pause(); // holds the picture while the new one is prepared
+    begin(at);
+    setStatus('Switching quality…', true);
+  }
   function pickSubtitle(sel) {
     if (!P || !P.stream) return;
     if (sel && (sel.kind === 'unsupported' || sel.kind === 'none')) return toast(sel.kind === 'none' ? 'No subtitles for this source.' : 'This subtitle format can\'t be shown yet.');
@@ -6327,14 +6407,20 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
   $('oSettings').addEventListener('click', function () {
     if (!P) return;
     var speedNow = video.playbackRate;
+    var qualities = qualityOptions(P.probe).length ? qualityItems() : [];
     listSheet('Settings', [
-      { label: 'Source', secondary: P.stream ? sourceTitle(P.stream) : '', value: 'source' },
+      { label: 'Source', secondary: P.stream ? sourceTitle(P.stream) : '', value: 'source' }
+    ].concat(qualities.length ? [
+      { label: 'Quality', aside: qualities.filter(function (q) { return q.selected; }).map(function (q) { return q.label; })[0], value: 'quality' }
+    ] : [], [
       { label: 'Playback speed', aside: speedNow === 1 ? 'Normal' : speedNow + 'x', value: 'speed' },
       { label: 'Playback info', aside: infoOn ? 'On' : 'Off', value: 'info' },
       { label: 'Open in another player', secondary: 'VLC, MPV, Infuse… or copy the link', value: 'external' }
-    ], function (v) {
+    ]), function (v) {
       if (v === 'source') {
         sourceSheet(Promise.resolve({ streams: P.streams || [] }), P.streamIndex, switchSource);
+      } else if (v === 'quality') {
+        if (P && P.probe) listSheet('Quality', qualityItems(), pickQuality);
       } else if (v === 'speed') {
         listSheet('Playback speed', [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2].map(function (s) {
           return { label: s === 1 ? 'Normal' : s + 'x', selected: s === video.playbackRate, value: s };
@@ -6567,7 +6653,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     }
     if (P.mode === 'remux') rows.push(['Reason', 'Container or audio not supported by this browser']);
     if (P.mode === 'transcode') {
-      rows.push(['Reason', P.plan && P.plan.bitrate ? 'Above the bitrate limit (' + (P.plan.bitrate / 1e6).toFixed(1) + ' Mbps)' : 'Video format unsupported or previous playback attempt failed']);
+      rows.push(['Reason', P.plan && P.plan.quality ? 'Quality set to ' + P.plan.quality + 'p' : P.plan && P.plan.bitrate ? 'Above the bitrate limit (' + (P.plan.bitrate / 1e6).toFixed(1) + ' Mbps)' : 'Video format unsupported or previous playback attempt failed']);
       rows.push(['Encoder', CONFIG.hardware ? 'Hardware (' + CONFIG.hardware.toUpperCase() + ', CPU if it fails)' : 'CPU (x264)']);
     }
     if (p.bitrate) rows.push(['Source bitrate', (p.bitrate / 1e6).toFixed(1) + ' Mbps']);
