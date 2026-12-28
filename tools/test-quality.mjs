@@ -31,7 +31,7 @@ function player({ apple = false, storage = new Map(), localStorage } = {}) {
     video: { paused: false, pause() { this.paused = true; } },
     CONFIG: { proxy: true, remux: true, transcode: true, maxHeight: 1080 },
     qs: q => new URLSearchParams(Object.entries(q).filter(([, v]) => v != null && v !== '')).toString(),
-    log: noop, setStatus: noop, cancelStart: noop, absTime: () => 100, toast: t => calls.toasts.push(t), fail: r => calls.failed.push(r),
+    log: noop, setStatus: noop, cancelStart: noop, hideOffer: noop, absTime: () => 100, toast: t => calls.toasts.push(t), fail: r => calls.failed.push(r),
     fetchWithin: async url => { calls.fetched.push(url); return { ok: true, json: async () => ({ id: 'mock' }) }; },
     keyframeAt: async (_, at) => at
   });

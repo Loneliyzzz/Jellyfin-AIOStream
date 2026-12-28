@@ -1121,15 +1121,15 @@ body.pseudoFs .playerFrame { z-index: 1000; }
   line-height: 1.6; max-width: min(30em, 80vw); word-break: break-word;
 }
 .playbackInfo b { color: var(--accent); font-weight: 600; }
-.upNext {
+.upNext, .slowOffer {
   position: absolute; right: 1.5em; bottom: 9em; z-index: 5; width: min(22em, 80vw); background: rgba(21, 31, 46, .95); border-radius: .35em; overflow: hidden;
   box-shadow: 0 .4em 1.6em rgba(0, 0, 0, .6);
 }
 .upNext .img { aspect-ratio: 16 / 9; background: #1f2b3d center / cover; }
-.upNext .body { padding: .8em 1em 1em; }
+.upNext .body, .slowOffer .body { padding: .8em 1em 1em; }
 .upNext .label { color: var(--dim); font-size: .85em; }
-.upNext .title { margin: .2em 0 .8em; }
-.upNext .actions { display: flex; gap: .6em; }
+.upNext .title, .slowOffer .title { margin: .2em 0 .8em; }
+.upNext .actions, .slowOffer .actions { display: flex; gap: .6em; }
 .errorPanel {
   position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); z-index: 6; width: min(30em, calc(100vw - 2em)); background: #151f2e; border-radius: .35em;
   padding: 1.4em; box-shadow: 0 .6em 2.4em rgba(0, 0, 0, .6); max-height: calc(100% - 2em); overflow-y: auto;
@@ -1172,7 +1172,7 @@ body.pseudoFs .playerFrame { z-index: 1000; }
 /* The watch page rises over the page it was opened from, and sinks away when closed. */
 #watch.opening { animation: watchIn .45s var(--ease) backwards; }
 #watch.closing { animation: watchOut .26s ease-in forwards; pointer-events: none; }
-.upNext { animation: slideInRight .5s var(--ease) backwards; }
+.upNext, .slowOffer { animation: slideInRight .5s var(--ease) backwards; }
 .errorPanel, .logSheet { animation: popIn .32s var(--ease) backwards; }
 .playbackInfo { animation: fadeIn .25s ease backwards; }
 .trailerFrame { animation: popIn .4s var(--ease) backwards; }
@@ -4855,6 +4855,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     P.earlyEnd = null;
     P.switchedFrom = null;
     P.noQuality = false;
+    P.qualityWorked = 0;
     if (!keepTracks) { P.audioIndex = null; P.subSel = null; P.cues = []; renderSubs(true); stopExtraction(); stopIndexed(); pgsStop(); }
     removeOverlays();
     setStatus('Opening ' + (s.resolution && s.resolution !== 'Unknown' ? s.resolution + ' ' : '') + 'source…', true);
@@ -4971,7 +4972,8 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
         go.pending = false;
         if (!P || P.seq !== my || P.hlsGo !== go) return;
         log('HLS start failed:', e && e.name === 'AbortError' ? 'timed out' : (e && e.message) || String(e));
-        onMediaError(e && e.name !== 'AbortError' && e.message ? e.message : 'The server didn\'t start the stream in time.');
+        var late = !!e && e.name === 'AbortError';
+        onMediaError(e && !late && e.message ? e.message : 'The server didn\'t start the stream in time.', late);
       });
     });
   }
@@ -5000,6 +5002,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
           .then(function (r) { return r.ok ? r.json() : null; })
           .then(function (j) {
             if (!P || P.seq !== my || P.hls !== id || P.progressed) return;
+            if (j && j.sending) P.lastBytes = Date.now();
             if (j && j.repeats >= 10) {
               log('the player asked for the same HLS segment ' + j.repeats + ' times in a row: it can\'t play this ' + (j.ts ? 'MPEG-TS' : 'MP4') + ' stream');
               if (!j.ts && P.probe && P.probe.video && P.probe.video.codec === 'hevc') {
@@ -5064,6 +5067,9 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     P.pendingSeek = mode === 'direct' && seekTo > 0 ? seekTo : null;
     P.loadStarted = Date.now();
     P.rebuffers = [];
+    P.bufferingSince = P.loadStarted;
+    P.lastBytes = P.lastEnd = 0;
+    P.feedStart = null;
     P.gotData = false;
     P.progressed = false;
     P.logged = false;
@@ -5108,8 +5114,12 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
       if (!P || P.seq !== my || P.loadStarted !== started || P.gotData) return;
       var waited = Date.now() - started;
       if (direct && P.gotMeta && waited < 45000) { watchdog = setTimeout(check, 45000 - waited); return; }
+      // Slow, not stuck: another method would send as much, and lose what has arrived. A file whose header still
+      // isn't in after 90 s has it somewhere awkward: repackaged, it comes first.
+      var feed = feedState();
+      if (feed === 'slow' && !P.switchedFrom && (P.gotMeta || waited < 90000)) { watchdog = setTimeout(check, 5000); return; }
       log('no playback after ' + (waited / 1000).toFixed(0) + ' s: ' + mediaState());
-      onMediaError('The source didn\'t start in time.');
+      onMediaError('The source didn\'t start in time.', feed !== 'ready');
       // An HLS stream is handed over once the server has enough of it to play: a player that hasn't started
       // 30 s later won't.
     }, direct ? 20000 : P.hls ? 30000 : P.switchedFrom ? 45000 : 75000);
@@ -5153,8 +5163,11 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     setSource(from.url, 'direct', 0, at);
     return true;
   }
-  /** Falls back step by step: direct -> repackage -> convert -> give up. */
-  function onMediaError(reason) {
+  /**
+   * Falls back step by step: direct -> repackage -> convert -> give up. `stopped`: data stopped coming, rather than
+   * the browser not playing it. Converting can't help that, and is no way to deal with a slow connection.
+   */
+  function onMediaError(reason, stopped) {
     if (!P || !P.stream) return;
     if (backToDirect(reason)) return;
     log('media problem (' + (P.plan ? P.plan.mode : P.mode) + '):', reason, video.error ? 'code ' + video.error.code + ' ' + (video.error.message || '') : '');
@@ -5162,16 +5175,17 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     var plan = P.plan || { mode: 'direct' };
     P.tries[plan.mode] = true;
     if (CONFIG.remux && plan.mode === 'direct' && !P.tries.remux && remuxable(P.probe)) return begin(at, { mode: 'remux' });
-    if (CONFIG.transcode && !P.tries.transcode && plan.mode !== 'transcode') return begin(at, { mode: 'transcode' });
-    // Converting to the quality picked failed: the original, with all its own steps still to try.
-    if (plan.quality) {
+    if (!stopped && CONFIG.transcode && !P.tries.transcode && plan.mode !== 'transcode') return begin(at, { mode: 'transcode' });
+    // Converting to the quality picked failed: the original, with all its own steps still to try. Not when it played
+    // and then stopped coming: the original is larger still.
+    if (plan.quality && !(stopped && P.qualityWorked === plan.quality)) {
       P.noQuality = true;
       P.tries.transcode = false;
       toast('Couldn\'t convert to ' + plan.quality + 'p, so the original is playing.');
       return begin(at);
     }
     // Converting only to fit the bitrate limit failed: playing the original beats not playing at all.
-    if (plan.bitrate && CONFIG.remux && !P.tries.remux && P.probe && remuxable(P.probe)) return begin(at, { mode: 'remux' });
+    if (plan.bitrate && !plan.quality && CONFIG.remux && !P.tries.remux && P.probe && remuxable(P.probe)) return begin(at, { mode: 'remux' });
     fail(reason || 'Your browser can\'t play this source.', {});
   }
   video.addEventListener('error', function () {
@@ -5192,7 +5206,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
       log('audio output failed at ' + at.toFixed(1) + ' s; reloading');
       return P.mode === 'direct' ? setSource(video.getAttribute('src'), 'direct', 0, at) : begin(at, P.plan);
     }
-    onMediaError(code === 4 ? 'Your browser can\'t play this file.' : code === 2 ? 'The connection to the source dropped.' : 'Playback failed.');
+    onMediaError(code === 4 ? 'Your browser can\'t play this file.' : code === 2 ? 'The connection to the source dropped.' : 'Playback failed.', code === 2);
   });
   video.addEventListener('loadedmetadata', function () {
     if (!P) return;
@@ -5212,6 +5226,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     clearStall();
     if (!P.logged) { P.logged = true; log('playing (' + P.mode + ') after ' + ((Date.now() - P.loadStarted) / 1000).toFixed(1) + ' s'); }
     P.hadData = P.gotData = true;
+    if (P.plan && !(P.hlsGo && P.hlsGo.pending)) P.qualityWorked = P.plan.quality || 0;
     P.pendingSeek = null;
     reportPlayback(P.reported ? 'Progress' : '');
     if (holdForSubtitles()) return;
@@ -5280,6 +5295,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     resumeTimer = setTimeout(function () {
       if (P !== player || P.beginToken !== token || P.userPaused || P.seekWait || P.holding ||
           video.paused || video.ended || video.seeking || Math.abs(absTime() - at) >= 0.25) return;
+      if (feedState() === 'slow') return watchResume(); // still loading: a fresh stream would start from nothing
       log('resume stalled at ' + at.toFixed(1) + ' s; restarting stream');
       clearStall();
       video.pause();
@@ -5294,26 +5310,112 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     if (!P || P.userPaused) return;
     setStatus(P.gotData ? '' : $('pstatus').textContent, true);
     if (P.hls && P.progressed) checkHls(P.hls);
-    // Another audio track through the server that keeps pausing to load: the server can't keep up.
-    if (P.switchedFrom && P.gotData && P.mode !== 'direct') {
+    if (!P.bufferingSince) P.bufferingSince = Date.now();
+    // Pauses to load in the last minute, not counting the viewer's own jumps.
+    if (P.gotData && !video.seeking) {
       var now = Date.now();
-      P.rebuffers = (P.rebuffers || []).filter(function (x) { return now - x < 60000; }).concat([now]);
-      if (P.rebuffers.length >= 3 && backToDirect('kept pausing to load')) return;
+      P.rebuffers = (P.rebuffers || []).filter(function (x) { return now - x.at < 60000; }).concat([{ at: now, end: bufferedEnd() }]);
     }
+    // Another audio track through the server that keeps pausing to load: the server can't keep up.
+    if (P.switchedFrom && P.gotData && P.mode !== 'direct' && P.rebuffers.length >= 3 && backToDirect('kept pausing to load')) return;
     if (!P.gotData || stallTimer) return;
-    var my = P.seq, started = P.loadStarted, at = absTime(), wait = P.switchedFrom ? 10000 : 25000;
-    stallTimer = setTimeout(function () {
+    var my = P.seq, started = P.loadStarted, at = absTime(), wait = P.switchedFrom ? 10000 : P.hls ? 60000 : 25000;
+    // (HLS gets longer: a reverse proxy can hide from the server that a segment is still on its way.)
+    stallTimer = setTimeout(function look() {
       stallTimer = null;
       if (!P || P.userPaused || P.seq !== my || P.loadStarted !== started || !video.paused && video.readyState >= 3 || P.hlsGo && P.hlsGo.pending) return;
-      log('stalled for ' + wait / 1000 + ' s at ' + at.toFixed(1) + ' s (' + P.mode + ')');
-      if (P.mode === 'direct') return onMediaError('The source stopped sending data.');
+      var feed = feedState();
+      // Slow, not stuck: it keeps loading where it is.
+      if (feed === 'slow' && !P.switchedFrom) { stallTimer = setTimeout(look, 5000); return; }
+      log('stalled for ' + wait / 1000 + ' s at ' + at.toFixed(1) + ' s (' + P.mode + ', ' + feed + ')');
+      if (P.mode === 'direct') return onMediaError('The source stopped sending data.', feed !== 'ready');
       if (backToDirect('stalled')) return;
       if ((P.stallRetries = (P.stallRetries || 0) + 1) <= 2) { setStatus('Reconnecting…', true); return begin(absTime() || at); }
-      onMediaError('The source stopped sending data.');
+      onMediaError('The source stopped sending data.', feed !== 'ready');
     }, wait);
   });
   video.addEventListener('timeupdate', function () { if (stallTimer && video.readyState >= 3) clearStall(); });
   video.addEventListener('canplay', function () { if (P) { P.hadData = P.gotData = true; if (!video.paused || P.userPaused) setStatus('', false); } });
+
+  // ---- slow connections: told apart from streams that are broken or have stopped, and offered a lower quality
+  video.addEventListener('progress', function () { if (P) P.lastBytes = Date.now(); });
+  video.addEventListener('playing', function () { if (P) { P.bufferingSince = 0; P.smoothSince = Date.now(); } });
+  // After a jump the buffer starts anew, so what was measured before it no longer counts.
+  video.addEventListener('seeking', function () { if (P) { P.rebuffers = []; P.feedStart = null; } });
+  /** Where the video buffered from the playhead on ends (the playhead when nothing is), in the element's time. */
+  function bufferedEnd() {
+    var t = video.currentTime || 0;
+    for (var i = 0; i < video.buffered.length; i++) {
+      if (t >= video.buffered.start(i) - 0.5 && t <= video.buffered.end(i) + 0.5) return Math.max(t, video.buffered.end(i));
+    }
+    return t;
+  }
+  /**
+   * While it isn't playing: 'slow' when data still comes, 'stopped' when none has for a while, 'ready' when there's
+   * plenty to play and the browser still doesn't, which means it can't.
+   */
+  function feedState() {
+    if (bufferedEnd() - (video.currentTime || 0) >= 10) return 'ready';
+    return Date.now() - (P.lastBytes || 0) < 8000 ? 'slow' : 'stopped';
+  }
+  /** What's playing takes about this much, in bits per second; 0 when unknown. */
+  function playingBitrate() {
+    var own = (P.probe && P.probe.bitrate) || 0;
+    if (P.mode !== 'transcode') return own;
+    return (P.plan && P.plan.bitrate) || Math.min(own || 8e6, 8e6); // the server's aim without a limit
+  }
+  /** How fast the video has been arriving since it ran dry, in bits per second; null when that can't be told. */
+  function connectionSpeed() {
+    var from = (P.rebuffers || [])[0] || P.feedStart;
+    var took = from ? (Date.now() - from.at) / 1000 : 0, grown = from ? bufferedEnd() - from.end : 0;
+    return took >= 4 && grown > 0 ? (grown * playingBitrate() / took) || null : null;
+  }
+  /** The largest quality the connection can keep up with, if it's clearly smaller than what's playing. */
+  function suggestQuality() {
+    var now = (P.plan && P.plan.quality) || Infinity, rate = playingBitrate() || Infinity, speed = connectionSpeed();
+    var smaller = qualityOptions(P.probe).filter(function (q) { return q.height < now && q.bitrate <= rate * 0.7; });
+    var fits = speed ? smaller.filter(function (q) { return q.bitrate <= speed * 0.8; })[0] || smaller[smaller.length - 1] : smaller[0];
+    return fits || null;
+  }
+  function hideOffer() { playerEl.querySelectorAll('.slowOffer').forEach(function (n) { n.remove(); }); }
+  function offerSlow() {
+    if (P.offerOff || playerEl.querySelector('.slowOffer, .upNext, .errorPanel')) return;
+    var q = suggestQuality();
+    if (!q) return;
+    log('slow connection: offering ' + q.height + 'p' + (connectionSpeed() ? ', about ' + mbps(connectionSpeed()) + ' is arriving' : ''));
+    var box = document.createElement('div');
+    box.className = 'slowOffer';
+    box.innerHTML = '<div class="body"><div class="title">Slow connection? Switch to ' + q.height + 'p</div>' +
+      '<div class="actions"><button class="raisedButton primary" data-a="switch">Switch</button><button class="raisedButton" data-a="no">Not now</button></div></div>';
+    box.addEventListener('click', function (e) {
+      var a = e.target.closest('[data-a]');
+      if (!a) return;
+      box.remove();
+      if (!P) return;
+      if (a.getAttribute('data-a') === 'switch') pickQuality(q.height); else P.offerOff = true;
+    });
+    playerEl.appendChild(box);
+  }
+  /** Every couple of seconds: whether data still comes, and whether to offer a lower quality. */
+  function checkSlow() {
+    if (!P || !P.stream) return;
+    var now = Date.now(), end = bufferedEnd();
+    if (end > (P.lastEnd || 0) && video.buffered.length) P.lastBytes = now;
+    P.lastEnd = end;
+    if (!P.feedStart && video.buffered.length) P.feedStart = { at: now, end: end };
+    if (P.userPaused || P.seekWait || P.holding || (P.hlsGo && P.hlsGo.pending)) return;
+    if (P.bufferingSince && P.hls) askHls(P.hls);
+    if (!P.bufferingSince && !video.paused && now - (P.smoothSince || 0) >= 30000) return hideOffer();
+    var pauses = (P.rebuffers || []).filter(function (x) { return now - x.at < 60000; }).length;
+    if ((pauses >= 3 || (P.bufferingSince && now - P.bufferingSince >= 10000)) && feedState() === 'slow') offerSlow();
+  }
+  /** Apple's players don't say that a segment is still on its way; the server knows. */
+  function askHls(id) {
+    fetch(BASE + '/AioStream/Hls/' + encodeURIComponent(id) + '/state', { cache: 'no-store' })
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (j) { if (j && j.sending && P && P.hls === id) P.lastBytes = Date.now(); }, function () { /* offline */ });
+  }
+  setInterval(checkSlow, 2000);
   video.addEventListener('pause', function () { if (P && P.holding) return; updatePlayButton(); showOsd(); saveProgress(); reportPlayback('Progress'); watchEl.classList.add('paused'); });
   // Playing again by any means (picture-in-picture, the system's media keys, the element itself) ends a pause the viewer made.
   video.addEventListener('play', function () {
@@ -6221,6 +6323,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
   /** Plays at another quality (0: the original) from the same spot, now and from here on. */
   function pickQuality(height) {
     saveQuality(height);
+    hideOffer();
     if (!P || !P.stream || ((P.plan && P.plan.quality) || 0) === height) return;
     P.noQuality = false;
     P.tries.transcode = false;
@@ -6493,7 +6596,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     requestAnimationFrame(function () { window.scrollTo(0, y); });
   }
   function removeOverlays() {
-    playerEl.querySelectorAll('.errorPanel,.upNext,.playbackInfo').forEach(function (n) { n.remove(); });
+    playerEl.querySelectorAll('.errorPanel,.upNext,.slowOffer,.playbackInfo').forEach(function (n) { n.remove(); });
     clearInterval(upNextTimer);
     if (P) P.upNextShown = false;
     if (infoOn) setTimeout(renderInfo, 0);
@@ -6606,6 +6709,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
       preview.remove();
     }
     P.upNextShown = true;
+    hideOffer();
     var v = P.nextEp, meta = P.info.meta;
     var box = document.createElement('div');
     box.className = 'upNext';

@@ -155,6 +155,7 @@ console.log(count, 'simulated routing cases passed');
     absTime: () => position, log: noop,
     setTimeout(fn, ms) { assert.equal(ms, 3000); return timer = fn; },
     clearTimeout(id) { if (id === timer) timer = null; },
+    feedState: () => 'ready',
     P, video, totalDuration: () => 500, updateSlider: noop, clearStall: noop,
     begin: t => events.push('start ' + t), cancelStart: noop,
     BASE: '', ix: null, armWatchdog: noop
