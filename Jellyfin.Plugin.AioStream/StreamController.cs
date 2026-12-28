@@ -958,7 +958,7 @@ public class StreamController : ControllerBase
         if (file == "state")
         {
             Response.Headers.CacheControl = "no-cache, no-store";
-            return Content(new JsonObject { ["repeats"] = hls.Repeats, ["ts"] = hls.Ts, ["sending"] = hls.Sending }.ToJsonString(), MediaTypeNames.Application.Json);
+            return Content(new JsonObject { ["repeats"] = hls.Repeats, ["ts"] = hls.Ts, ["sending"] = hls.Sending, ["more"] = hls.More }.ToJsonString(), MediaTypeNames.Application.Json);
         }
 
         string extension = hls.Extension;

@@ -5174,7 +5174,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     P.pendingSeek = mode === 'direct' && seekTo > 0 ? seekTo : null;
     P.loadStarted = Date.now();
     P.rebuffers = [];
-    P.bufferingSince = P.loadStarted;
+    P.bufferingSince = P.grewAt = P.loadStarted;
     P.lastBytes = P.lastEnd = 0;
     P.feedStart = null;
     P.gotData = false;
@@ -5495,7 +5495,8 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     if (!P) return;
     P.rebuffers = [];
     P.feedStart = null;
-    if (P.bufferingSince) P.bufferingSince = Date.now();
+    P.grewAt = Date.now();
+    if (P.bufferingSince) P.bufferingSince = P.grewAt;
   });
   /** Where the video buffered from the playhead on ends (the playhead when nothing is), in the element's time. */
   function bufferedEnd() {
@@ -5557,7 +5558,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
   function checkSlow() {
     if (!P || !P.stream) return;
     var now = Date.now(), end = bufferedEnd();
-    if (end > (P.lastEnd || 0) && video.buffered.length) P.lastBytes = now;
+    if (end > (P.lastEnd || 0) && video.buffered.length) P.lastBytes = P.grewAt = now;
     P.lastEnd = end;
     if (!P.feedStart && video.buffered.length) P.feedStart = { at: now, end: end };
     if (P.userPaused || P.seekWait || P.holding || (P.hlsGo && P.hlsGo.pending)) return;
@@ -5566,11 +5567,23 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     var pauses = (P.rebuffers || []).filter(function (x) { return now - x.at < 60000; }).length;
     if ((pauses >= 3 || (P.bufferingSince && now - P.bufferingSince >= 10000)) && feedState() === 'slow') offerSlow();
   }
-  /** Apple's players don't say that a segment is still on its way; the server knows. */
+  /** Apple's players don't say that a segment is still on its way, or that they've given up; the server knows. */
   function askHls(id) {
     fetch(BASE + '/AioStream/Hls/' + encodeURIComponent(id) + '/state', { cache: 'no-store' })
-      .then(function (r) { return r.ok ? r.json() : null; })
-      .then(function (j) { if (j && j.sending && P && P.hls === id) P.lastBytes = Date.now(); }, function () { /* offline */ });
+      .then(function (r) {
+        if (r.status === 404) checkHls(id);
+        return r.ok ? r.json() : null;
+      })
+      .then(function (j) {
+        if (!j || !P || P.hls !== id || !P.bufferingSince) return;
+        if (j.sending) { P.lastBytes = Date.now(); return; }
+        // It had plenty when the last segment came, ran dry long after, and there are more it never asked for: it has
+        // given up on this stream. (On a slow connection it runs dry soon after the last one.)
+        if (j.more && P.bufferingSince - P.grewAt >= 30000 && Date.now() - P.bufferingSince >= 3000) {
+          log('the player stopped asking for segments ' + ((P.bufferingSince - P.grewAt) / 1000).toFixed(0) + ' s before it ran dry at ' + absTime().toFixed(1) + ' s; starting a new stream');
+          begin(absTime(), P.plan);
+        }
+      }, function () { /* offline */ });
   }
   setInterval(checkSlow, 2000);
   video.addEventListener('pause', function () { if (P && P.holding) return; updatePlayButton(); showOsd(); saveProgress(); reportPlayback('Progress'); watchEl.classList.add('paused'); });

@@ -33,6 +33,20 @@ public sealed class HlsStream : IDisposable
     private const double Lookahead = 120;
 
     /// <summary>
+    /// Past <see cref="Lookahead"/> a segment is still added this often. A playlist without an end has to keep growing:
+    /// Apple's players take one that stays the same for 1.5 target durations (18 s) as broken, and never ask for another
+    /// segment. On mobile data they fill their buffer in one go and then ask for nothing for a minute or more, which
+    /// used to stop the playlist, and with it the video once the buffer ran out.
+    /// </summary>
+    private static readonly TimeSpan KeepGrowing = TimeSpan.FromSeconds(MinTargetDuration * 0.75);
+
+    /// <summary>
+    /// No further ahead than this, in seconds, however long the player is quiet: only a paused one is for this long
+    /// (about five minutes), and the page starts a new stream if that one can't go on.
+    /// </summary>
+    private const double MaxLookahead = 360;
+
+    /// <summary>
     /// Segments further behind the player than this are deleted, which keeps a 4K stream's temporary files to a few
     /// GB. The page only seeks within what the player has buffered; further back restarts ffmpeg, as any far seek does.
     /// </summary>
@@ -64,6 +78,7 @@ public sealed class HlsStream : IDisposable
     private int _lastSegment = -1;
     private int _repeats;
     private int _sending;
+    private long _publishedAt = Environment.TickCount64;
     private long _lastAccess = Environment.TickCount64;
 
     public HlsStream(string folder, bool ts, string? videoRange = null)
@@ -164,6 +179,9 @@ public sealed class HlsStream : IDisposable
 
     /// <summary>Whether a segment is on its way to the player: on a slow connection one takes longer than it plays.</summary>
     public bool Sending => Volatile.Read(ref _sending) > 0;
+
+    /// <summary>Whether there are segments the player hasn't asked for.</summary>
+    public bool More => Count > 0 && !PlayerReachedEnd;
 
     /// <summary>A segment starts being sent; <see cref="EndSend"/> follows once it's out, or the player has gone.</summary>
     public void BeginSend() => Interlocked.Increment(ref _sending);
@@ -717,6 +735,7 @@ public sealed class HlsStream : IDisposable
             }
 
             _segments.Add(new Segment(index, start, length) { Bytes = bytes });
+            _publishedAt = Environment.TickCount64;
             count = _segments.Count;
             Trim();
         }
@@ -754,7 +773,7 @@ public sealed class HlsStream : IDisposable
         }
     }
 
-    /// <summary>Holds ffmpeg back while the stream is far enough ahead of the player.</summary>
+    /// <summary>Holds ffmpeg back while the stream is far enough ahead of the player, as far as the playlist allows (see <see cref="KeepGrowing"/>).</summary>
     private async Task WaitForPlayerAsync(double made, TimeSpan idleLimit, CancellationToken ct)
     {
         while (true)
@@ -765,12 +784,14 @@ public sealed class HlsStream : IDisposable
             }
 
             double asked;
+            bool due;
             lock (_lock)
             {
+                due = Environment.TickCount64 - _publishedAt >= KeepGrowing.TotalMilliseconds;
                 asked = _requested >= 0 && _requested < _segments.Count ? _segments[_requested].Start : 0;
             }
 
-            if (made - asked < Lookahead)
+            if (made - asked < (due ? MaxLookahead : Lookahead))
             {
                 return;
             }

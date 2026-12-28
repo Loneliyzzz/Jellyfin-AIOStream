@@ -56,10 +56,10 @@ function scene({ apple = false, probe = film(1920, 1080, 12e6), config = {}, hls
     ensureExtraction: noop, updatePositionState: noop, updateSlider: noop, saveProgress: noop, checkSubtitles: noop, prepareNext: noop, totalDuration: () => 1440, holdForSubtitles: () => false, esc: s => s, $: () => ({ textContent: '' }),
     absTime: () => (ctx.P.mode === 'direct' ? 0 : ctx.P.offset) + video.currentTime,
     toast: t => calls.toasts.push(t), fail: r => calls.failed.push(r),
-    fetch: async url => ({ ok: true, status: 200, json: async () => /\/state$/.test(url) ? { repeats: 0, ts: true, sending: !!hls.sending } : { id: 'mock', t: 0 } })
+    fetch: async url => hls.gone ? { ok: false, status: 404 } : { ok: true, status: 200, json: async () => /\/state$/.test(url) ? { repeats: 0, ts: true, sending: !!hls.sending, more: !!hls.more } : { id: 'mock', t: 0 } }
   });
   vm.runInContext(source, ctx);
-  ctx.fetchWithin = hls.start || (async url => /HlsStart/.test(url) ? { ok: true, json: async () => ({ id: 'mock' }) } : { ok: true, json: async () => ({ t: +/[?&]t=([\d.]+)/.exec(url)[1] }) });
+  ctx.fetchWithin = hls.start || (async url => /HlsStart/.test(url) ? (hls.gone = false, { ok: true, json: async () => ({ id: 'mock' }) }) : { ok: true, json: async () => ({ t: +/[?&]t=([\d.]+)/.exec(url)[1] }) });
   ctx.restartAt = () => { calls.restarts++; };
   ctx.P = { stream: { ticket: 'test', filename: 'a.mp4' }, probe, audioIndex: 0, tries: {}, seq: 1, mode: null, offset: 0 };
   const settle = () => new Promise(r => setImmediate(r));
@@ -216,6 +216,43 @@ for (const [sending, count] of [[true, 1], [false, 2]]) {
   await s.settle();
   await s.pass(90);
   assert.equal(s.calls.modes.length, count, 'HLS segment ' + (sending ? 'on its way: waits' : 'not coming: starts again'));
+}
+
+// An iPhone that stopped asking for segments though the server has more: it had plenty buffered when the last one came,
+// and ran dry long after. Started again at once, rather than after the stall timer's minute.
+const iphone = async (hls, fill) => {
+  const s = scene({ apple: true, hls });
+  s.ctx.P.tries.direct = true;
+  s.ctx.begin(0); await s.settle(); await s.settle();
+  s.setBuffer(0, fill); s.fire('canplay', { readyState: 4 }); s.fire('playing');
+  await s.pass(2);
+  s.video.currentTime = 2;
+  s.fire('timeupdate');
+  for (let t = 2; t < fill; t++) { s.video.currentTime = t; await s.pass(1); }
+  s.video.currentTime = fill;
+  s.fire('waiting', { readyState: 2 });
+  return s;
+};
+{
+  const s = await iphone({ more: true }, 90);
+  assert.equal(s.calls.modes.length, 1);
+  await s.pass(6);
+  assert.deepEqual(s.calls.modes, ['remux', 'remux'], 'started again within seconds');
+  s.setBuffer(0, 0); s.fire('canplay', { readyState: 4 }); s.fire('waiting', { readyState: 2 });
+  await s.pass(20);
+  assert.equal(s.calls.modes.length, 2, 'not again and again at one place');
+}
+for (const [why, hls, fill] of [['a segment is on its way', { more: true, sending: true }, 90], ['the server has no more yet', { more: false }, 90], ['it ran dry soon after the last segment: slow', { more: true }, 9]]) {
+  const s = await iphone(hls, fill);
+  await s.pass(20);
+  assert.equal(s.calls.modes.length, 1, why + ': waits');
+}
+{
+  const hls = { more: false }, s = await iphone(hls, 90);
+  await s.pass(4);
+  hls.gone = true;
+  await s.pass(4);
+  assert.equal(s.calls.modes.length, 2, 'the stream went away while buffering: started again at once');
 }
 
 // The offer.
