@@ -63,6 +63,7 @@ public sealed class HlsStream : IDisposable
     private int _segmentRequests;
     private int _lastSegment = -1;
     private int _repeats;
+    private int _sending;
     private long _lastAccess = Environment.TickCount64;
 
     public HlsStream(string folder, bool ts, string? videoRange = null)
@@ -160,6 +161,14 @@ public sealed class HlsStream : IDisposable
             }
         }
     }
+
+    /// <summary>Whether a segment is on its way to the player: on a slow connection one takes longer than it plays.</summary>
+    public bool Sending => Volatile.Read(ref _sending) > 0;
+
+    /// <summary>A segment starts being sent; <see cref="EndSend"/> follows once it's out, or the player has gone.</summary>
+    public void BeginSend() => Interlocked.Increment(ref _sending);
+
+    public void EndSend() => Interlocked.Decrement(ref _sending);
 
     /// <summary>The RFC 6381 codecs of an MP4 stream (as in "hvc1.2.4.L120.90,mp4a.40.2"), once its init segment is in.</summary>
     public string? Codecs

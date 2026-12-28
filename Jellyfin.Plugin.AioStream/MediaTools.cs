@@ -361,7 +361,7 @@ public sealed class MediaTools
     /// player id, a remux replaces that page's previous one, and the same ffmpeg writes the file's text
     /// subtitles to temporary files, so the file is downloaded once and only as fast as it's watched.
     /// </summary>
-    public async Task RemuxAsync(StreamTicket ticket, HttpResponse response, double start, int audio, bool transcodeVideo, string? player, long maxBitrate, long? generation, CancellationToken ct)
+    public async Task RemuxAsync(StreamTicket ticket, HttpResponse response, double start, int audio, bool transcodeVideo, string? player, long maxBitrate, int quality, long? generation, CancellationToken ct)
     {
         string ffmpeg = _paths.Ffmpeg ?? throw new InvalidOperationException("Jellyfin's ffmpeg wasn't found.");
         PlaybackSession? session = string.IsNullOrEmpty(player) ? null : new PlaybackSession(ticket.Id, start, CancellationTokenSource.CreateLinkedTokenSource(ct));
@@ -391,7 +391,7 @@ public sealed class MediaTools
                     UseSubtitleFiles(session, subtitleFiles, subs);
                 }
 
-                List<string> args = RemuxArgs(ticket, start, audio, transcodeVideo, maxBitrate, hw, hls: false, out string kind);
+                List<string> args = RemuxArgs(ticket, start, audio, transcodeVideo, maxBitrate, quality, hw, hls: false, out string kind);
                 if (await PipeAsync(ffmpeg, subs ? [.. args, .. subtitleArgs] : args, response, kind, ticket, start, token).ConfigureAwait(false))
                 {
                     return;
@@ -442,7 +442,7 @@ public sealed class MediaTools
     /// stream, whose subtitle requests then follow this one (<see cref="WaitForSessionAsync"/>).
     /// </summary>
     /// <remarks>Throws <see cref="StaleStartException"/> when the page has asked for a newer start meanwhile.</remarks>
-    public async Task<string?> StartHlsAsync(StreamTicket ticket, double start, int audio, bool transcodeVideo, string player, long maxBitrate, long? generation, CancellationToken ct)
+    public async Task<string?> StartHlsAsync(StreamTicket ticket, double start, int audio, bool transcodeVideo, string player, long maxBitrate, int quality, long? generation, CancellationToken ct)
     {
         string ffmpeg = _paths.Ffmpeg ?? throw new InvalidOperationException("Jellyfin's ffmpeg wasn't found.");
         var session = new PlaybackSession(ticket.Id, start, new CancellationTokenSource());
@@ -459,7 +459,7 @@ public sealed class MediaTools
         session.Hls = hls;
         List<string> subtitleArgs = SubtitleArgs(ticket, session);
         _hls[session.Id] = session;
-        _ = Task.Run(() => RunHlsAsync(ffmpeg, session, player, ticket, start, audio, transcodeVideo, maxBitrate, subtitleArgs));
+        _ = Task.Run(() => RunHlsAsync(ffmpeg, session, player, ticket, start, audio, transcodeVideo, maxBitrate, quality, subtitleArgs));
 
         // The page gave up waiting: nobody will play it.
         using (ct.Register(() =>
@@ -474,7 +474,7 @@ public sealed class MediaTools
         }
     }
 
-    private async Task RunHlsAsync(string ffmpeg, PlaybackSession session, string player, StreamTicket ticket, double start, int audio, bool transcodeVideo, long maxBitrate, List<string> subtitleArgs)
+    private async Task RunHlsAsync(string ffmpeg, PlaybackSession session, string player, StreamTicket ticket, double start, int audio, bool transcodeVideo, long maxBitrate, int quality, List<string> subtitleArgs)
     {
         HlsStream hls = session.Hls!;
         CancellationToken token = session.Token;
@@ -492,7 +492,7 @@ public sealed class MediaTools
                     UseSubtitleFiles(session, subtitleFiles, subs);
                 }
 
-                List<string> args = RemuxArgs(ticket, start, audio, transcodeVideo, maxBitrate, hw, hls: true, out string kind);
+                List<string> args = RemuxArgs(ticket, start, audio, transcodeVideo, maxBitrate, quality, hw, hls: true, out string kind);
                 (made, complete) = await SegmentAsync(ffmpeg, subs ? [.. args, .. subtitleArgs] : args, hls, kind, ticket, start, token).ConfigureAwait(false);
                 if (made > 0 || token.IsCancellationRequested)
                 {
@@ -649,7 +649,7 @@ public sealed class MediaTools
     private static bool HlsAsTs(string? codec, bool transcodeVideo)
         => transcodeVideo || codec is not ("hevc" or "h265");
 
-    private List<string> RemuxArgs(StreamTicket ticket, double start, int audio, bool transcodeVideo, long maxBitrate, HardwareChoice? hw, bool hls, out string kind)
+    private List<string> RemuxArgs(StreamTicket ticket, double start, int audio, bool transcodeVideo, long maxBitrate, int quality, HardwareChoice? hw, bool hls, out string kind)
     {
         JsonObject? probe = ticket.Probe == null ? null : JsonNode.Parse(ticket.Probe) as JsonObject;
         string videoCodec = probe?["video"]?["codec"]?.GetValue<string>() ?? string.Empty;
@@ -657,9 +657,19 @@ public sealed class MediaTools
         string audioCodec = audioTrack?["codec"]?.GetValue<string>() ?? string.Empty;
         int channels = audioTrack?["channels"]?.GetValue<int>() ?? 0;
 
-        // Converted video gets the bitrate limit minus the audio; it also drops to 720p / 480p at low limits.
+        // Converted video gets the bitrate limit minus the audio. It also drops to 720p / 480p at low limits, unless
+        // the viewer picked a quality: that's the size they get.
         long videoBitrate = maxBitrate > 0 ? Math.Max(400_000, maxBitrate - 192_000) : 0;
-        int height = VideoEncoders.HeightFor(Plugin.Settings.MaxTranscodeHeight, videoBitrate);
+        int height;
+        if (quality > 0)
+        {
+            quality = Math.Clamp(quality, 360, Math.Clamp(Plugin.Settings.MaxTranscodeHeight, 360, 2160));
+            height = VideoEncoders.FitHeight(quality, probe?["video"]?["width"]?.GetValue<int>() ?? 0, probe?["video"]?["height"]?.GetValue<int>() ?? 0);
+        }
+        else
+        {
+            height = VideoEncoders.HeightFor(Plugin.Settings.MaxTranscodeHeight, videoBitrate);
+        }
 
         // ffmpeg seeks ~0.13 s before -ss when a file has B-frames, so seeking exactly onto a keyframe lands
         // on the one before it (often 10 s earlier). Seeking a little past it and keeping the source
@@ -727,7 +737,7 @@ public sealed class MediaTools
         }
 
         args.Add("pipe:1");
-        kind = transcodeVideo ? $"transcode ({encoder}{(videoBitrate > 0 ? ", " + (maxBitrate / 1_000_000.0).ToString("0.#", CultureInfo.InvariantCulture) + " Mbps" : string.Empty)})" : "remux";
+        kind = transcodeVideo ? $"transcode ({encoder}{(quality > 0 ? $", {quality}p" : string.Empty)}{(videoBitrate > 0 ? ", " + (maxBitrate / 1_000_000.0).ToString("0.#", CultureInfo.InvariantCulture) + " Mbps" : string.Empty)})" : "remux";
         return args;
     }
 

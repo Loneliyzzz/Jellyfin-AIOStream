@@ -149,6 +149,7 @@ public class StreamController : ControllerBase
             ["isAdmin"] = User.IsInRole("Administrator"),
             ["remote"] = !_server.IsLocal(HttpContext),
             ["maxBitrate"] = BitrateLimit(),
+            ["maxHeight"] = Math.Clamp(c.MaxTranscodeHeight, 360, 2160),
             ["hardware"] = c.UseHardwareEncoding ? _server.Hardware?.Type : null,
             ["calendar"] = CalendarPath(),
             ["subIndex"] = true,
@@ -815,7 +816,7 @@ public class StreamController : ControllerBase
     /// <summary>Repackaged (or converted) for the browser with Jellyfin's ffmpeg, from <paramref name="t"/> seconds.</summary>
     [HttpGet("Remux/{ticket}")]
     [AllowAnonymous]
-    public async Task Remux([FromRoute] string ticket, [FromQuery] double t, [FromQuery] int a, [FromQuery] int vt, [FromQuery] string? p, [FromQuery] long? b, [FromQuery] long? g, CancellationToken ct)
+    public async Task Remux([FromRoute] string ticket, [FromQuery] double t, [FromQuery] int a, [FromQuery] int vt, [FromQuery] string? p, [FromQuery] long? b, [FromQuery] int? q, [FromQuery] long? g, CancellationToken ct)
     {
         PluginConfiguration c = Plugin.Settings;
         StreamTicket? st = _tickets.Get(ticket);
@@ -840,7 +841,7 @@ public class StreamController : ControllerBase
                 await _media.ProbeAsync(st, ct).ConfigureAwait(false);
             }
 
-            await _media.RemuxAsync(st, Response, Math.Max(0, t), a, transcode, PlayerId(p), RemuxBitrate(b), g, ct).ConfigureAwait(false);
+            await _media.RemuxAsync(st, Response, Math.Max(0, t), a, transcode, PlayerId(p), RemuxBitrate(b), q ?? 0, g, ct).ConfigureAwait(false);
         }
         catch (HttpRequestException ex)
         {
@@ -860,7 +861,7 @@ public class StreamController : ControllerBase
     [HttpGet("HlsStart/{ticket}")]
     [AllowAnonymous]
     [Produces(MediaTypeNames.Application.Json)]
-    public async Task<ActionResult> HlsStart([FromRoute] string ticket, [FromQuery] double t, [FromQuery] int a, [FromQuery] int vt, [FromQuery] string? p, [FromQuery] long? b, [FromQuery] long? g, CancellationToken ct)
+    public async Task<ActionResult> HlsStart([FromRoute] string ticket, [FromQuery] double t, [FromQuery] int a, [FromQuery] int vt, [FromQuery] string? p, [FromQuery] long? b, [FromQuery] int? q, [FromQuery] long? g, CancellationToken ct)
     {
         PluginConfiguration c = Plugin.Settings;
         StreamTicket? st = _tickets.Get(ticket);
@@ -885,7 +886,7 @@ public class StreamController : ControllerBase
                 await _media.ProbeAsync(st, ct).ConfigureAwait(false);
             }
 
-            string? id = await _media.StartHlsAsync(st, t, a, transcode, player, RemuxBitrate(b), g, ct).ConfigureAwait(false);
+            string? id = await _media.StartHlsAsync(st, t, a, transcode, player, RemuxBitrate(b), q ?? 0, g, ct).ConfigureAwait(false);
             return id == null
                 ? Problem("The server's ffmpeg couldn't " + (transcode ? "convert" : "repackage") + " this source.", statusCode: StatusCodes.Status502BadGateway)
                 : Content(new JsonObject { ["id"] = id, ["playlist"] = _media.Hls(id)?.MasterPlaylist() != null ? "master.m3u8" : "index.m3u8" }.ToJsonString(), MediaTypeNames.Application.Json);
@@ -953,11 +954,11 @@ public class StreamController : ControllerBase
         }
 
         // For the page: a player that keeps asking for the same segment can't play the stream, and won't say so
-        // for a long time.
+        // for a long time; and one still receiving a segment is on a slow connection, not a broken stream.
         if (file == "state")
         {
             Response.Headers.CacheControl = "no-cache, no-store";
-            return Content(new JsonObject { ["repeats"] = hls.Repeats, ["ts"] = hls.Ts }.ToJsonString(), MediaTypeNames.Application.Json);
+            return Content(new JsonObject { ["repeats"] = hls.Repeats, ["ts"] = hls.Ts, ["sending"] = hls.Sending }.ToJsonString(), MediaTypeNames.Application.Json);
         }
 
         string extension = hls.Extension;
@@ -971,7 +972,18 @@ public class StreamController : ControllerBase
                 LogHlsRequest(id, "segment " + file + (path == null ? " (not there)" : repeats > 1 ? $" for the {repeats}th time in a row: it can't play it" : string.Empty));
             }
 
-            return path != null ? PhysicalFile(path, hls.Ts ? "video/mp2t" : "video/mp4", enableRangeProcessing: true) : NotFound();
+            if (path == null)
+            {
+                return NotFound();
+            }
+
+            hls.BeginSend();
+            Response.OnCompleted(() =>
+            {
+                hls.EndSend();
+                return Task.CompletedTask;
+            });
+            return PhysicalFile(path, hls.Ts ? "video/mp2t" : "video/mp4", enableRangeProcessing: true);
         }
 
         LogHlsRequest(id, "an unknown file " + file);

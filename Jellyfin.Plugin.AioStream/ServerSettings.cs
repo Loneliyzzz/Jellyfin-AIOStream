@@ -97,6 +97,21 @@ public static class VideoEncoders
     }
 
     /// <summary>
+    /// Output height for a quality the viewer picked (720 for 720p...). Qualities are named after 16:9 pictures, so a
+    /// wide film counts by its width: 1920x800 is 1080p, and its 720p is 534 high (1282x534), not 720.
+    /// </summary>
+    public static int FitHeight(int quality, int width, int height)
+    {
+        if (width <= 0 || height <= 0)
+        {
+            return quality;
+        }
+
+        double full = Math.Max(height, width * 9 / 16.0);
+        return (int)Math.Round(height * quality / full / 2) * 2;   // encoders need an even height
+    }
+
+    /// <summary>
     /// Arguments placed before the input (hardware device set-up) and the video output arguments.
     /// Decoding stays on the CPU: anime's 10-bit H.264 has no hardware decoder anywhere, and it keeps one
     /// path that works for every source. <paramref name="videoBitrate"/> 0 means high quality, no cap.
