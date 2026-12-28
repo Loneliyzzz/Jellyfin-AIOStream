@@ -6,21 +6,29 @@ Jellyfin where users can browse, search and stream content from your
 configured in it). Nothing is added to your libraries, so Sonarr, Radarr and Seerr are unaffected.
 
 What the page has:
-- A sidebar (a bottom bar on phones) with Home, Search, Random pick, Continue Watching and, when the
-  Anime Calendar plugin is installed, its calendar
-- Home: Continue Watching, a paged poster grid with a tab per catalog, and two side lists (e.g. Top
-  Airing and Upcoming) that each user can switch to any catalog
+- A sidebar (a bottom bar on phones) with Home, Search, Random pick, Continue Watching, Notifications
+  and, when the Anime Calendar plugin is installed, its calendar
+- Home: a spotlight of trending titles, Continue Watching, the anime episodes that aired this week, a
+  paged poster grid with a tab per catalog, and two side lists (e.g. Top Airing and Upcoming) that each
+  user can switch to any catalog. With the Anime Calendar plugin, also the week's airing schedule
 - A tab per type (Movies, Series…) with catalog/genre filters and infinite scroll
-- Search in a slide-out panel with live results and recent searches (press `/` anywhere), plus a
-  full results page
+- Search with live results, from the box in the header or a slide-out panel with recent searches
+  (press `/` anywhere), plus a full results page
 - Detail pages with seasons/episodes, a source picker, trailer, watched marks and resume
+- A Subscribe button on shows that are airing or coming soon, with a notification on the page when they
+  premiere and when new episodes are out
 - A watch page: the player sits in a 16:9 box (full screen on demand) with the season's episodes
-  (or the sources, for a movie) in a side panel, plus Auto next, previous/next episode and a source switch
+  (or the sources, for a movie) in a side panel, plus Auto next, previous/next episode and a source switch.
+  Anime also get a details card and the episode's comments from AniList's forum
 - A player with an audio and subtitle panel (file and addon subtitles, language search, subtitle size
-  and style), speed, picture-in-picture, keyboard shortcuts, Up Next, playback info and an
-  "open in external player" option
+  and style), speed, picture-in-picture, keyboard shortcuts, Skip intro / Skip ending, Up Next, playback
+  info and an "open in external player" option
 - ASS/SSA subtitles drawn as the release made them (fonts, colours, positions, signs) by libass in the
   browser, with the fonts attached to the file; a **Look: Original / Plain** switch in the subtitle panel
+- PGS picture subtitles (as on Blu-ray), drawn over the video
+- Watch progress, track choices, subscriptions and preferences saved per Jellyfin user on the server, so
+  they follow the user to every device
+- Optional AniList linking: anime episodes a user finishes update their AniList list
 
 Playback picks the lightest method that works in the browser:
 1. **Direct**: the file is relayed as is.
@@ -28,9 +36,11 @@ Playback picks the lightest method that works in the browser:
 3. **Transcode**: video re-encoded to H.264 (e.g. HEVC 10-bit in browsers that can't play it, or a
    file above the bitrate limit).
 
-The browser and the player fall back to the next method if one fails. Remux and transcode use
-Jellyfin's own ffmpeg. Audio and subtitle choices follow each user's Jellyfin playback
-preferences (preferred languages, subtitle mode), and the last choice per show is remembered.
+The browser and the player fall back to the next method if one fails. Remux and transcode use Jellyfin's
+own ffmpeg. Safari, browsers on iOS and the Jellyfin iOS app get remuxed and transcoded video as HLS,
+because they can't play an MP4 that is still being written. Audio and subtitle choices follow each user's
+Jellyfin playback preferences (preferred languages, subtitle mode), and the last choice per show is
+remembered.
 
 The player checks the video profile, bit depth, level, container and audio format before choosing a
 play method. For 10-bit, HDR and high-resolution sources it also asks the browser about decoding at
@@ -38,6 +48,13 @@ the file's dimensions, frame rate and bitrate when that information is available
 waits up to 250 ms, then uses the browser's format support and normal playback fallback.
 Playback Info identifies PQ and HLG sources. An SDR display alone does not trigger transcoding
 because the browser may handle the conversion and the plugin does not tone-map HDR.
+
+Skip intro / Skip ending uses the file's own chapters when they are named (OP, Opening, ED, Ending,
+Credits…), otherwise [AniSkip](https://api.aniskip.com)'s times for anime.
+
+What plays is reported to Jellyfin, so the dashboard shows it with the title's poster. If a compatible
+build of the Achievement Badges plugin is installed, playback counts there too; see
+[docs/achievement-badges.md](docs/achievement-badges.md).
 
 ## Install from repository
 1. Dashboard → Plugins → Repositories (Catalog → gear icon) → add:
@@ -62,9 +79,21 @@ Requires Jellyfin 12.x.
 
 Where the button goes: into a row of home-screen pill buttons with the id `customHomeActionButtons`
 if one exists (it takes their look and slide-in), otherwise into the header next to search, otherwise
-into its own pill row above the first home section.
+into its own pill row above the first home section, otherwise as a floating button in the corner.
 
 The page itself is at `https://<your-jellyfin>/AioStream/Watch` if you'd rather link it elsewhere.
+
+### AniList (optional)
+Lets users connect their AniList account so the anime they finish on the Stream page updates their list.
+1. Create an API client at [anilist.co/settings/developer](https://anilist.co/settings/developer). Its
+   redirect URL is shown on the plugin's settings page: `https://<your-jellyfin>/AioStream/AniList/Callback`,
+   with the address people open Jellyfin with.
+2. Put the client ID and secret in Dashboard → Plugins → AIO Stream → AniList, and save.
+3. Each user connects their own account from their picture at the top right of the Stream page.
+
+An episode counts as finished once playback passes 80% of it, or when it's marked as watched. Progress on
+AniList never goes down, and entries already marked Completed are left alone. AniList sign-ins last a
+year, after which the page asks the user to reconnect.
 
 ## Settings
 | Setting | Default | What it does |
@@ -83,16 +112,30 @@ The page itself is at `https://<your-jellyfin>/AioStream/Watch` if you'd rather 
 | Home rows | 12 | Number of catalog rows on the page's Home. |
 | Cache minutes | 30 | How long catalog and meta answers are cached. |
 | Addon timeout | 30 s | How long to wait for AIOStreams. |
+| AniList client ID and secret | — | Your AniList API client (see [AniList](#anilist-optional)). Without both, there's no AniList option on the page. |
+
+## Data and outside services
+Per-user data is kept in Jellyfin's data folder, under `aiostream/`: one file per user in `users/`, and the
+connected AniList accounts, sign-in tokens included, in `anilist.json`. Treat that file like a password.
+Each browser also keeps a copy of its user's data, so the page still has it when the server can't be reached.
+
+Besides AIOStreams and the debrid service, the server contacts these for anime and episode information:
+AniList (airing times, details, comments, list updates), arm.haglund.dev (matching IDs between sites),
+AniSkip (intro and ending times) and TVmaze (missing episode details). Trailers play from YouTube in the
+viewer's browser.
 
 ## Limitations (alpha)
 - Decoding is always on the CPU; only encoding uses the GPU. Tone mapping (HDR → SDR) isn't done, so
   transcoded HDR files look washed out.
 - The bitrate limit is checked against the file's average bitrate. Below 2.5 Mbps the output is
   scaled to 720p, below 1.2 Mbps to 480p.
-- Picture subtitles (PGS/VobSub) can't be shown. ASS/SSA subtitles are styled only in MKV files whose
+- VobSub (DVD) and DVB picture subtitles can't be shown. PGS subtitles can, but their size and style can't
+  be changed. ASS/SSA subtitles are styled only in MKV files whose
   index lists their lines (see below); otherwise they show as plain text.
-- Watch progress and watched marks are stored in each browser, not on the server, and don't
-  appear in Jellyfin's own Continue Watching.
+- Watch progress and watched marks are the Stream page's own: they don't appear in Jellyfin's Continue
+  Watching.
+- New episodes of subscribed shows are only looked for while the Stream page is open (about every 15
+  minutes), and notifications appear on that page only.
 - Only the web client (and apps that wrap it) shows the button. Native TV and mobile apps don't.
 - Torrent-only results (no debrid link) can't be played. Configure a debrid service in AIOStreams.
 - With proxying on, every stream uses your server's upload bandwidth. Behind Cloudflare's proxy, video
@@ -101,14 +144,17 @@ The page itself is at `https://<your-jellyfin>/AioStream/Watch` if you'd rather 
   random, unguessable and expire after 12 hours idle.
 
 ## Third-party code
-The ASS renderer is [JASSUB](https://github.com/ThaUnknown/jassub) 2.5.38 (MIT), bundled unmodified in
-`Jellyfin.Plugin.AioStream/Web/jassub` by `tools/build-jassub.sh`. Its WebAssembly build contains libass,
-FreeType, HarfBuzz, FriBidi and others under their own licences; see `Web/jassub/NOTICE.txt`.
+The ASS renderer is [JASSUB](https://github.com/ThaUnknown/jassub) 2.5.38 (MIT), bundled in
+`Jellyfin.Plugin.AioStream/Web/jassub` by `tools/build-jassub.sh` with one change: low-latency
+("desynchronized") canvases are turned off, because Chrome on Windows can show them as a black box over
+the video. Its WebAssembly build contains libass, FreeType, HarfBuzz, FriBidi and others under their own
+licences; see `Web/jassub/NOTICE.txt`.
 
 ## Troubleshooting playback
 Open the browser console on the Stream page and filter for `[AIO Stream]`. Each step is logged: number of
 sources, the file probe (codecs, how long it took), the play method and its URL (ticket shortened), when
-the file's info reached the browser, when playback starts, stalls, and errors.
+the file's info reached the browser, when playback starts, stalls, and errors. On phones and TVs, which have
+no console, **Details** on the playback error message shows the same log with a Copy button.
 
 Each request to a debrid server waits a second or more before data arrives, and opening a file takes
 several: its start, the seek index at its end, then the position wanted. The server keeps the start of
@@ -160,6 +206,8 @@ The workflow builds the DLL, publishes a GitHub release with the zip, and adds t
 version (with its MD5 checksum) to `manifest.json`.
 
 ## Build manually
+Needs the .NET 10 SDK.
+
     dotnet publish Jellyfin.Plugin.AioStream -c Release -o out
 Copy `out/Jellyfin.Plugin.AioStream.dll` into a new folder under your Jellyfin
 `plugins/` directory (e.g. `plugins/AioStream_1.0.0.0/`), make sure the jellyfin user owns that
