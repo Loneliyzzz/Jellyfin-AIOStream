@@ -106,9 +106,16 @@ ctx.saveSourcePref('low');
 assert.equal(list[ctx.bestStreamIndex(list, info)].filename, 'small');
 ctx.saveSourcePref('high');
 assert.equal(list[ctx.bestStreamIndex(list, info)].filename, 'big');
-watched = { source: 'mid' };
+watched = { source: 'mid', pos: 600 };
 assert.equal(list[ctx.bestStreamIndex(list, info)].filename, 'mid', 'resuming keeps its file');
-watched = { source: 'gone' };
+for (const nothing of [{ pos: 12 }, { pos: 0, played: true }]) {
+  watched = { source: 'mid', ...nothing };
+  assert.equal(list[ctx.bestStreamIndex(list, info)].filename, 'big', 'nothing to resume: the preference');
+  ctx.saveSourcePref('');
+  assert.equal(list[ctx.bestStreamIndex(list, info)].filename, 'mid', 'no preference: the same file, as before');
+  ctx.saveSourcePref('high');
+}
+watched = { source: 'gone', pos: 600 };
 assert.equal(list[ctx.bestStreamIndex(list, info)].filename, 'big');
 watched = null;
 
@@ -133,7 +140,7 @@ const rows = html => [...html.matchAll(/data-(?:i|src)="(\d+)"/g)].map(m => list
   assert.match(sheet.scroller.before, /Prefer.*Recommended.*Low bitrate.*High bitrate/);
   assert.match(sheet.scroller.before, /class="on"[^>]*>Recommended/);
   assert.deepEqual(rows(sheet.scroller.innerHTML), list.map(x => x.filename));
-  assert.match(sheet.scroller.innerHTML, /8\.4 GB · ~50 Mbps/);
+  assert.match(sheet.scroller.innerHTML.replace(/<[^>]*>/g, ''), /8\.4 GB · ~50 Mbps/);
   sheet.click('data-prefer', 'low');
   assert.equal(ctx.sourcePref(), 'low');
   assert.equal(preferred, 1);
@@ -143,6 +150,12 @@ const rows = html => [...html.matchAll(/data-(?:i|src)="(\d+)"/g)].map(m => list
   assert.match(ticked[0], /data-i="0"/, 'the tick stays on the one playing');
   sheet.scroller.click('data-i', 2);
   assert.deepEqual(picked.splice(0), [2], 'a row plays its own source');
+  // On a title's page nothing plays yet: the tick is on what Play would start, which the preference changes.
+  ctx.saveSourcePref('');
+  ctx.sourceSheet(Promise.resolve({ streams: list }), 0, () => {}, 1440, streams => ctx.bestStreamIndex(streams, info));
+  await new Promise(setImmediate);
+  sheet.click('data-prefer', 'low');
+  assert.match(sheet.scroller.innerHTML.split('<button').find(b => b.includes('<check>')), /data-i="2"/, 'the tick follows');
   ctx.sourceSheet(Promise.resolve({ streams: list.slice(0, 1) }), 0, () => {});
   await new Promise(setImmediate);
   assert.equal(sheet.scroller.before, '', 'one source: nothing to prefer');

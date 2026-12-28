@@ -761,8 +761,9 @@ a.sectionTitle:hover { color: var(--accent); }
 .actionSheetItem .check { width: 1.5em; flex: none; color: var(--accent); }
 .actionSheetItem .text { min-width: 0; flex: 1; }
 .actionSheetItem .secondary { color: var(--dim); font-size: .85em; margin-top: .2em; line-height: 1.45; word-break: break-word; }
-.actionSheetItem .aside { color: var(--dim); font-size: .85em; flex: none; }
-.prefer { display: flex; align-items: center; flex-wrap: wrap; gap: .4em .7em; padding: 0 1.2em .7em; color: var(--dim); font-size: .9em; }
+.actionSheetItem .aside { color: var(--dim); font-size: .85em; flex: none; text-align: right; }
+.prefer { display: flex; align-items: center; flex-wrap: wrap; gap: .4em .7em; padding: 0 1.45em .7em; color: var(--dim); font-size: .9em; }
+@media (max-width: 600px) { .actionSheetItem .aside .rate { display: block; } .actionSheetItem .aside .dot { display: none; } }
 .sideHead .prefer { padding: 0; font-size: .82em; }
 .sourceBadges { display: flex; flex-wrap: wrap; gap: .35em; margin-bottom: .3em; }
 .badge { font-size: .74em; font-weight: 700; padding: .18em .5em; border-radius: .25em; background: #2a3a52; color: #eee; letter-spacing: .02em; }
@@ -4073,7 +4074,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
       if (rs2) rs2.addEventListener('click', function () { startWith(0); });
       document.getElementById('btnSources').addEventListener('click', function () {
         sourceSheet(streamsPromise, sel.disabled ? -1 : +sel.value, function (i) { picked = true; sel.value = i; startWith(resume); },
-          infoSeconds(info), function () { streamsPromise.then(function (r) { fillSources(r.streams); }); });
+          infoSeconds(info), function (streams) { fillSources(streams); return +sel.value; });
       });
       document.getElementById('btnPlayed').addEventListener('click', function () {
         var e = watchEntry(meta.type, meta.id, '');
@@ -4369,10 +4370,10 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
       b.setAttribute('aria-pressed', String(on));
     });
   }
-  /** "1.4 GB · ~8 Mbps", as far as it's known. */
+  /** "1.4 GB · ~8 Mbps", as far as it's known, as HTML: narrow lists put the bitrate on its own line. */
   function sizeAndRate(s, seconds) {
     var rate = sourceRate(s, seconds);
-    return fmtSize(s.size) + (rate ? ' · ~' + mbps(rate) : '');
+    return esc(fmtSize(s.size)) + (rate ? '<span class="dot"> · </span><span class="rate">~' + mbps(rate) + '</span>' : '');
   }
   function sourceTitle(s) {
     var parts = [];
@@ -4400,7 +4401,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     return '<button class="actionSheetItem" data-i="' + i + '"><span class="check">' + (selected ? icon('check') : '') + '</span>' +
       '<span class="text">' + (badges.length ? '<span class="sourceBadges">' + badges.join('') + '</span>' : '') +
       '<span class="secondary">' + lines.map(esc).join('<br>') + '</span></span>' +
-      '<span class="aside">' + esc(sizeAndRate(s, seconds)) + '</span></button>';
+      '<span class="aside">' + sizeAndRate(s, seconds) + '</span></button>';
   }
   function sourceBadges(s) {
     var badges = [];
@@ -4417,7 +4418,10 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
       '<span class="skBlock"></span><span class="skBlock skShort"></span></div>';
     return '<div class="skSources skeleton" role="status" aria-label="Finding sources">' + row.repeat(5) + '</div>';
   }
-  /** The sources to pick from. `seconds`: how long the title is, for their bitrates; `onPrefer`: the preference changed. */
+  /**
+   * The sources to pick from. `seconds`: how long the title is, for their bitrates; `onPrefer(streams)`: the
+   * preference changed; it can give the source to tick from then on.
+   */
   function sourceSheet(streamsPromise, selected, onPick, seconds, onPrefer) {
     var sheet = openSheet('Sources', sourceSkeleton(), true);
     streamsPromise.then(function (r) {
@@ -4435,9 +4439,10 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
           if (!b) return;
           saveSourcePref(b.getAttribute('data-prefer'));
           markPrefer(sheet);
+          var now = onPrefer && onPrefer(r.streams);
+          if (typeof now === 'number') selected = now;
           draw();
           scroller.scrollTop = 0;
-          if (onPrefer) onPrefer();
         });
       }
       scroller.addEventListener('click', function (e) {
@@ -4923,7 +4928,9 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
   }
   function bestStreamIndex(streams, info) {
     var e = watchEntry(info.type, info.metaId, info.videoId);
-    if (e && e.source) {
+    // The file it was watched with, so the position and subtitles match. With a preference, only when there's a
+    // position to go back to.
+    if (e && e.source && (!sourcePref() || (!e.played && e.pos > 30))) {
       for (var i = 0; i < streams.length; i++) if (streams[i].filename === e.source) return i;
     }
     return orderSources(streams, sourcePref(), infoSeconds(info))[0] || 0;
@@ -6282,7 +6289,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
           : P.streams.length ? orderSources(P.streams, sourcePref(), infoSeconds(info)).map(function (i) {
             var s = P.streams[i], b = sourceBadges(s);
             return '<button class="srcRow" data-src="' + i + '">' + (b.length ? '<span class="sourceBadges">' + b.join('') + '</span>' : '') +
-              '<span class="name">' + esc(s.filename || (s.name || '').split('\n')[0] || 'Source ' + (i + 1)) + '</span>' + (s.size ? '<span class="size">' + esc(sizeAndRate(s, infoSeconds(info))) + '</span>' : '') + '</button>';
+              '<span class="name">' + esc(s.filename || (s.name || '').split('\n')[0] || 'Source ' + (i + 1)) + '</span>' + (s.size ? '<span class="size">' + sizeAndRate(s, infoSeconds(info)) + '</span>' : '') + '</button>';
           }).join('') : '<div class="sideEmpty">No sources found.</div>') + '</div>';
       markSource();
       return;

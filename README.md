@@ -14,14 +14,15 @@ What the page has:
 - A tab per type (Movies, Series…) with catalog/genre filters and infinite scroll
 - Search with live results, from the box in the header or a slide-out panel with recent searches
   (press `/` anywhere), plus a full results page
-- Detail pages with seasons/episodes, a source picker, trailer, watched marks and resume
+- Detail pages with seasons/episodes, a source picker (with a preference for low or high bitrate sources),
+  trailer, watched marks and resume
 - A Subscribe button on shows that are airing or coming soon, with a notification on the page when they
   premiere and when new episodes are out
 - A watch page: the player sits in a 16:9 box (full screen on demand) with the season's episodes
   (or the sources, for a movie) in a side panel, plus Auto next, previous/next episode and a source switch.
   Anime also get a details card and the episode's comments from AniList's forum
 - A player with an audio and subtitle panel (file and addon subtitles, language search, subtitle size
-  and style), speed, picture-in-picture, keyboard shortcuts, Skip intro / Skip ending, Up Next, playback
+  and style), a quality menu (360p up to the video's own size), speed, picture-in-picture, keyboard shortcuts, Skip intro / Skip ending, Up Next, playback
   info and an "open in external player" option
 - ASS/SSA subtitles drawn as the release made them (fonts, colours, positions, signs) by libass in the
   browser, with the fonts attached to the file; a **Look: Original / Plain** switch in the subtitle panel
@@ -36,7 +37,8 @@ Playback picks the lightest method that works in the browser:
 3. **Transcode**: video re-encoded to H.264 (e.g. HEVC 10-bit in browsers that can't play it, or a
    file above the bitrate limit).
 
-The browser and the player fall back to the next method if one fails. Remux and transcode use Jellyfin's
+The browser and the player fall back to the next method if one fails. A slow connection isn't a failure:
+see [Quality and slow connections](#quality-and-slow-connections). Remux and transcode use Jellyfin's
 own ffmpeg. Safari, browsers on iOS and the Jellyfin iOS app get remuxed and transcoded video as HLS,
 because they can't play an MP4 that is still being written. Audio and subtitle choices follow each user's
 Jellyfin playback preferences (preferred languages, subtitle mode), and the last choice per show is
@@ -55,6 +57,37 @@ Credits…), otherwise [AniSkip](https://api.aniskip.com)'s times for anime.
 What plays is reported to Jellyfin, so the dashboard shows it with the title's poster. If a compatible
 build of the Achievement Badges plugin is installed, playback counts there too; see
 [docs/achievement-badges.md](docs/achievement-badges.md).
+
+## Quality and slow connections
+**Quality**, in the player's settings, offers Original and every smaller size the server allows:
+
+| Quality | About |
+|---|---|
+| 1440p | 10 Mbps |
+| 1080p | 6 Mbps |
+| 720p | 3 Mbps |
+| 480p | 1.5 Mbps |
+| 360p | 0.8 Mbps |
+
+- None takes more than the original does, or than a bitrate limit allows.
+- The choice is kept on the device, as a maximum: with 480p picked, a 1080p episode is converted to 480p and a
+  480p one plays as is.
+- Each viewer on a smaller size is a video conversion on the server, for as long as they watch. 4K sources are the
+  heaviest.
+- If a video can't be converted, the original plays instead.
+
+**When a connection is too slow**, the player keeps loading what it's playing and doesn't convert by itself. After 10
+seconds of loading, or three pauses to load within a minute, it offers a quality that fits the speed the video arrives
+at. It only converts by itself when the browser can't play a video or a bitrate limit is set.
+
+**Prefer**, on the source list, puts low or high bitrate sources first, and plays the first one:
+- *Recommended* is AIOStreams' own order. The choice is kept on the device.
+- Sources that would be a bad pick come last: not cached at the debrid service, filmed in a cinema, of unknown size, or
+  not in a language of AIOStreams' first choice. So do sources under 480p for *Low bitrate*, and those over the
+  viewer's bitrate limit for *High bitrate*.
+- A video that was left part way goes on with the file it was started with.
+
+For a slow connection, *Low bitrate* is worth trying first: a small file often needs no conversion.
 
 ## Install from repository
 1. Dashboard → Plugins → Repositories (Catalog → gear icon) → add:
@@ -104,9 +137,9 @@ year, after which the page asks the user to reconnect.
 | Admins only | off | Hide the button and refuse the page's API for non-admins. |
 | Play through the server | on | Files browsers can play pass through Jellyfin (hides debrid links; the debrid service sees one IP; uses your upload). Off: browsers load them straight from the debrid service, which starts much faster when the server's own connection to it is slow; viewers see the links and the debrid service sees their IPs. Either way the server reads files for subtitles and audio tracks, and repackages/converts what browsers can't play (that part always goes through the server). |
 | Allow remux | on | Allow the audio-convert/repackage step. |
-| Allow video transcoding | on | Allow re-encoding video. |
+| Allow video transcoding | on | Allow re-encoding video. Off also removes the Quality menu. |
 | Use hardware encoding | on | Encode on the GPU with the type set in Dashboard → Playback → Transcoding (NVENC, QSV, VAAPI, AMF or VideoToolbox, including its VA-API/QSV device). If Jellyfin's hardware acceleration is off, or the encoder fails, the CPU (libx264) is used; after a failure the GPU isn't tried again for 30 minutes. |
-| Max transcode height | 1080 | Cap for transcoded output. |
+| Max transcode height | 1080 | Cap for transcoded output, and the largest size the Quality menu offers besides Original. |
 | Local bitrate limit | 0 (none) | Mbps cap for viewers on your local network (as Jellyfin's network settings define it). Files above it are transcoded down. |
 | Internet bitrate limit | 0 (follow Jellyfin) | Mbps cap for viewers outside your network. 0 uses Dashboard → Playback → Streaming → Internet streaming bitrate limit. A user's own Remote client bitrate limit (Dashboard → Users → user) lowers it further for that user. |
 | Home rows | 12 | Number of catalog rows on the page's Home. |
@@ -128,7 +161,11 @@ viewer's browser.
 - Decoding is always on the CPU; only encoding uses the GPU. Tone mapping (HDR → SDR) isn't done, so
   transcoded HDR files look washed out.
 - The bitrate limit is checked against the file's average bitrate. Below 2.5 Mbps the output is
-  scaled to 720p, below 1.2 Mbps to 480p.
+  scaled to 720p, below 1.2 Mbps to 480p (unless the viewer picked a quality).
+- A lower quality saves data between Jellyfin and the viewer only: the server still downloads the whole file. It
+  doesn't help when the debrid service is what's slow, and the player can't always tell the two apart.
+- With **Play through the server** off, lower qualities still go through the server and use its upload.
+- *High bitrate* often picks 4K HDR files, which many browsers can't play as they are. Those get converted.
 - VobSub (DVD) and DVB picture subtitles can't be shown. PGS subtitles can, but their size and style can't
   be changed. ASS/SSA subtitles are styled only in MKV files whose
   index lists their lines (see below); otherwise they show as plain text.
