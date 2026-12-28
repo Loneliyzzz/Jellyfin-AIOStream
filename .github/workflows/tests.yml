@@ -1,0 +1,39 @@
+name: Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_call:   # a release runs these first
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Page tests
+        run: |
+          for t in tools/test-*.mjs; do
+            echo "== $t"
+            node "$t"
+          done
+
+      - name: Server tests
+        run: dotnet run --project tools/ServerTests
+
+      - name: The plugin builds
+        run: dotnet publish Jellyfin.Plugin.AioStream -c Release -o out

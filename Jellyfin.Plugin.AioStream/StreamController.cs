@@ -126,6 +126,30 @@ public class StreamController : ControllerBase
 
     // ---------------------------------------------------------------- browsing
 
+    /// <summary>What depends on where the viewer is: asked again as playback starts, since a phone moves between networks.</summary>
+    [HttpGet("Where")]
+    [Produces(MediaTypeNames.Application.Json)]
+    public ActionResult GetWhere()
+    {
+        if (Forbidden())
+        {
+            return Forbid();
+        }
+
+        var result = new JsonObject();
+        AddViewer(result);
+        return Content(result.ToJsonString(), MediaTypeNames.Application.Json);
+    }
+
+    private void AddViewer(JsonObject result)
+    {
+        ViewerNetwork network = _server.NetworkOf(HttpContext, _host.SystemId);
+        result["remote"] = !_server.IsLocal(HttpContext);
+        result["maxBitrate"] = BitrateLimit();
+        result["place"] = network.Place;
+        result["network"] = network.Id;
+    }
+
     /// <summary>What the page needs to start: the addon's catalogs and the playback options.</summary>
     [HttpGet("Config")]
     [Produces(MediaTypeNames.Application.Json)]
@@ -147,14 +171,14 @@ public class StreamController : ControllerBase
             ["embeddedSubs"] = _media.HasFfmpeg,
             ["homeRows"] = Math.Clamp(c.HomeRows, 1, 50),
             ["isAdmin"] = User.IsInRole("Administrator"),
-            ["remote"] = !_server.IsLocal(HttpContext),
-            ["maxBitrate"] = BitrateLimit(),
+            ["version"] = typeof(StreamController).Assembly.GetName().Version?.ToString(),
             ["maxHeight"] = Math.Clamp(c.MaxTranscodeHeight, 360, 2160),
             ["hardware"] = c.UseHardwareEncoding ? _server.Hardware?.Type : null,
             ["calendar"] = CalendarPath(),
             ["subIndex"] = true,
             ["jassub"] = JassubVersion,
         };
+        AddViewer(result);
         if (result["configured"]!.GetValue<bool>() == false)
         {
             return Content(result.ToJsonString(), MediaTypeNames.Application.Json);
@@ -958,7 +982,7 @@ public class StreamController : ControllerBase
         if (file == "state")
         {
             Response.Headers.CacheControl = "no-cache, no-store";
-            return Content(new JsonObject { ["repeats"] = hls.Repeats, ["ts"] = hls.Ts, ["sending"] = hls.Sending, ["more"] = hls.More }.ToJsonString(), MediaTypeNames.Application.Json);
+            return Content(new JsonObject { ["repeats"] = hls.Repeats, ["ts"] = hls.Ts, ["sending"] = hls.Sending, ["more"] = hls.More, ["made"] = hls.Count, ["asked"] = hls.Requests }.ToJsonString(), MediaTypeNames.Application.Json);
         }
 
         string extension = hls.Extension;

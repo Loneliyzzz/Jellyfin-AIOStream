@@ -72,6 +72,11 @@ build of the Achievement Badges plugin is installed, playback counts there too; 
 - None takes more than the original does, or than a bitrate limit allows.
 - The choice is kept on the device, as a maximum: with 480p picked, a 1080p episode is converted to 480p and a
   480p one plays as is.
+- Home and away each keep their own, so a phone can use 480p on mobile data and the original on Wi-Fi. Until something
+  is picked away, it's as at home. A home reached through a tunnel or a public address looks like any other network:
+  **This is my home network**, at the bottom of the menu, tells the device it's home. Behind a reverse proxy this needs the
+  viewer's address in `X-Forwarded-For`, `X-Real-IP` or `CF-Connecting-IP`, which most send; without it there's one
+  quality for both.
 - Each viewer on a smaller size is a video conversion on the server, for as long as they watch. 4K sources are the
   heaviest.
 - If a video can't be converted, the original plays instead.
@@ -194,7 +199,9 @@ licences; see `Web/jassub/NOTICE.txt`.
 Open the browser console on the Stream page and filter for `[AIO Stream]`. Each step is logged: number of
 sources, the file probe (codecs, how long it took), the play method and its URL (ticket shortened), when
 the file's info reached the browser, when playback starts, stalls, and errors. On phones and TVs, which have
-no console, **Details** on the playback error message shows the same log with a Copy button.
+no console, **Playback details** in the player's settings shows the same log with a Copy button, along with the plugin's
+version, the network, the play method and how far the server has got. So does **Details** on a playback error. It
+names the file but holds no links or sign-ins, so it can be shared.
 
 Each request to a debrid server waits a second or more before data arrives, and opening a file takes
 several: its start, the seek index at its end, then the position wanted. The server keeps the start of
@@ -243,8 +250,13 @@ serves, and those scripts interfere with this page.
 
 ## Releasing a new version
 GitHub → Actions → Release → Run workflow, enter a version like `1.0.0.0`.
-The workflow builds the DLL, publishes a GitHub release with the zip, and adds the
-version (with its MD5 checksum) to `manifest.json`.
+The workflow runs the tests, and only if they pass builds the DLL, publishes a GitHub release with the zip, and adds the
+version (with its MD5 checksum) to `manifest.json`. The tests also run on every push to `main`.
+
+## Tests
+    for t in tools/test-*.mjs; do node $t || break; done
+    dotnet run --project tools/ServerTests
+The first need Node.js 22 and check the page's own code; the second need the .NET 10 SDK and check the server's.
 
 ## Build manually
 Needs the .NET 10 SDK.

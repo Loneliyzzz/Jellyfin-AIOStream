@@ -23,6 +23,9 @@ public interface IServerSettings
 
     /// <summary>Whether the request comes from the local network, as Jellyfin's networking settings define it.</summary>
     bool IsLocal(HttpContext context);
+
+    /// <summary>The network the viewer is on (see <see cref="ViewerNetwork"/>).</summary>
+    ViewerNetwork NetworkOf(HttpContext context, string salt);
 }
 
 public sealed class JellyfinServerSettings : IServerSettings
@@ -68,6 +71,18 @@ public sealed class JellyfinServerSettings : IServerSettings
     public long InternetBitrateLimit => Math.Max(0, _config.Configuration.RemoteClientBitrateLimit);
 
     public bool IsLocal(HttpContext context) => _network.IsInLocalNetwork(context.GetNormalizedRemoteIP());
+
+    public ViewerNetwork NetworkOf(HttpContext context, string salt)
+    {
+        IHeaderDictionary headers = context.Request.Headers;
+        return ViewerNetwork.Of(
+            context.Connection.RemoteIpAddress,
+            headers["CF-Connecting-IP"].ToString(),
+            headers["X-Forwarded-For"].ToString(),
+            headers["X-Real-IP"].ToString(),
+            _network.IsInLocalNetwork,
+            salt);
+    }
 }
 
 /// <summary>ffmpeg arguments for converting video to H.264, on the CPU or a hardware encoder.</summary>

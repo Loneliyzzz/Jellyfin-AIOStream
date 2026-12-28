@@ -3021,6 +3021,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     if (document.hidden) { pushDocs(true); return; }
     if (Date.now() - sync.pulledAt > 60 * 1000) pullDocs().then(function (changed) { if (changed) updateBell(); });
     checkSubs();
+    if (CONFIG) askWhere();
     // The Jellyfin apps may open AniList's sign-in in the phone's browser: the account is saved on the server, so look again.
     if (ANILIST && ANILIST.available) loadAniList();
   });
@@ -4704,17 +4705,42 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
       return { height: q.height, bitrate: Math.min(q.bitrate, probe.bitrate || Infinity, limit || Infinity) };
     });
   }
-  // Kept on the device, not with the account: it's about this device's connection.
-  var QUALITY_KEY = 'aioStream.quality';
+  // Where this device is. A phone moves between networks while the page stays open, so it's asked as playback starts.
+  function askWhere() {
+    var asked = api('/AioStream/Where', { timeout: 5000 }).then(function (r) {
+      ['place', 'network', 'remote', 'maxBitrate'].forEach(function (k) { if (k in r) CONFIG[k] = r[k]; });
+    }).catch(function () { /* as it was */ });
+    return Promise.race([asked, new Promise(function (done) { setTimeout(done, 1500); })]);
+  }
+  // A home behind a proxy or tunnel looks like any other network from the server, so the viewer can say it's theirs.
+  var HOMES_KEY = 'aioStream.homeNetworks';
+  function homeNetworks() {
+    try { var list = JSON.parse(localStorage.getItem(HOMES_KEY) || '[]'); return Array.isArray(list) ? list : []; } catch (e) { return []; }
+  }
+  function atHome() { return CONFIG.place !== 'away' || homeNetworks().indexOf(CONFIG.network) >= 0; }
+  function markHome(on) {
+    var list = homeNetworks().filter(function (n) { return n !== CONFIG.network; });
+    if (on) list = list.concat([CONFIG.network]).slice(-6);
+    try { localStorage.setItem(HOMES_KEY, JSON.stringify(list)); } catch (e) { /* ignore */ }
+  }
+  function qualityTitle() { return CONFIG.place === 'away' ? (atHome() ? 'Quality at home' : 'Quality away from home') : CONFIG.place === 'home' ? 'Quality at home' : 'Quality'; }
+  // Kept on the device, not with the account: it's about this device's connection. Home and away each have their own;
+  // away is as at home until something is picked there.
+  var QUALITY_KEY = 'aioStream.quality', AWAY_KEY = QUALITY_KEY + '.away';
   /** The largest picture the viewer wants on this device; 0 for the original, whatever its size. */
   function savedQuality() {
     try {
-      var height = +localStorage.getItem(QUALITY_KEY);
-      return QUALITIES.some(function (q) { return q.height === height; }) ? height : 0;
+      var known = function (text) { return text === '0' || QUALITIES.some(function (q) { return String(q.height) === text; }); };
+      var away = atHome() ? null : localStorage.getItem(AWAY_KEY), home = localStorage.getItem(QUALITY_KEY);
+      return known(away) ? +away : known(home) ? +home : 0;
     } catch (e) { return 0; }
   }
   function saveQuality(height) {
-    try { if (height) localStorage.setItem(QUALITY_KEY, String(height)); else localStorage.removeItem(QUALITY_KEY); } catch (e) { /* ignore */ }
+    try {
+      if (!atHome()) localStorage.setItem(AWAY_KEY, String(height)); // the original too: home may have another
+      else if (height) localStorage.setItem(QUALITY_KEY, String(height));
+      else localStorage.removeItem(QUALITY_KEY);
+    } catch (e) { /* ignore */ }
   }
   /** What to convert a file to for the saved quality; null to play it as it is. */
   function qualityFor(probe) {
@@ -4733,7 +4759,9 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     return [{ label: 'Original' + (own ? ' (' + own + ')' : ''), aside: P.probe.bitrate ? mbps(P.probe.bitrate) : '', selected: !now, value: 0 }]
       .concat(qualityOptions(P.probe).map(function (q) {
         return { label: q.height + 'p', aside: '~' + mbps(q.bitrate), selected: q.height === now, value: q.height };
-      }));
+      })).concat(CONFIG.place === 'away' && CONFIG.network ? [
+        { label: atHome() ? 'This isn\'t my home network' : 'This is my home network', secondary: 'Home and away each keep their own quality', value: 'home' }
+      ] : []);
   }
   function planFor(probe, filename, audioIndex) {
     if (!probe || !probe.container) return { mode: 'direct', unknown: true };
@@ -4841,7 +4869,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     var line = args.slice(1).map(function (a) { try { return typeof a === 'string' ? a : JSON.stringify(a); } catch (e) { return String(a); } }).join(' ');
     // Links to debrid services carry the account's token: only their host is kept.
     LOGS.push(new Date().toTimeString().slice(0, 8) + ' ' + line.replace(/(https?:\/\/[^\/\s]+)\/\S*/g, '$1/…'));
-    if (LOGS.length > 100) LOGS.shift();
+    if (LOGS.length > 400) LOGS.shift();   // a long episode's worth
   }
   function setStatus(text, spinning) {
     $('pstatus').textContent = text || '';
@@ -4884,6 +4912,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     if (/Android/i.test(navigator.userAgent) && !videoUnlocked && !video.getAttribute('src')) {
       try { var unlock = video.play(); if (unlock && unlock.catch) unlock.catch(function () { /* no source yet */ }); video.pause(); } catch (e) { /* ignore */ }
     }
+    P.where = askWhere();
     updateMediaSession();
     $('oTitle').textContent = info.name;
     $('oSub').textContent = info.epLabel ? info.epLabel + ' - ' + info.epTitle : '';
@@ -4992,7 +5021,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
       P.plan = { mode: 'direct', early: true };
       setSource(s.url, 'direct', 0, at);
     }
-    probeP.then(checkVideoCapabilities).then(function (probe) {
+    Promise.all([probeP, P.where]).then(function (r) { return checkVideoCapabilities(r[0]); }).then(function (probe) {
       if (!P || P.seq !== my || P.stream !== s) return;
       if (probe && probe.unavailable) {
         P.probing = false;
@@ -6506,9 +6535,15 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     begin(at);
     if (hold) setStatus('Switching audio…', true);
   }
-  /** Plays at another quality (0: the original) from the same spot, now and from here on. */
+  /** Plays at another quality (0: the original) from the same spot, now and from here on. 'home': this network is home, or isn't. */
   function pickQuality(height) {
-    saveQuality(height);
+    if (height === 'home') {
+      markHome(!atHome());
+      toast(atHome() ? 'Saved as your home network.' : 'No longer your home network.');
+      if (P) P.noQuality = false;
+      var theirs = P && qualityFor(P.probe);
+      height = theirs ? theirs.height : 0;
+    } else saveQuality(height);
     hideOffer();
     var failed = playerEl.querySelector('.errorPanel');
     if (!P || !P.stream || (((P.plan && P.plan.quality) || 0) === height && !failed)) return;
@@ -6706,12 +6741,13 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     ] : [], [
       { label: 'Playback speed', aside: speedNow === 1 ? 'Normal' : speedNow + 'x', value: 'speed' },
       { label: 'Playback info', aside: infoOn ? 'On' : 'Off', value: 'info' },
+      { label: 'Playback details', secondary: 'What the player did, to copy when something goes wrong', value: 'details' },
       { label: 'Open in another player', secondary: 'VLC, MPV, Infuse… or copy the link', value: 'external' }
     ]), function (v) {
       if (v === 'source') {
         playingSources(switchSource);
       } else if (v === 'quality') {
-        if (P && P.probe) listSheet('Quality', qualityItems(), pickQuality);
+        if (P && P.probe) listSheet(qualityTitle(), qualityItems(), pickQuality);
       } else if (v === 'speed') {
         listSheet('Playback speed', [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2].map(function (s) {
           return { label: s === 1 ? 'Normal' : s + 'x', selected: s === video.playbackRate, value: s };
@@ -6719,6 +6755,8 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
       } else if (v === 'info') {
         infoOn = !infoOn;
         renderInfo();
+      } else if (v === 'details') {
+        showDetails();
       } else if (v === 'external') {
         externalSheet();
       }
@@ -6818,11 +6856,26 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     showOsd(true);
   }
   /** What was tried and how it went, over the page (a phone's player is too small): phones and TVs have no console. */
+  /** `hls`: how far the server and the player are with an HLS stream, when there is one. No links or stream IDs: those give access. */
+  function detailsText(hls) {
+    var lines = ['AIO Stream ' + (CONFIG.version || '?') + ', ' + new Date().toString().slice(0, 24), 'Browser: ' + navigator.userAgent,
+      'HLS: ' + (HLS ? 'yes' : 'no') + ', MKV: ' + (canPlay('video/x-matroska') ? 'yes' : 'no') + ', HEVC Main: ' + (videoOk({ codec: 'hevc' }) ? 'yes' : 'no') +
+        ', Main 10: ' + (videoOk({ codec: 'hevc', bitDepth: 10 }) ? 'yes' : 'no'),
+      'Network: ' + (CONFIG.place === 'away' || CONFIG.place === 'home' ? (atHome() ? 'at home' : 'away from home') : 'can\'t be told (the proxy doesn\'t say)') +
+        (CONFIG.remote ? '' : ', local to Jellyfin') + ', limit ' + (bitrateLimit() ? mbps(bitrateLimit()) : 'none') + ', through the server: ' + (CONFIG.proxy ? 'yes' : 'no'),
+      'Quality: ' + (savedQuality() || 'original') + ', sources: ' + (sourcePref() || 'recommended') + ', converting with: ' + (CONFIG.hardware || 'CPU')];
+    if (P && P.stream) {
+      var p = P.probe || {}, v = p.video || {};
+      lines.push('Playing: ' + (P.stream.filename || P.stream.name || '?') + ' (' + [p.container, v.codec, sizeName(v), p.bitrate ? mbps(p.bitrate) : ''].filter(Boolean).join(', ') + ')',
+        'Method: ' + (P.mode || 'starting') + (P.hls ? ' as HLS' : '') + (P.plan && P.plan.quality ? ', ' + P.plan.quality + 'p' : '') + ' at ' + absTime().toFixed(1) + ' s, ' + feedState(),
+        'Player: ' + mediaState());
+      if (hls) lines.push('Server: ' + hls.made + ' segments made; ' + hls.asked);
+    }
+    return lines.join('\n') + '\n\n' + LOGS.join('\n');
+  }
   function showDetails() {
     document.querySelectorAll('.logSheet').forEach(function (n) { n.remove(); });
-    var text = 'Browser: ' + navigator.userAgent + '\nHLS: ' + (HLS ? 'yes' : 'no') + ', MKV: ' + (canPlay('video/x-matroska') ? 'yes' : 'no') +
-      ', HEVC Main: ' + (videoOk({ codec: 'hevc' }) ? 'yes' : 'no') +
-      ', Main 10: ' + (videoOk({ codec: 'hevc', bitDepth: 10 }) ? 'yes' : 'no') + '\n\n' + LOGS.join('\n');
+    var text = detailsText();
     var box = document.createElement('div');
     box.className = 'logSheet';
     box.setAttribute('role', 'dialog');
@@ -6843,6 +6896,11 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     });
     (isFullscreen() ? playerEl : document.body).appendChild(box);
     pre.scrollTop = pre.scrollHeight;
+    if (P && P.hls) {
+      fetch(BASE + '/AioStream/Hls/' + encodeURIComponent(P.hls) + '/state', { cache: 'no-store' }).then(function (r) { return r.ok ? r.json() : null; }).then(function (hls) {
+        if (hls && box.isConnected) { pre.textContent = text = detailsText(hls); pre.scrollTop = pre.scrollHeight; }
+      }, function () { /* without it, then */ });
+    }
   }
   function streamLink() {
     if (!P || !P.stream) return '';

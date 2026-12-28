@@ -187,4 +187,88 @@ for (const apple of [false, true]) {
     assert.deepEqual([ctx.panels.length, calls.sources.length], [0, before + 1]);
   }
 }
+// Home and away each keep their own.
+{
+  const { ctx, storage } = player();
+  ctx.P = {};
+  const at = (place, network) => Object.assign(ctx.CONFIG, { place, network });
+  at('home', null);
+  ctx.saveQuality(1080);
+  at('away', 'mobile');
+  assert.equal(ctx.savedQuality(), 1080, 'nothing picked away yet: as at home');
+  ctx.saveQuality(480);
+  assert.equal(ctx.savedQuality(), 480);
+  at('home', null);
+  assert.equal(ctx.savedQuality(), 1080);
+  at('away', 'mobile');
+  ctx.saveQuality(0);
+  assert.equal(ctx.savedQuality(), 0, 'Original away, though home has 1080p');
+  storage.set('aioStream.quality.away', 'abc');
+  assert.equal(ctx.savedQuality(), 1080, 'garbage: as at home');
+  storage.delete('aioStream.quality.away');
+  ctx.saveQuality(360);
+  at('unknown', null);
+  assert.equal(ctx.savedQuality(), 1080, 'can\'t be told: one quality, as before');
+  assert.equal(ctx.qualityTitle(), 'Quality');
+  at(undefined, undefined);
+  assert.equal(ctx.savedQuality(), 1080, 'an older server');
+
+  // Home behind a proxy or tunnel looks like any other network until the viewer says so.
+  at('away', 'home-network');
+  assert.equal(ctx.qualityTitle(), 'Quality away from home');
+  assert.equal(ctx.savedQuality(), 360);
+  ctx.markHome(true);
+  assert.equal(ctx.qualityTitle(), 'Quality at home');
+  assert.equal(ctx.savedQuality(), 1080);
+  at('away', 'mobile');
+  assert.equal(ctx.savedQuality(), 360, 'only that network');
+  at('away', 'home-network');
+  ctx.markHome(false);
+  assert.equal(ctx.savedQuality(), 360);
+  for (let i = 0; i < 12; i++) { at('away', 'n' + i); ctx.markHome(true); }
+  assert.ok(JSON.parse(storage.get('aioStream.homeNetworks')).length <= 6, 'the oldest go');
+  assert.equal(ctx.atHome(), true);
+  storage.set('aioStream.homeNetworks', '{"not":"a list"}');
+  assert.equal(ctx.atHome(), false);
+}
+// The menu says where, and lets a network be marked; the video then follows that place's quality.
+{
+  const { ctx, calls } = player();
+  Object.assign(ctx.CONFIG, { place: 'home', network: null });
+  await ctx.start(film(1920, 1080, 12e6));
+  assert.equal(ctx.qualityItems().some(i => i.value === 'home'), false, 'at home already');
+  Object.assign(ctx.CONFIG, { place: 'away', network: 'n' });
+  ctx.saveQuality(480);
+  assert.equal(ctx.qualityItems().at(-1).label, 'This is my home network');
+  await ctx.start(film(1920, 1080, 12e6));
+  assert.equal(calls.sources.at(-1).mode, 'transcode');
+  ctx.pickQuality('home');
+  await settle();
+  assert.equal(calls.sources.at(-1).mode, 'direct', 'home\'s quality is the original');
+  assert.equal(ctx.qualityItems().at(-1).label, 'This isn\'t my home network');
+  const n = calls.sources.length;
+  ctx.saveQuality(480);
+  ctx.pickQuality('home');
+  await settle();
+  assert.equal(calls.sources.length, n + 1);
+  assert.equal(ctx.savedQuality(), 480, 'away again, with its own');
+}
+// Where the viewer is is asked as playback starts, and playback doesn't wait long for it.
+{
+  const { ctx } = player();
+  Object.assign(ctx.CONFIG, { place: 'home', network: null, remote: false, maxBitrate: 0 });
+  let answer;
+  ctx.api = path => { assert.equal(path, '/AioStream/Where'); return new Promise((ok, no) => { answer = { ok, no }; }); };
+  const wait = ctx.askWhere();
+  answer.ok({ place: 'away', network: 'n', remote: true, maxBitrate: 8e6 });
+  await wait;
+  assert.deepEqual([ctx.CONFIG.place, ctx.CONFIG.network, ctx.CONFIG.remote, ctx.CONFIG.maxBitrate], ['away', 'n', true, 8e6]);
+  const failed = ctx.askWhere();
+  answer.no(new Error('404'));
+  await failed;
+  assert.equal(ctx.CONFIG.place, 'away', 'no answer: as it was');
+  const t = Date.now();
+  await ctx.askWhere();
+  assert.ok(Date.now() - t < 2000, 'no answer at all');
+}
 console.log('PASS quality options, saved choice, requests, fallback and switching');
