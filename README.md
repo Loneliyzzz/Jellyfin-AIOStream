@@ -49,7 +49,8 @@ play method. For 10-bit, HDR and high-resolution sources it also asks the browse
 the file's dimensions, frame rate and bitrate when that information is available. The extra check
 waits up to 250 ms, then uses the browser's format support and normal playback fallback.
 Playback Info identifies PQ and HLG sources. An SDR display alone does not trigger transcoding
-because the browser may handle the conversion and the plugin does not tone-map HDR.
+because the browser may handle the conversion. When HDR is transcoded, for a lower quality or a browser that can't
+play it, its colours are converted to SDR.
 
 Skip intro / Skip ending uses the file's own chapters when they are named (OP, Opening, ED, Ending,
 Credits…), otherwise [AniSkip](https://api.aniskip.com)'s times for anime.
@@ -79,7 +80,8 @@ build of the Achievement Badges plugin is installed, playback counts there too; 
   quality for both.
 - Each viewer on a smaller size is a video conversion on the server, for as long as they watch. 4K sources are the
   heaviest.
-- If a video can't be converted, the original plays instead.
+- If a video can't be converted, the original plays instead. So it does while the server is converting for as many others
+  as **Viewers to convert for at once** allows; a video the browser can't play without converting then asks to try later.
 
 **When a connection is too slow**, the player keeps loading what it's playing and doesn't convert by itself. After 10
 seconds of loading, or three pauses to load within a minute, it offers a quality that fits the speed the video arrives
@@ -145,6 +147,7 @@ year, after which the page asks the user to reconnect.
 | Allow remux | on | Allow the audio-convert/repackage step. |
 | Allow video transcoding | on | Allow re-encoding video. Off also removes the Quality menu. |
 | Use hardware encoding | on | Encode on the GPU with the type set in Dashboard → Playback → Transcoding (NVENC, QSV, VAAPI, AMF or VideoToolbox, including its VA-API/QSV device). If Jellyfin's hardware acceleration is off, or the encoder fails, the CPU (libx264) is used; after a failure the GPU isn't tried again for 30 minutes. |
+| Viewers to convert for at once | 3 | Limits how many viewers video is re-encoded for at the same time (0 = no limit). Past it, viewers who picked a lower quality get the original, and those whose browser can't play a video without re-encoding have to wait. Repackaging doesn't count, nor do videos paused for over a minute. |
 | Max transcode height | 1080 | Cap for transcoded output, and the largest size the Quality menu offers besides Original. |
 | Local bitrate limit | 0 (none) | Mbps cap for viewers on your local network (as Jellyfin's network settings define it). Files above it are transcoded down. |
 | Internet bitrate limit | 0 (follow Jellyfin) | Mbps cap for viewers outside your network. 0 uses Dashboard → Playback → Streaming → Internet streaming bitrate limit. A user's own Remote client bitrate limit (Dashboard → Users → user) lowers it further for that user. |
@@ -166,8 +169,9 @@ AniSkip (intro and ending times) and TVmaze (missing episode details). Trailers 
 viewer's browser.
 
 ## Limitations (alpha)
-- Decoding is always on the CPU; only encoding uses the GPU. Tone mapping (HDR → SDR) isn't done, so
-  transcoded HDR files look washed out.
+- Decoding and converting HDR colours are always on the CPU; only encoding uses the GPU.
+- Dolby Vision files without an HDR10 layer (profile 5) aren't recognised as HDR, so their colours are wrong once
+  transcoded.
 - The bitrate limit is checked against the file's average bitrate. Below 2.5 Mbps the output is
   scaled to 720p, below 1.2 Mbps to 480p (unless the viewer picked a quality).
 - A lower quality saves data between Jellyfin and the viewer only: the server still downloads the whole file. It

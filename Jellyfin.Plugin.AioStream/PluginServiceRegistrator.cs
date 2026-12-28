@@ -18,6 +18,7 @@ public class PluginServiceRegistrator : IPluginServiceRegistrator
         serviceCollection.AddSingleton<IFfmpegPaths, JellyfinFfmpegPaths>();
         serviceCollection.AddSingleton<IServerSettings, JellyfinServerSettings>();
         serviceCollection.AddSingleton<SourceCache>();
+        serviceCollection.AddSingleton(new Conversions(TimeProvider.System));
         serviceCollection.AddSingleton<MediaTools>();
         serviceCollection.AddSingleton(s => new SubtitleStore(
             Path.Combine(s.GetRequiredService<IApplicationPaths>().CachePath, "aiostream", "subtitles"),

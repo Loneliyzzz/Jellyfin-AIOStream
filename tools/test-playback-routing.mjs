@@ -46,7 +46,7 @@ for (const profile of profiles) {
     setTimeout, clearTimeout, BASE: '', PLAYER_ID: 'test', startGeneration: 0, video: {},
     CONFIG: { proxy: true, remux: true, transcode: true },
     qs: q => new URLSearchParams(q).toString(), log: noop, absTime: () => 0,
-    setStatus: noop, cancelStart: noop, fail: assert.fail,
+    setStatus: noop, cancelStart: noop, fail: assert.fail, api: async () => ({ busy: false }),
     fetchWithin: async url => {
       assert.match(url, /\/HlsStart\//);
       return { ok: true, json: async () => ({ id: 'mock' }) };

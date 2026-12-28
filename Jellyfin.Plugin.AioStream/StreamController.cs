@@ -141,6 +141,12 @@ public class StreamController : ControllerBase
         return Content(result.ToJsonString(), MediaTypeNames.Application.Json);
     }
 
+    /// <summary>Whether player <paramref name="p"/> would have to wait for a conversion: a video element can't tell why it was refused one.</summary>
+    [HttpGet("Busy")]
+    [Produces(MediaTypeNames.Application.Json)]
+    public ActionResult GetBusy([FromQuery] string? p) =>
+        Forbidden() ? Forbid() : Content(new JsonObject { ["busy"] = _media.IsBusy(PlayerId(p)) }.ToJsonString(), MediaTypeNames.Application.Json);
+
     private void AddViewer(JsonObject result)
     {
         ViewerNetwork network = _server.NetworkOf(HttpContext, _host.SystemId);
@@ -174,6 +180,7 @@ public class StreamController : ControllerBase
             ["version"] = typeof(StreamController).Assembly.GetName().Version?.ToString(),
             ["maxHeight"] = Math.Clamp(c.MaxTranscodeHeight, 360, 2160),
             ["hardware"] = c.UseHardwareEncoding ? _server.Hardware?.Type : null,
+            ["toneMap"] = _server.HasFilter("tonemapx"),
             ["calendar"] = CalendarPath(),
             ["subIndex"] = true,
             ["jassub"] = JassubVersion,
@@ -867,6 +874,10 @@ public class StreamController : ControllerBase
 
             await _media.RemuxAsync(st, Response, Math.Max(0, t), a, transcode, PlayerId(p), RemuxBitrate(b), q ?? 0, g, ct).ConfigureAwait(false);
         }
+        catch (ConversionsFullException)
+        {
+            Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
+        }
         catch (HttpRequestException ex)
         {
             _log.LogWarning("AIO Stream: remux failed to open the stream: {Message}", ex.Message);
@@ -914,6 +925,10 @@ public class StreamController : ControllerBase
             return id == null
                 ? Problem("The server's ffmpeg couldn't " + (transcode ? "convert" : "repackage") + " this source.", statusCode: StatusCodes.Status502BadGateway)
                 : Content(new JsonObject { ["id"] = id, ["playlist"] = _media.Hls(id)?.MasterPlaylist() != null ? "master.m3u8" : "index.m3u8" }.ToJsonString(), MediaTypeNames.Application.Json);
+        }
+        catch (ConversionsFullException ex)
+        {
+            return Problem(ex.Message, statusCode: StatusCodes.Status503ServiceUnavailable);
         }
         catch (HttpRequestException ex)
         {

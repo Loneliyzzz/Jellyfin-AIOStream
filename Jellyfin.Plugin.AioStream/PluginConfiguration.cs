@@ -35,6 +35,12 @@ public class PluginConfiguration : BasePluginConfiguration
     public int MaxTranscodeHeight { get; set; } = 1080;
 
     /// <summary>
+    /// Most viewers to convert video for at once (0 = no limit). Past it, one who picked a lower quality gets the
+    /// original, and one whose browser needs converting is asked to wait.
+    /// </summary>
+    public int MaxConversions { get; set; } = 3;
+
+    /// <summary>
     /// Convert video with the hardware acceleration chosen in Jellyfin (Dashboard > Playback > Transcoding),
     /// falling back to the CPU when it doesn't work.
     /// </summary>

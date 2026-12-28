@@ -19,6 +19,64 @@ Is(VideoEncoders.FitHeight(480, 0, 0) == 480, "size unknown");
 Is(VideoEncoders.FitHeight(360, 1920, 816) % 2 == 0, "encoders need an even height");
 Console.WriteLine("PASS output heights");
 
+// HDR is shown as SDR once converted: without tone mapping it looks washed out.
+Is(VideoEncoders.ToneMap(null, true, true) == null && VideoEncoders.ToneMap("", true, true) == null, "SDR is left alone");
+Is(VideoEncoders.ToneMap("PQ", true, true) is { } pq && pq.StartsWith("tonemapx=", StringComparison.Ordinal) && !pq.Contains("zscale", StringComparison.Ordinal), "PQ (HDR10)");
+Is(VideoEncoders.ToneMap("HLG", true, true) is { } hlg && hlg.StartsWith("zscale=", StringComparison.Ordinal) && hlg.Contains("tonemapx=", StringComparison.Ordinal), "HLG goes by way of PQ: directly it's too dark");
+Is(VideoEncoders.ToneMap("HLG", true, false) is { } dark && dark.StartsWith("tonemapx=", StringComparison.Ordinal), "HLG without zscale");
+Is(VideoEncoders.ToneMap("PQ", false, true) == null, "an ffmpeg without the filter: as before");
+foreach (string? type in new[] { null, "nvenc", "qsv", "vaapi", "amf", "videotoolbox" })
+{
+    HardwareChoice? hw = type == null ? null : new HardwareChoice(type, null);
+    string Filter(string? map)
+    {
+        List<string> args = VideoEncoders.Build(hw, 480, 1_500_000, map).Output;
+        return args[args.IndexOf("-vf") + 1];
+    }
+
+    string plain = Filter(null), mapped = Filter("MAP");
+    Is(!plain.Contains("MAP", StringComparison.Ordinal) && mapped.Replace(",MAP", string.Empty, StringComparison.Ordinal) == plain, $"{type ?? "CPU"}: only the mapping is added");
+    int at = mapped.IndexOf("MAP", StringComparison.Ordinal);
+    Is(at > mapped.IndexOf("scale=", StringComparison.Ordinal) && (type == null || at < mapped.IndexOf("format=", StringComparison.Ordinal)), $"{type ?? "CPU"}: after scaling, which leaves less to map, and before the encoder's format");
+}
+
+Console.WriteLine("PASS HDR to SDR");
+
+// How many videos are converted at once.
+var time = new TestTime();
+var slots = new Conversions(time);
+Conversions.Slot? a = slots.Take("a", 2), b = slots.Take("b", 2);
+Is(a != null && b != null, "up to the limit");
+Is(slots.Take("c", 2) == null && slots.IsFull("c", 2), "not past it");
+Is(!slots.IsFull("a", 2) && slots.Take("a", 2) != null && slots.Active == 2, "a viewer's own seek or quality change replaces theirs");
+Is(slots.Take("c", 0) != null, "0: no limit");
+slots = new Conversions(time);
+a = slots.Take("a", 1);
+time.Pass(50);
+a!.Touch();
+time.Pass(50);
+Is(slots.IsFull("b", 1), "one that's still being watched counts");
+time.Pass(20);
+Is(!slots.IsFull("b", 1), "one paused for a minute doesn't: it waits, and takes no CPU");
+b = slots.Take("b", 1);
+a.Touch();
+Is(b != null && slots.Active == 2 && slots.IsFull("c", 1), "it counts again when it goes on, and isn't thrown out");
+a.Dispose();
+a.Dispose();
+b!.Dispose();
+Is(slots.Active == 0 && slots.Take("c", 1) != null, "finished: free again, once");
+slots = new Conversions(time);
+a = slots.Take("a", 1);
+Conversions.Slot? again = slots.Take("a", 1);
+a!.Dispose();
+Is(again != null && slots.IsFull("b", 1), "the replaced one ending doesn't free the new one");
+Is(slots.Take(null, 1) == null && new Conversions(time).Take(null, 1) != null, "a request that doesn't say whose it is");
+var full = new Conversions(time);
+int taken = 0;
+Parallel.For(0, 50, i => { if (full.Take("p" + i, 5) != null) { Interlocked.Increment(ref taken); } });
+Is(taken == 5, "asked for all at once");
+Console.WriteLine("PASS conversions at once");
+
 // Where a viewer is, for keeping one quality at home and one away.
 static bool Local(IPAddress a) => a.ToString().StartsWith("192.168.", StringComparison.Ordinal) || a.ToString().StartsWith("172.18.", StringComparison.Ordinal) || IPAddress.IsLoopback(a);
 static ViewerNetwork At(string direct, string? cloudflare = null, string? forwarded = null, string? real = null)
@@ -92,3 +150,14 @@ Is(store.Load(key, 9).Count == 8, "saved at once by several: all kept");
 
 Directory.Delete(folder, true);
 Console.WriteLine("PASS subtitle store");
+
+internal sealed class TestTime : TimeProvider
+{
+    private long _ticks = 1_000_000_000;
+
+    public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+
+    public override long GetTimestamp() => _ticks;
+
+    public void Pass(int seconds) => _ticks += seconds * TimeSpan.TicksPerSecond;
+}

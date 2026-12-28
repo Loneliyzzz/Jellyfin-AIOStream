@@ -5086,13 +5086,19 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     // Each start replaces the one before (a seek while one is starting): only the newest gets played. Keyframe
     // lookups can answer out of order (one needs the file's index from the source, the next has it).
     var go = P.hlsGo = HLS ? { pending: true } : null;
-    kf.then(function (k) {
+    // Whether the server is converting for as many others as it may. (An HLS start says so itself; a video element
+    // given a refusal can't tell it from a video it can't play.)
+    var full = vt && !go ? api('/AioStream/Busy?' + qs({ p: PLAYER_ID }), { timeout: 5000 }).then(function (r) { return !!(r && r.busy); }, function () { return false; }) : Promise.resolve(false);
+    Promise.all([kf, full]).then(function (r) {
+      var k = r[0];
       if (!P || P.seq !== my || P.hlsGo !== go || P.beginToken !== mine) return;
+      if (r[1]) return serverBusy(plan, start);
       var q = { t: k.toFixed(3), a: P.audioIndex || 0, vt: vt, p: PLAYER_ID, g: ++startGeneration, b: plan.bitrate || bitrateLimit() || null, q: plan.quality || null };
       if (!go) return setSource(BASE + '/AioStream/Remux/' + ticket + '?' + qs(q), mode, k, 0);
       // HLS: the server answers once the stream has enough segments to play (the player then fetches them itself).
       fetchWithin(BASE + '/AioStream/HlsStart/' + ticket + '?' + qs(q), 90000, go).then(function (r) {
         if (r.status === 409) return null;
+        if (r.status === 503) return { busy: true };
         return r.json().catch(function () { return {}; }).then(function (j) {
           if (!r.ok || !j.id) throw new Error(j.detail || j.title || 'HTTP ' + r.status);
           return j;
@@ -5101,6 +5107,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
         go.pending = false;
         if (!j) return;
         if (!P || P.seq !== my || P.hlsGo !== go) return stopHls(j.id);
+        if (j.busy) return serverBusy(plan, start);
         // The server made it, so converting works: a player that's late to start doesn't mean the quality can't be had.
         if (plan.quality) P.qualityWorked = plan.quality;
         setSource(BASE + '/AioStream/Hls/' + j.id + '/' + (j.playlist === 'master.m3u8' ? 'master.m3u8' : 'index.m3u8'), mode, k, 0, j.id);
@@ -5112,6 +5119,18 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
         onMediaError(e && !late && e.message ? e.message : 'The server didn\'t start the stream in time.', late);
       });
     });
+  }
+  /** No room for another conversion: without one if that plays, else the viewer is asked to wait. */
+  function serverBusy(plan, at) {
+    log('the server is converting for as many viewers as it may');
+    if (plan.quality) {
+      P.noQuality = true;
+      toast('The server is busy converting for others, so the original is playing.');
+      return begin(at);
+    }
+    // Only over the bitrate limit: as when converting fails, playing beats not playing.
+    if (plan.bitrate && remuxable(P.probe)) return begin(at, { mode: 'remux' });
+    fail('The server is busy converting for others. Try again in a while, or pick another source.');
   }
   /**
    * An HLS stream the server no longer has (stopped after a long pause, or the server restarted): players just wait
@@ -7005,6 +7024,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     if (P.mode === 'remux') rows.push(['Reason', 'Container or audio not supported by this browser']);
     if (P.mode === 'transcode') {
       rows.push(['Reason', P.plan && P.plan.quality ? 'Quality set to ' + P.plan.quality + 'p' : P.plan && P.plan.bitrate ? 'Above the bitrate limit (' + (P.plan.bitrate / 1e6).toFixed(1) + ' Mbps)' : 'Video format unsupported or previous playback attempt failed']);
+      if (v.hdr && CONFIG.toneMap) rows.push(['Colours', 'HDR converted to SDR']);
       rows.push(['Encoder', CONFIG.hardware ? 'Hardware (' + CONFIG.hardware.toUpperCase() + ', CPU if it fails)' : 'CPU (x264)']);
     }
     if (p.bitrate) rows.push(['Source bitrate', (p.bitrate / 1e6).toFixed(1) + ' Mbps']);

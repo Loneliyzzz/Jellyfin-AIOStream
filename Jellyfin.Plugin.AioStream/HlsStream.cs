@@ -180,6 +180,9 @@ public sealed class HlsStream : IDisposable
     /// <summary>Whether a segment is on its way to the player: on a slow connection one takes longer than it plays.</summary>
     public bool Sending => Volatile.Read(ref _sending) > 0;
 
+    /// <summary>Called as each segment is made.</summary>
+    public Action? Made { get; set; }
+
     /// <summary>Whether there are segments the player hasn't asked for.</summary>
     public bool More => Count > 0 && !PlayerReachedEnd;
 
@@ -740,6 +743,7 @@ public sealed class HlsStream : IDisposable
             Trim();
         }
 
+        Made?.Invoke();
         return (count >= ReadyAfter || (count >= 2 && listed >= ReadySeconds)) && _ready.TrySetResult(true);
     }
 

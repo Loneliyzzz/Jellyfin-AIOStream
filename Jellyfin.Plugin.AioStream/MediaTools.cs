@@ -102,6 +102,7 @@ public sealed class MediaTools
 
     /// <summary>The running remux of each player page; a page plays one thing at a time.</summary>
     private readonly ConcurrentDictionary<string, PlaybackSession> _sessions = new();
+    private readonly Conversions _conversions;
 
     /// <summary>The running stand-alone subtitle extraction of each player page.</summary>
     private readonly ConcurrentDictionary<string, CancellationTokenSource> _extractions = new();
@@ -176,8 +177,9 @@ public sealed class MediaTools
         }
     }
 
-    public MediaTools(IFfmpegPaths paths, IServerSettings server, SourceCache cache, ILogger<MediaTools> log)
+    public MediaTools(IFfmpegPaths paths, IServerSettings server, SourceCache cache, Conversions conversions, ILogger<MediaTools> log)
     {
+        _conversions = conversions;
         _paths = paths;
         _server = server;
         _cache = cache;
@@ -364,6 +366,7 @@ public sealed class MediaTools
     public async Task RemuxAsync(StreamTicket ticket, HttpResponse response, double start, int audio, bool transcodeVideo, string? player, long maxBitrate, int quality, long? generation, CancellationToken ct)
     {
         string ffmpeg = _paths.Ffmpeg ?? throw new InvalidOperationException("Jellyfin's ffmpeg wasn't found.");
+        using Conversions.Slot? slot = transcodeVideo ? TakeSlot(player) : null;
         PlaybackSession? session = string.IsNullOrEmpty(player) ? null : new PlaybackSession(ticket.Id, start, CancellationTokenSource.CreateLinkedTokenSource(ct));
         if (session != null && !TakeOver(player!, generation, session))
         {
@@ -392,7 +395,7 @@ public sealed class MediaTools
                 }
 
                 List<string> args = RemuxArgs(ticket, start, audio, transcodeVideo, maxBitrate, quality, hw, hls: false, out string kind);
-                if (await PipeAsync(ffmpeg, subs ? [.. args, .. subtitleArgs] : args, response, kind, ticket, start, token).ConfigureAwait(false))
+                if (await PipeAsync(ffmpeg, subs ? [.. args, .. subtitleArgs] : args, response, kind, ticket, start, token, sent: slot == null ? null : slot.Touch).ConfigureAwait(false))
                 {
                     return;
                 }
@@ -415,6 +418,22 @@ public sealed class MediaTools
                 _ = DeleteLaterAsync(subtitleFiles.Values.ToList());
             }
         }
+    }
+
+    /// <summary>Whether <paramref name="player"/> would have to wait for a conversion.</summary>
+    public bool IsBusy(string? player) => _conversions.IsFull(player, Plugin.Settings.MaxConversions);
+
+    /// <exception cref="ConversionsFullException">There are too many already.</exception>
+    private Conversions.Slot TakeSlot(string? player)
+    {
+        Conversions.Slot? slot = _conversions.Take(player, Plugin.Settings.MaxConversions);
+        if (slot == null)
+        {
+            _log.LogInformation("AIO Stream: a viewer has to wait: converting for {Count} already, the most allowed", _conversions.Active);
+            throw new ConversionsFullException();
+        }
+
+        return slot;
     }
 
     /// <summary>An HLS stream that has had no request for this long is stopped and its segments deleted.</summary>
@@ -445,9 +464,11 @@ public sealed class MediaTools
     public async Task<string?> StartHlsAsync(StreamTicket ticket, double start, int audio, bool transcodeVideo, string player, long maxBitrate, int quality, long? generation, CancellationToken ct)
     {
         string ffmpeg = _paths.Ffmpeg ?? throw new InvalidOperationException("Jellyfin's ffmpeg wasn't found.");
+        Conversions.Slot? slot = transcodeVideo ? TakeSlot(player) : null;
         var session = new PlaybackSession(ticket.Id, start, new CancellationTokenSource());
         if (!TakeOver(player, generation, session))
         {
+            slot?.Dispose();
             session.Dispose();
             throw new StaleStartException();
         }
@@ -457,9 +478,10 @@ public sealed class MediaTools
         string? range = ts ? null : video?["range"]?.ToString();
         var hls = new HlsStream(Path.Combine(SubtitleDir, "hls-" + session.Id), ts, range);
         session.Hls = hls;
+        hls.Made = slot == null ? null : slot.Touch;
         List<string> subtitleArgs = SubtitleArgs(ticket, session);
         _hls[session.Id] = session;
-        _ = Task.Run(() => RunHlsAsync(ffmpeg, session, player, ticket, start, audio, transcodeVideo, maxBitrate, quality, subtitleArgs));
+        _ = Task.Run(() => RunHlsAsync(ffmpeg, session, player, ticket, start, audio, transcodeVideo, maxBitrate, quality, subtitleArgs, slot));
 
         // The page gave up waiting: nobody will play it.
         using (ct.Register(() =>
@@ -474,7 +496,7 @@ public sealed class MediaTools
         }
     }
 
-    private async Task RunHlsAsync(string ffmpeg, PlaybackSession session, string player, StreamTicket ticket, double start, int audio, bool transcodeVideo, long maxBitrate, int quality, List<string> subtitleArgs)
+    private async Task RunHlsAsync(string ffmpeg, PlaybackSession session, string player, StreamTicket ticket, double start, int audio, bool transcodeVideo, long maxBitrate, int quality, List<string> subtitleArgs, Conversions.Slot? slot)
     {
         HlsStream hls = session.Hls!;
         CancellationToken token = session.Token;
@@ -507,6 +529,7 @@ public sealed class MediaTools
             // the video, and the page would count the episode as watched.
             hls.Finish(made > 0 && complete && !token.IsCancellationRequested && hls.Idle < HlsIdleLimit);
             session.Done = true;
+            slot?.Dispose(); // converted: it's only watched from here on
 
             if (made > 0 && !complete && !token.IsCancellationRequested)
             {
@@ -538,6 +561,7 @@ public sealed class MediaTools
         }
         finally
         {
+            slot?.Dispose();
             session.Done = true;
             _hls.TryRemove(session.Id, out _);
             _sessions.TryRemove(new KeyValuePair<string, PlaybackSession>(player, session));
@@ -681,7 +705,8 @@ public sealed class MediaTools
         List<string>? video = null;
         if (transcodeVideo)
         {
-            var built = VideoEncoders.Build(hw, height, videoBitrate);
+            string? toneMap = VideoEncoders.ToneMap(probe?["video"]?["range"]?.ToString(), _server.HasFilter("tonemapx"), _server.HasFilter("zscale"));
+            var built = VideoEncoders.Build(hw, height, videoBitrate, toneMap);
             args.AddRange(built.Global);
             video = built.Output;
             encoder = built.Name;
@@ -1279,7 +1304,7 @@ public sealed class MediaTools
     }
 
     /// <param name="pictures">Turns ffmpeg's .sup output into text blocks before it is sent.</param>
-    private async Task<bool> PipeAsync(string exe, List<string> args, HttpResponse response, string kind, StreamTicket ticket, double start, CancellationToken ct, ReadProgress? progress = null, SupCues? pictures = null)
+    private async Task<bool> PipeAsync(string exe, List<string> args, HttpResponse response, string kind, StreamTicket ticket, double start, CancellationToken ct, ReadProgress? progress = null, SupCues? pictures = null, Action? sent = null)
     {
         Unbuffer(response);
         var clock = Stopwatch.StartNew();
@@ -1299,7 +1324,7 @@ public sealed class MediaTools
             return handled;
         });
         bool wrote = false, rateLogged = false;
-        long sent = 0;
+        long bytes = 0;
         string ending = "finished";
         try
         {
@@ -1356,12 +1381,13 @@ public sealed class MediaTools
                 }
 
                 wrote = true;
-                sent += read;
+                bytes += read;
+                sent?.Invoke();
                 if (!rateLogged && !cues && clock.Elapsed.TotalSeconds >= 10)
                 {
                     // How fast the browser takes it: well under the file's bitrate points at the network.
                     rateLogged = true;
-                    _log.LogInformation("AIO Stream: {Kind} of {File} sent {MB:0.0} MB in its first {Seconds:0} s", kind, name, sent / 1048576.0, clock.Elapsed.TotalSeconds);
+                    _log.LogInformation("AIO Stream: {Kind} of {File} sent {MB:0.0} MB in its first {Seconds:0} s", kind, name, bytes / 1048576.0, clock.Elapsed.TotalSeconds);
                 }
             }
         }
@@ -1382,7 +1408,7 @@ public sealed class MediaTools
             name,
             ending,
             clock.Elapsed.TotalSeconds,
-            sent / 1048576.0,
+            bytes / 1048576.0,
             error.Length > 0 ? ": " + error : string.Empty);
         // A stretch of a PGS track can hold no pictures at all (the .sup format has no header): only an error counts.
         if (!wrote && !ct.IsCancellationRequested && (pictures == null || error.Length > 0))

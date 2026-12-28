@@ -13,6 +13,7 @@ const source = [
   section('  var ANDROID_APP =', '  var playerOpen ='),
   section('  var HEVC_HLS_KEY =', '  function stopHls('),
   section('  function begin(at, forced)', '  /**'),
+  section('  function serverBusy(', '  /**'),
   section('  function backToDirect(', "  video.addEventListener('error'"),
   section('  function pickQuality(', '  function pickSubtitle(')
 ].join('\n');
@@ -33,7 +34,7 @@ function player({ apple = false, storage = new Map(), localStorage } = {}) {
     qs: q => new URLSearchParams(Object.entries(q).filter(([, v]) => v != null && v !== '')).toString(),
     log: noop, setStatus: noop, cancelStart: noop, hideOffer: noop, panels: [], playerEl: { querySelector: () => ctx.panels[0] || null, querySelectorAll: () => ctx.panels.slice() }, absTime: () => 100, toast: t => calls.toasts.push(t), fail: r => calls.failed.push(r),
     fetchWithin: async url => { calls.fetched.push(url); return { ok: true, json: async () => ({ id: 'mock' }) }; },
-    keyframeAt: async (_, at) => at
+    keyframeAt: async (_, at) => at, api: async () => ({ busy: false })
   });
   vm.runInContext(source, ctx);
   ctx.setSource = (url, mode) => { ctx.P.mode = mode; calls.sources.push({ url, mode }); };
@@ -186,6 +187,65 @@ for (const apple of [false, true]) {
     await settle();
     assert.deepEqual([ctx.panels.length, calls.sources.length], [0, before + 1]);
   }
+}
+// The server is converting as much as it may for others.
+for (const apple of [false, true]) {
+  const busy = { yes: true };
+  const make = () => {
+    const p = player({ apple });
+    p.ctx.api = async path => { assert.match(path, /^\/AioStream\/Busy\?p=test$/); return { busy: busy.yes }; };
+    if (apple) p.ctx.fetchWithin = async url => /vt=1/.test(url) && busy.yes ? { ok: false, status: 503, json: async () => ({}) } : { ok: true, json: async () => ({ id: 'mock' }) };
+    return p;
+  };
+  const who = apple ? 'iPhone: ' : '';
+  busy.yes = true;
+  {
+    const { ctx, calls, storage } = make();
+    ctx.saveQuality(480);
+    await ctx.start(film(1920, 1080, 12e6)); await settle();
+    assert.equal(calls.sources.length, 1);
+    assert.notEqual(calls.sources[0].mode, 'transcode', who + 'a picked quality: the original meanwhile');
+    assert.deepEqual(calls.toasts, ['The server is busy converting for others, so the original is playing.']);
+    assert.equal(storage.get('aioStream.quality'), '480');
+  }
+  {
+    const { ctx, calls } = make();
+    await ctx.start({ ...film(1920, 1080, 12e6), video: { codec: 'h264', bitDepth: 10, width: 1920, height: 1080 } }); await settle();
+    assert.equal(calls.sources.length, 0);
+    assert.match(calls.failed[0], /busy converting for others.*try again.*another source/i, who + 'a video that has to be converted: says so');
+  }
+  {
+    const { ctx, calls } = make();
+    ctx.CONFIG.maxBitrate = 8e6;
+    await ctx.start(film(1920, 1080, 12e6)); await settle();
+    assert.equal(calls.sources[0]?.mode, 'remux', who + 'over the bitrate limit: playing beats not playing, as when converting fails');
+  }
+  busy.yes = false;
+  {
+    const { ctx, calls } = make();
+    ctx.saveQuality(480);
+    await ctx.start(film(1920, 1080, 12e6)); await settle();
+    assert.equal(calls.sources[0].mode, 'transcode', who + 'not busy');
+  }
+}
+{
+  const { ctx, calls } = player();
+  ctx.api = async () => { throw new Error('404'); };
+  ctx.saveQuality(480);
+  await ctx.start(film(1920, 1080, 12e6)); await settle();
+  assert.equal(calls.sources[0].mode, 'transcode', 'an older server, or no answer: try');
+}
+{
+  // Another start (a seek) while the first is asking: only the newest plays.
+  const { ctx, calls } = player();
+  const asked = [];
+  ctx.api = () => new Promise(ok => asked.push(ok));
+  ctx.saveQuality(480);
+  await ctx.start(film(1920, 1080, 12e6));
+  ctx.begin(50); await settle();
+  asked.forEach(ok => ok({ busy: false })); await settle();
+  assert.equal(calls.sources.length, 1);
+  assert.match(calls.sources[0].url, /t=50\.000/);
 }
 // Home and away each keep their own.
 {

@@ -18,6 +18,9 @@ public interface IServerSettings
     /// <summary>Jellyfin's hardware acceleration, when it's on with hardware encoding and ffmpeg has the encoder.</summary>
     HardwareChoice? Hardware { get; }
 
+    /// <summary>Whether Jellyfin's ffmpeg has a filter.</summary>
+    bool HasFilter(string name);
+
     /// <summary>Jellyfin's "Internet streaming bitrate limit", in bits per second (0 = none).</summary>
     long InternetBitrateLimit { get; }
 
@@ -67,6 +70,8 @@ public sealed class JellyfinServerSettings : IServerSettings
             return new HardwareChoice(type, string.IsNullOrWhiteSpace(device) ? null : device);
         }
     }
+
+    public bool HasFilter(string name) => _encoder.SupportsFilter(name);
 
     public long InternetBitrateLimit => Math.Max(0, _config.Configuration.RemoteClientBitrateLimit);
 
@@ -127,13 +132,26 @@ public static class VideoEncoders
     }
 
     /// <summary>
+    /// The filter that turns HDR into the SDR that H.264 is shown as: converted without it, HDR looks washed out. Null for
+    /// SDR, and for an ffmpeg without Jellyfin's tonemapx. That makes HLG much too dark, so it's turned into PQ first.
+    /// </summary>
+    /// <param name="range">"PQ" (HDR10 and most Dolby Vision) or "HLG"; anything else is SDR.</param>
+    public static string? ToneMap(string? range, bool hasToneMapX, bool hasZscale)
+    {
+        const string Map = "tonemapx=tonemap=bt2390:desat=0:t=bt709:m=bt709:p=bt709:format=yuv420p";
+        const string HlgToPq = "zscale=t=linear:m=gbr:npl=203,format=gbrpf32le,zscale=p=2020:t=smpte2084:m=2020_ncl:r=tv:npl=203,format=yuv420p10le,";
+        return !hasToneMapX || range is not ("PQ" or "HLG") ? null : range == "HLG" && hasZscale ? HlgToPq + Map : Map;
+    }
+
+    /// <summary>
     /// Arguments placed before the input (hardware device set-up) and the video output arguments.
     /// Decoding stays on the CPU: anime's 10-bit H.264 has no hardware decoder anywhere, and it keeps one
     /// path that works for every source. <paramref name="videoBitrate"/> 0 means high quality, no cap.
     /// </summary>
-    public static (List<string> Global, List<string> Output, string Name) Build(HardwareChoice? hw, int height, long videoBitrate)
+    /// <param name="toneMap">See <see cref="ToneMap"/>; done after scaling, which leaves fewer pixels to map.</param>
+    public static (List<string> Global, List<string> Output, string Name) Build(HardwareChoice? hw, int height, long videoBitrate, string? toneMap = null)
     {
-        string scale = $"scale=-2:'min({height.ToString(CultureInfo.InvariantCulture)},ih)'";
+        string scale = $"scale=-2:'min({height.ToString(CultureInfo.InvariantCulture)},ih)'" + (toneMap == null ? string.Empty : "," + toneMap);
         long cap = videoBitrate > 0 ? videoBitrate : 15_000_000;
         string rate = Mbps(cap);
         string buffer = Mbps(cap * 2);

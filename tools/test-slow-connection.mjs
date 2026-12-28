@@ -53,7 +53,7 @@ function scene({ apple = false, probe = film(1920, 1080, 12e6), config = {}, hls
     CONFIG: { proxy: true, remux: true, transcode: true, maxHeight: 1080, ...config },
     qs: q => new URLSearchParams(Object.entries(q).filter(([, v]) => v != null && v !== '')).toString(),
     log: noop, setStatus: noop, showOsd: noop, showBigPlay: noop, updatePlayButton: noop, scheduleHide: noop, reportPlayback: noop,
-    ensureExtraction: noop, updatePositionState: noop, updateSlider: noop, saveProgress: noop, checkSubtitles: noop, prepareNext: noop, totalDuration: () => 1440, holdForSubtitles: () => false, esc: s => s, $: () => ({ textContent: '' }),
+    api: async () => ({ busy: false }), ensureExtraction: noop, updatePositionState: noop, updateSlider: noop, saveProgress: noop, checkSubtitles: noop, prepareNext: noop, totalDuration: () => 1440, holdForSubtitles: () => false, esc: s => s, $: () => ({ textContent: '' }),
     absTime: () => (ctx.P.mode === 'direct' ? 0 : ctx.P.offset) + video.currentTime,
     toast: t => calls.toasts.push(t), fail: r => calls.failed.push(r),
     fetch: async url => hls.gone ? { ok: false, status: 404 } : { ok: true, status: 200, json: async () => /\/state$/.test(url) ? { repeats: 0, ts: true, sending: !!hls.sending, more: !!hls.more } : { id: 'mock', t: 0 } }
