@@ -69,4 +69,36 @@ const first = await ctx.fontData('episode1', 'same');
 first[0] = 0;
 assert.equal((await ctx.fontData('episode2', 'same'))[0], 7);
 assert.equal(downloads, 1);
+
+// How much of a track is read: about five minutes ahead, since each line is a request to the source.
+{
+  let t = 0;
+  const asked = [];
+  include('function qs(');
+  include('function ixPump(');
+  Object.assign(ctx, { absTime: () => t, fetch: async url => { asked.push(new URL(url, 'http://x').searchParams); return { ok: true, json: () => ({ lines: [] }) }; } });
+  P.mode = 'direct'; P.pendingSeek = null;
+  const start = (info, pgs) => {
+    asked.length = 0;
+    return ctx.ix = { sel, state: 'ready', last: 143, st: {}, tries: {}, retry: {}, loading: 0, inflight: {}, seen: {}, all: [], info, pgs: pgs ? { sets: [] } : null, latency: 100 };
+  };
+  const read = async () => { for (let i = 0; i < 400; i++) { ctx.ixPump(); await new Promise(setImmediate); } return [...new Set(asked.map(q => Math.floor(q.get('from') / 10000)))].sort((a, b) => a - b); };
+  const range = (a, b) => Array.from({ length: b - a + 1 }, (_, i) => a + i);
+
+  t = 0; start({ kind: 'ass', spans: true });
+  assert.deepEqual(await read(), range(0, 30), 'from the start: five minutes, not the whole episode');
+  t = 60;
+  assert.deepEqual(await read(), range(0, 36), 'more as it plays');
+  t = 1200; start({ kind: 'ass', spans: true });
+  assert.deepEqual(await read(), range(118, 143), 'after a jump: from a little before, to the end');
+  // Lines that began long before and are still showing come with the first request there, and only that one.
+  assert.equal(asked[0].get('from'), '1200000');
+  assert.deepEqual(asked.map(q => q.get('over')).filter(Boolean), ['1']);
+  assert.equal(asked[0].get('over'), '1');
+  t = 1200; start({ kind: 'ass', spans: false });
+  assert.deepEqual(await read(), range(0, 143), 'an index without durations: everything before too, since a line may still be showing');
+  assert.equal(asked.some(q => q.has('over')), false);
+  t = 600; start({ kind: 'pgs' }, true);
+  assert.deepEqual(await read(), range(58, 78), 'pictures as before');
+}
 console.log('Subtitle startup, paused fallback, progressive ASS and font reuse passed.');

@@ -50,14 +50,30 @@ public sealed class MkvSubtitles : IDisposable
     // The ticket scopes each entry to the same source and server lifetime.
     private readonly MemoryCache _text = new(new MemoryCacheOptions { SizeLimit = 16 * 1024 * 1024 });
 
-    public void Dispose() => _text.Dispose();
+    /// <summary>Lines read are written to disk together, this long after the first of them.</summary>
+    private static readonly TimeSpan SaveAfter = TimeSpan.FromSeconds(60);
+
+    /// <summary>Tracks with lines not on disk yet, and the video they are of.</summary>
+    private readonly ConcurrentDictionary<SubTrack, string> _unsaved = new();
+
+    public void Dispose()
+    {
+        foreach (SubTrack track in _unsaved.Keys)
+        {
+            Save(track);
+        }
+
+        _text.Dispose();
+    }
 
     private readonly SourceCache _cache;
+    private readonly SubtitleStore _store;
     private readonly ILogger<MkvSubtitles> _log;
     private readonly ConcurrentDictionary<string, Opened> _files = new();
 
-    public MkvSubtitles(SourceCache cache, ILogger<MkvSubtitles> log)
+    public MkvSubtitles(SourceCache cache, SubtitleStore store, ILogger<MkvSubtitles> log)
     {
+        _store = store;
         _cache = cache;
         _log = log;
     }
@@ -99,9 +115,10 @@ public sealed class MkvSubtitles : IDisposable
     }
 
     /// <summary>The lines of <paramref name="track"/> that start from <paramref name="fromMs"/> up to <paramref name="toMs"/>.</summary>
+    /// <param name="over">Also the lines that began more than 10 s (the page's window) before and are still showing: signs can stay for minutes.</param>
     /// <param name="background">Lines far from the playhead: read a few at a time, so lines the viewer is about to see don't wait behind them.</param>
     /// <returns>The lines, and how many couldn't be read (worth asking again later).</returns>
-    public async Task<(List<SubLine> Lines, int Missing)> LinesAsync(StreamTicket ticket, SubTrack track, long fromMs, long toMs, bool background, CancellationToken ct)
+    public async Task<(List<SubLine> Lines, int Missing)> LinesAsync(StreamTicket ticket, SubTrack track, long fromMs, long toMs, bool over, bool background, CancellationToken ct)
     {
         MkvFile? file = await FileAsync(ticket, ct).ConfigureAwait(false);
         if (file == null)
@@ -111,13 +128,24 @@ public sealed class MkvSubtitles : IDisposable
 
         List<Cue> cues = track.Cues;
         int lo = LowerBound(cues, fromMs);
-        int blockRead = track.Kind == "pgs" ? PictureBlockRead : BlockRead;
-        var wanted = new List<Cue>();
+        var asked = new List<Cue>();
+        if (over)
+        {
+            asked.AddRange(cues.Take(lo).Where(c => c.TimeMs < fromMs - 10_000 && c.DurationMs > 0 && c.TimeMs + c.DurationMs > fromMs));
+        }
+
         for (int i = lo; i < cues.Count && cues[i].TimeMs < toMs; i++)
         {
-            if (cues[i].Rel >= 0 && !track.Lines.ContainsKey(cues[i].Key))
+            asked.Add(cues[i]);
+        }
+
+        LoadSaved(file, track);
+        int blockRead = track.Kind == "pgs" ? PictureBlockRead : BlockRead;
+        var wanted = new List<Cue>();
+        foreach (Cue cue in asked)
+        {
+            if (cue.Rel >= 0 && !track.Lines.ContainsKey(cue.Key))
             {
-                Cue cue = cues[i];
                 if (track.Kind != "pgs" && _text.TryGetValue((ticket.Id, track.Number, cue.Key, cue.TimeMs), out SubLine? cached))
                 {
                     track.Lines.TryAdd(cue.Key, cached);
@@ -153,26 +181,83 @@ public sealed class MkvSubtitles : IDisposable
             {
                 ForgetFarPictures(track, fromMs, toMs);
             }
+
+            SaveLater(file, track);
         }
 
         var lines = new List<SubLine>();
         int missing = 0;
-        for (int i = lo; i < cues.Count && cues[i].TimeMs < toMs; i++)
+        foreach (Cue cue in asked)
         {
-            if (track.Lines.TryGetValue(cues[i].Key, out SubLine? line))
+            if (track.Lines.TryGetValue(cue.Key, out SubLine? line))
             {
                 if (line != null)
                 {
                     lines.Add(line);
                 }
             }
-            else if (cues[i].Rel >= 0)
+            else if (cue.Rel >= 0)
             {
                 missing++;
             }
         }
 
         return (lines, missing);
+    }
+
+    /// <summary>Takes the track's lines kept on disk, once. Pictures aren't kept: they run to tens of MB a film.</summary>
+    private void LoadSaved(MkvFile file, SubTrack track)
+    {
+        if (file.StoreKey == null || track.Kind == "pgs")
+        {
+            return;
+        }
+
+        lock (track)
+        {
+            if (track.SavedLoaded)
+            {
+                return;
+            }
+
+            track.SavedLoaded = true;
+            Dictionary<long, SubLine> saved = _store.Load(file.StoreKey, track.Number);
+            foreach (Cue cue in track.Cues)
+            {
+                if (saved.TryGetValue(cue.Key, out SubLine? line) && line.StartMs == cue.TimeMs)
+                {
+                    track.Lines.TryAdd(cue.Key, line);
+                }
+            }
+
+            if (saved.Count > 0)
+            {
+                _log.LogInformation("AIO Stream: {Count} of {Total} subtitle lines were kept from before", track.Lines.Count, track.Count);
+            }
+        }
+    }
+
+    private void SaveLater(MkvFile file, SubTrack track)
+    {
+        if (file.StoreKey == null || track.Kind == "pgs" || !_unsaved.TryAdd(track, file.StoreKey))
+        {
+            return;
+        }
+
+        _ = Task.Run(async () =>
+        {
+            await Task.Delay(SaveAfter).ConfigureAwait(false);
+            Save(track);
+        });
+    }
+
+    private void Save(SubTrack track)
+    {
+        // Removed first: lines read from here on start a save of their own.
+        if (_unsaved.TryRemove(track, out string? key))
+        {
+            _store.Save(key, track.Number, track.Lines.Where(l => l.Value != null).ToDictionary(l => l.Key, l => l.Value!));
+        }
     }
 
     /// <summary>
@@ -280,7 +365,7 @@ public sealed class MkvSubtitles : IDisposable
         long from = fromMs - (fromMs % 10_000);
         var clock = System.Diagnostics.Stopwatch.StartNew();
         // Reserve foreground read slots for the track actually selected by the viewer.
-        await Task.WhenAll(wanted.Take(MaxTracks).Select(t => LinesAsync(ticket, t, from, from + 20_000, true, cts.Token))).ConfigureAwait(false);
+        await Task.WhenAll(wanted.Take(MaxTracks).Select(t => LinesAsync(ticket, t, from, from + 20_000, false, true, cts.Token))).ConfigureAwait(false);
         _log.LogInformation(
             "AIO Stream: read the opening subtitle lines ({From:0} s on) of {Tracks} in {Seconds:0.0} s",
             from / 1000.0,
@@ -384,7 +469,7 @@ public sealed class MkvSubtitles : IDisposable
 
         long segStart = segment.Value.Data;
         long segEnd = segment.Value.Size < 0 ? long.MaxValue : segStart + segment.Value.Size;
-        var file = new MkvFile { SegmentStart = segStart, HeadSeconds = headSeconds };
+        var file = new MkvFile { SegmentStart = segStart, HeadSeconds = headSeconds, StoreKey = SubtitleStore.KeyOf(_cache.SizeOf(ticket), head) };
         var seeks = new Dictionary<uint, long>();
         long? tracksAt = null, infoAt = null, cuesAt = null;
         var seekHeads = new Queue<long>();
@@ -1168,6 +1253,12 @@ public sealed class SubTrack
     /// <summary>By the block's place in the file; null for a block that couldn't be used.</summary>
     internal ConcurrentDictionary<long, SubLine?> Lines { get; } = new();
 
+    /// <summary>Whether the lines kept on disk have been taken (see <see cref="SubtitleStore"/>).</summary>
+    internal bool SavedLoaded { get; set; }
+
+    /// <summary>Whether the index says how long lines last, so those still showing at some point can be found.</summary>
+    public bool Spans => Cues.Count > 0 && Cues.Count(c => c.DurationMs >= 0) >= Cues.Count * 0.9;
+
     public long LastMs => Cues.Count > 0 ? Cues[^1].TimeMs + Math.Max(0, Cues[^1].DurationMs) : 0;
 
     public int Count => Cues.Count;
@@ -1190,6 +1281,9 @@ internal sealed class MkvFile
     public long SegmentStart { get; set; }
 
     public double MsPerTick { get; set; } = 1;
+
+    /// <summary>What the video's lines are kept under on disk; null when they aren't.</summary>
+    public string? StoreKey { get; init; }
 
     public List<SubTrack> Subtitles { get; } = [];
 

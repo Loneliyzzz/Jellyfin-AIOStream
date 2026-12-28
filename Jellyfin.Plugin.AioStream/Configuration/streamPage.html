@@ -7294,7 +7294,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
       });
   }
   /**
-   * Asks for the lines nearest the playhead first: what plays next before what played, then the rest of the file. The
+   * Asks for the lines nearest the playhead first: what plays next before what played, up to five minutes ahead. The
    * window just before the playhead comes right after the playhead's own: a line from it may still be on screen.
    */
   function ixPump() {
@@ -7316,8 +7316,9 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
       var best = -1, score = Infinity;
       for (var k = 0; k <= x.last; k++) {
         if (x.st[k] || (x.retry[k] && x.retry[k] > now)) continue;
-        // Pictures run to tens of MB a film: only the next three minutes, and a little behind.
-        if (x.pgs && (k < cur - 2 || k > cur + 18)) continue;
+        // Each line is a request to the source, and pictures run to tens of MB a film: only the next minutes, and a
+        // little behind. An index that doesn't say how long lines last needs everything behind: one may still show.
+        if (k > cur + (x.pgs ? 18 : 30) || (k < cur - 2 && (x.pgs || x.info.spans))) continue;
         var d = k === cur - 1 ? 0.5 : k >= cur ? k - cur : (cur - k) * 4;
         if (d < score) { best = k; score = d; }
       }
@@ -7335,7 +7336,9 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     var from = k * IX_SPAN * 1000;
     var end = from + IX_SPAN * 1000, started = performance.now();
     function read(a, b) {
-      var query = qs({ s: x.sel.index, from: a, to: b, bg: far ? 1 : null });
+      // With the first lines at the playhead, those from long before that are still showing.
+      var over = position != null && a === from && x.info.spans;
+      var query = qs({ s: x.sel.index, from: a, to: b, over: over ? 1 : null, bg: far ? 1 : null });
       return fetch(BASE + '/AioStream/SubLines/' + encodeURIComponent(x.ticket) + '?' + query, { cache: 'no-store', signal: ctrl.signal })
         .then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
         .then(function (j) {

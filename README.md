@@ -152,6 +152,8 @@ year, after which the page asks the user to reconnect.
 Per-user data is kept in Jellyfin's data folder, under `aiostream/`: one file per user in `users/`, and the
 connected AniList accounts, sign-in tokens included, in `anilist.json`. Treat that file like a password.
 Each browser also keeps a copy of its user's data, so the page still has it when the server can't be reached.
+Text subtitles read from MKV files are kept in Jellyfin's cache folder, under `aiostream/subtitles`: at most 100 MB,
+and Jellyfin's own cache clean-up removes what hasn't been used for 30 days. It's safe to delete.
 
 Besides AIOStreams and the debrid service, the server contacts these for anime and episode information:
 AniList (airing times, details, comments, list updates), arm.haglund.dev (matching IDs between sites),
@@ -210,10 +212,11 @@ instead of pausing again and again.
 
 **Subtitles from MKV files** are read from the file's index when it lists each subtitle line (mkvmerge,
 which muxes nearly every release, does by default, and so does ffmpeg): the server reads just those few
-bytes from the debrid server, nearest the playhead first and the rest of the file in the background, with nearby windows prioritised on slow sources.
+bytes from the debrid server, nearest the playhead first and then up to five minutes ahead, with nearby windows prioritised on slow sources.
+It keeps text lines on disk, so watching the same file again, by anyone and after a restart too, doesn't ask the debrid server for them again.
 The player waits up to two seconds for subtitles before playback. Late cues may miss opening dialogue.
 Indexed text can appear in plain form while JASSUB loads ASS styles. The current text window is split
-so the first few seconds can arrive independently. The server keeps a bounded in-memory cache of
+so the first few seconds can arrive independently. The server also keeps a bounded in-memory cache of
 indexed text for the same stream ticket for up to 12 hours or until restart. The player reuses up to
 24 MiB of matching font data across episodes in the same page. The server still reads each file's
 attachments to identify them. The console says `subtitles: reading track

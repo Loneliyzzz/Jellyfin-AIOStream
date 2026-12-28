@@ -1,7 +1,9 @@
+using MediaBrowser.Common.Configuration;
 using MediaBrowser.Controller;
 using MediaBrowser.Controller.Plugins;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 
 namespace Jellyfin.Plugin.AioStream;
 
@@ -17,6 +19,9 @@ public class PluginServiceRegistrator : IPluginServiceRegistrator
         serviceCollection.AddSingleton<IServerSettings, JellyfinServerSettings>();
         serviceCollection.AddSingleton<SourceCache>();
         serviceCollection.AddSingleton<MediaTools>();
+        serviceCollection.AddSingleton(s => new SubtitleStore(
+            Path.Combine(s.GetRequiredService<IApplicationPaths>().CachePath, "aiostream", "subtitles"),
+            s.GetRequiredService<ILogger<SubtitleStore>>()));
         serviceCollection.AddSingleton<MkvSubtitles>();
         serviceCollection.AddSingleton<UserDataStore>();
         serviceCollection.AddSingleton<AniListAccounts>();

@@ -1106,7 +1106,7 @@ public class StreamController : ControllerBase
         }
 
         return Content(
-            JsonSerializer.Serialize(new { indexed = true, kind = track.Kind, header = track.Header, count = track.Count, end = track.LastMs }),
+            JsonSerializer.Serialize(new { indexed = true, kind = track.Kind, header = track.Header, count = track.Count, end = track.LastMs, spans = track.Spans }),
             MediaTypeNames.Application.Json);
     }
 
@@ -1114,7 +1114,7 @@ public class StreamController : ControllerBase
     [HttpGet("SubLines/{ticket}")]
     [AllowAnonymous]
     [Produces(MediaTypeNames.Application.Json)]
-    public async Task<ActionResult> SubLines([FromRoute] string ticket, [FromQuery] int s, [FromQuery] long from, [FromQuery] long to, [FromQuery] int bg, CancellationToken ct)
+    public async Task<ActionResult> SubLines([FromRoute] string ticket, [FromQuery] int s, [FromQuery] long from, [FromQuery] long to, [FromQuery] int over, [FromQuery] int bg, CancellationToken ct)
     {
         StreamTicket? st = _tickets.Get(ticket);
         if (st == null || st.IsSubtitle)
@@ -1134,7 +1134,7 @@ public class StreamController : ControllerBase
         int missing;
         try
         {
-            (lines, missing) = await _mkv.LinesAsync(st, track, from, to, bg == 1, ct).ConfigureAwait(false);
+            (lines, missing) = await _mkv.LinesAsync(st, track, from, to, over == 1, bg == 1, ct).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
