@@ -4687,7 +4687,9 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
   function videoClass(v) { return v && v.width && v.height ? Math.max(v.height, v.width * 9 / 16) : 0; }
   function sizeName(v) {
     var size = videoClass(v);
-    return size ? [2160, 1440, 1080, 720, 480, 360].sort(function (a, b) { return Math.abs(a - size) - Math.abs(b - size); })[0] + 'p' : '';
+    if (!size) return '';
+    var near = [2160, 1440, 1080, 720, 480, 360].filter(function (n) { return Math.abs(n - size) <= n * 0.08; })[0];
+    return (near || Math.round(size)) + 'p'; // 576p isn't any of those
   }
   function mbps(bitrate) { return (bitrate / 1e6).toFixed(1).replace(/\.0$/, '') + ' Mbps'; }
   /** The qualities below a file's own, largest first; none when the server doesn't convert or the size isn't known. */
@@ -4957,8 +4959,9 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     P.restarts = P.stallRetries = 0;
     P.earlyEnd = null;
     P.switchedFrom = null;
-    P.noQuality = false;
-    P.qualityWorked = 0;
+    P.noQuality = P.lost = false;
+    P.qualityWorked = P.reconnects = 0;
+    P.worked = P.cutAt = null;
     if (!keepTracks) { P.audioIndex = null; P.subSel = null; P.cues = []; renderSubs(true); stopExtraction(); stopIndexed(); pgsStop(); }
     removeOverlays();
     setStatus('Opening ' + (s.resolution && s.resolution !== 'Unknown' ? s.resolution + ' ' : '') + 'source…', true);
@@ -5069,6 +5072,8 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
         go.pending = false;
         if (!j) return;
         if (!P || P.seq !== my || P.hlsGo !== go) return stopHls(j.id);
+        // The server made it, so converting works: a player that's late to start doesn't mean the quality can't be had.
+        if (plan.quality) P.qualityWorked = plan.quality;
         setSource(BASE + '/AioStream/Hls/' + j.id + '/' + (j.playlist === 'master.m3u8' ? 'master.m3u8' : 'index.m3u8'), mode, k, 0, j.id);
       }, function (e) {
         go.pending = false;
@@ -5219,7 +5224,14 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
       // Slow, not stuck: another method would send as much, and lose what has arrived. A file whose header still
       // isn't in after 90 s has it somewhere awkward: repackaged, it comes first.
       var feed = feedState();
-      if (feed === 'slow' && !P.switchedFrom && (P.gotMeta || waited < 90000)) { watchdog = setTimeout(check, 5000); return; }
+      if (feed === 'slow' && !P.switchedFrom && (!direct || P.gotMeta || waited < 90000)) { watchdog = setTimeout(check, 5000); return; }
+      if (P.hls && !P.switchedFrom) {
+        // A reverse proxy can hide from the server that a segment is still on its way: a little longer, then.
+        if (feed === 'stopped' && waited < 60000) { watchdog = setTimeout(check, 5000); return; }
+        if (P.plan && P.plan.quality) { if (startAgain()) return; }
+        // The server had enough to play before handing it over: a player that hasn't started can't play it.
+        else feed = 'ready';
+      }
       log('no playback after ' + (waited / 1000).toFixed(0) + ' s: ' + mediaState());
       onMediaError('The source didn\'t start in time.', feed !== 'ready');
       // An HLS stream is handed over once the server has enough of it to play: a player that hasn't started
@@ -5275,6 +5287,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     log('media problem (' + (P.plan ? P.plan.mode : P.mode) + '):', reason, video.error ? 'code ' + video.error.code + ' ' + (video.error.message || '') : '');
     var at = P.pendingSeek || absTime() || P.startAt || 0;
     var plan = P.plan || { mode: 'direct' };
+    P.lost = !!stopped; // until something plays: an error meanwhile is the connection's too
     P.tries[plan.mode] = true;
     if (CONFIG.remux && plan.mode === 'direct' && !P.tries.remux && remuxable(P.probe)) return begin(at, { mode: 'remux' });
     if (!stopped && CONFIG.transcode && !P.tries.transcode && plan.mode !== 'transcode') return begin(at, { mode: 'transcode' });
@@ -5289,6 +5302,29 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     // Converting only to fit the bitrate limit failed: playing the original beats not playing at all.
     if (plan.bitrate && !plan.quality && CONFIG.remux && !P.tries.remux && P.probe && remuxable(P.probe)) return begin(at, { mode: 'remux' });
     fail(reason || 'Your browser can\'t play this source.', {});
+  }
+  /** The same again from the same spot, for a stream that stopped coming: twice, then false. */
+  function startAgain() {
+    if ((P.stallRetries = (P.stallRetries || 0) + 1) > 2) return false;
+    P.retryWatched = P.watched;
+    setStatus('Reconnecting…', true);
+    begin(absTime(), P.mode === 'direct' ? P.plan : null);
+    return true;
+  }
+  // Seconds before each try to pick up a dropped connection. Any other start (a seek, another source) replaces the wait.
+  var RECONNECT_AFTER = [2, 5, 10, 20];
+  function reconnect() {
+    var wait = RECONNECT_AFTER[P.reconnects || 0];
+    if (!wait) return false;
+    P.reconnects = (P.reconnects || 0) + 1;
+    P.retryWatched = P.watched;
+    var at = P.pendingSeek || absTime(), plan = P.plan, retry = P.retry = {};
+    log('connection lost at ' + at.toFixed(1) + ' s; trying again in ' + wait + ' s');
+    clearStall();
+    clearTimeout(watchdog);
+    setStatus('Reconnecting…', true);
+    setTimeout(function () { if (P && P.retry === retry) begin(at, plan); }, wait * 1000);
+    return true;
   }
   video.addEventListener('error', function () {
     if (!P || !video.getAttribute('src')) return;
@@ -5308,7 +5344,17 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
       log('audio output failed at ' + at.toFixed(1) + ' s; reloading');
       return P.mode === 'direct' ? setSource(video.getAttribute('src'), 'direct', 0, at) : begin(at, P.plan);
     }
-    onMediaError(code === 4 ? 'Your browser can\'t play this file.' : code === 2 ? 'The connection to the source dropped.' : 'Playback failed.', code === 2);
+    // The connection dropped. While it's still down a new try fails as if the file couldn't be played (code 4, with
+    // nothing loaded), but this one has played.
+    var lost = code === 2 || (code === 4 && !P.gotMeta && (P.worked === P.mode || P.lost));
+    // A stream the server makes ends in a decoding error when it's cut off half way through a packet. Twice at about
+    // the same place, it's the video itself.
+    if (code === 3 && P.mode !== 'direct' && P.worked === P.mode && (P.cutAt == null || Math.abs(absTime() - P.cutAt) >= 30)) {
+      P.cutAt = absTime();
+      lost = true;
+    }
+    if (lost && P.worked === P.mode && reconnect()) return;
+    onMediaError(lost ? 'The connection to the source dropped.' : code === 4 ? 'Your browser can\'t play this file.' : 'Playback failed.', lost);
   });
   video.addEventListener('loadedmetadata', function () {
     if (!P) return;
@@ -5329,6 +5375,8 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     if (!P.logged) { P.logged = true; log('playing (' + P.mode + ') after ' + ((Date.now() - P.loadStarted) / 1000).toFixed(1) + ' s'); }
     P.hadData = P.gotData = true;
     if (P.plan && !(P.hlsGo && P.hlsGo.pending)) P.qualityWorked = P.plan.quality || 0;
+    P.worked = P.mode;
+    P.lost = false;
     P.pendingSeek = null;
     reportPlayback(P.reported ? 'Progress' : '');
     if (holdForSubtitles()) return;
@@ -5430,9 +5478,9 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
       // Slow, not stuck: it keeps loading where it is.
       if (feed === 'slow' && !P.switchedFrom) { stallTimer = setTimeout(look, 5000); return; }
       log('stalled for ' + wait / 1000 + ' s at ' + at.toFixed(1) + ' s (' + P.mode + ', ' + feed + ')');
-      if (P.mode === 'direct') return onMediaError('The source stopped sending data.', feed !== 'ready');
       if (backToDirect('stalled')) return;
-      if ((P.stallRetries = (P.stallRetries || 0) + 1) <= 2) { setStatus('Reconnecting…', true); return begin(absTime() || at); }
+      var next = P.mode === 'direct' && (feed === 'ready' || (CONFIG.remux && !P.tries.remux && remuxable(P.probe)));
+      if (!next && startAgain()) return;
       onMediaError('The source stopped sending data.', feed !== 'ready');
     }, wait);
   });
@@ -5443,7 +5491,12 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
   video.addEventListener('progress', function () { if (P) P.lastBytes = Date.now(); });
   video.addEventListener('playing', function () { if (P) { P.bufferingSince = 0; P.smoothSince = Date.now(); } });
   // After a jump the buffer starts anew, so what was measured before it no longer counts.
-  video.addEventListener('seeking', function () { if (P) { P.rebuffers = []; P.feedStart = null; } });
+  video.addEventListener('seeking', function () {
+    if (!P) return;
+    P.rebuffers = [];
+    P.feedStart = null;
+    if (P.bufferingSince) P.bufferingSince = Date.now();
+  });
   /** Where the video buffered from the playhead on ends (the playhead when nothing is), in the element's time. */
   function bufferedEnd() {
     var t = video.currentTime || 0;
@@ -5454,10 +5507,12 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
   }
   /**
    * While it isn't playing: 'slow' when data still comes, 'stopped' when none has for a while, 'ready' when there's
-   * plenty to play and the browser still doesn't, which means it can't.
+   * enough to play and the browser still doesn't, which means it can't. Enough is 10 s, or whatever the browser was
+   * content with: it stops loading by itself (networkState 1, idle) once its buffer is full, which can be sooner.
    */
   function feedState() {
-    if (bufferedEnd() - (video.currentTime || 0) >= 10) return 'ready';
+    var ahead = bufferedEnd() - (video.currentTime || 0);
+    if (ahead >= 10 || (ahead > 0 && video.networkState === 1)) return 'ready';
     return Date.now() - (P.lastBytes || 0) < 8000 ? 'slow' : 'stopped';
   }
   /** What's playing takes about this much, in bits per second; 0 when unknown. */
@@ -5481,7 +5536,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
   }
   function hideOffer() { playerEl.querySelectorAll('.slowOffer').forEach(function (n) { n.remove(); }); }
   function offerSlow() {
-    if (P.offerOff || playerEl.querySelector('.slowOffer, .upNext, .errorPanel')) return;
+    if (P.offerOff || P.noQuality || playerEl.querySelector('.slowOffer, .upNext, .errorPanel')) return;
     var q = suggestQuality();
     if (!q) return;
     log('slow connection: offering ' + q.height + 'p' + (connectionSpeed() ? ', about ' + mbps(connectionSpeed()) + ' is arriving' : ''));
@@ -5535,6 +5590,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     var now = absTime(), step = now - (P.lastT == null ? now : P.lastT);
     if (!video.paused && step > 0 && step < 3 * (video.playbackRate || 1)) P.watched += step;
     if (P.restarts && P.watched - P.restartWatched >= 300) P.restarts = 0;
+    if ((P.stallRetries || P.reconnects) && P.watched - (P.retryWatched || 0) >= 300) P.stallRetries = P.reconnects = 0;
     P.lastT = now;
     if (Date.now() - lastPosition > 5000) { lastPosition = Date.now(); updatePositionState(); }
     // A growing HLS playlist looks live, and some players resume a paused live stream at its newest part.
@@ -6441,10 +6497,12 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
   function pickQuality(height) {
     saveQuality(height);
     hideOffer();
-    if (!P || !P.stream || ((P.plan && P.plan.quality) || 0) === height) return;
+    var failed = playerEl.querySelector('.errorPanel');
+    if (!P || !P.stream || (((P.plan && P.plan.quality) || 0) === height && !failed)) return;
+    playerEl.querySelectorAll('.errorPanel').forEach(function (n) { n.remove(); });
     P.noQuality = false;
     P.tries.transcode = false;
-    P.stallRetries = 0;
+    P.stallRetries = P.reconnects = 0;
     P.switchedFrom = null; // a stall would go back to the full-size file (see backToDirect)
     var at = P.pendingSeek != null ? P.pendingSeek : absTime();
     log('switching to ' + (height ? height + 'p' : 'the original') + ' at ' + at.toFixed(1) + ' s');
@@ -6723,6 +6781,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
   function fail(message, opts) {
     opts = opts || {};
     setStatus('', false);
+    hideOffer();
     clearTimeout(watchdog);
     playerEl.querySelectorAll('.errorPanel').forEach(function (n) { n.remove(); });
     var others = P && P.streams && P.streams.length > 1;

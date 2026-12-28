@@ -31,7 +31,7 @@ function player({ apple = false, storage = new Map(), localStorage } = {}) {
     video: { paused: false, pause() { this.paused = true; } },
     CONFIG: { proxy: true, remux: true, transcode: true, maxHeight: 1080 },
     qs: q => new URLSearchParams(Object.entries(q).filter(([, v]) => v != null && v !== '')).toString(),
-    log: noop, setStatus: noop, cancelStart: noop, hideOffer: noop, absTime: () => 100, toast: t => calls.toasts.push(t), fail: r => calls.failed.push(r),
+    log: noop, setStatus: noop, cancelStart: noop, hideOffer: noop, panels: [], playerEl: { querySelector: () => ctx.panels[0] || null, querySelectorAll: () => ctx.panels.slice() }, absTime: () => 100, toast: t => calls.toasts.push(t), fail: r => calls.failed.push(r),
     fetchWithin: async url => { calls.fetched.push(url); return { ok: true, json: async () => ({ id: 'mock' }) }; },
     keyframeAt: async (_, at) => at
   });
@@ -109,6 +109,9 @@ const film = (width, height, bitrate) => ({ container: 'mp4', bitrate, video: { 
   assert.deepEqual(Array.from(ctx.qualityItems(), i => [i.label, i.aside, i.selected, i.value]), [
     ['Original (1080p)', '12.4 Mbps', false, 0], ['720p', '~3 Mbps', false, 720], ['480p', '~1.5 Mbps', true, 480], ['360p', '~0.8 Mbps', false, 360]
   ]);
+  for (const [w, h, name] of [[1024, 576, '576p'], [960, 544, '544p'], [3840, 1600, '2160p'], [4096, 2160, '2160p'], [1916, 1036, '1080p'], [640, 360, '360p']]) {
+    assert.equal(ctx.sizeName({ width: w, height: h }), name);
+  }
   ctx.P = { probe: film(1920, 1080, 0), plan: { mode: 'direct' } };
   assert.deepEqual([ctx.qualityItems()[0].aside, ctx.qualityItems()[0].selected], ['', true]);
 }
@@ -170,5 +173,18 @@ for (const apple of [false, true]) {
   await settle();
   assert.equal(calls.sources.at(-1).mode, 'direct');
   assert.equal(storage.has('aioStream.quality'), false);
+}
+// After an error: the panel goes, also when the same quality is picked again.
+{
+  const { ctx, calls } = player();
+  await ctx.start(film(1920, 1080, 12e6));
+  const panel = { remove() { ctx.panels = []; } };
+  for (const height of [480, 480]) {
+    ctx.panels = [panel];
+    const before = calls.sources.length;
+    ctx.pickQuality(height);
+    await settle();
+    assert.deepEqual([ctx.panels.length, calls.sources.length], [0, before + 1]);
+  }
 }
 console.log('PASS quality options, saved choice, requests, fallback and switching');

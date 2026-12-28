@@ -17,6 +17,7 @@ const source = [
   section('  function backToDirect(', "  video.addEventListener('loadedmetadata'"),
   section('  var videoUnlocked = false;', '  // Start with plain cues'),
   section('  var resumeTimer;', "  video.addEventListener('pause', function () { if (P && P.holding)"),
+  section('  var lastSave = 0, lastPosition = 0;', "  video.addEventListener('progress', updateSlider);"),
   section('  function pickQuality(', '  function pickSubtitle(')
 ].join('\n');
 const film = (width, height, bitrate) => ({ container: 'mp4', bitrate, video: { codec: 'h264', bitDepth: 8, width, height }, audio: [] });
@@ -52,13 +53,13 @@ function scene({ apple = false, probe = film(1920, 1080, 12e6), config = {}, hls
     CONFIG: { proxy: true, remux: true, transcode: true, maxHeight: 1080, ...config },
     qs: q => new URLSearchParams(Object.entries(q).filter(([, v]) => v != null && v !== '')).toString(),
     log: noop, setStatus: noop, showOsd: noop, showBigPlay: noop, updatePlayButton: noop, scheduleHide: noop, reportPlayback: noop,
-    ensureExtraction: noop, holdForSubtitles: () => false, esc: s => s, $: () => ({ textContent: '' }),
+    ensureExtraction: noop, updatePositionState: noop, updateSlider: noop, saveProgress: noop, checkSubtitles: noop, prepareNext: noop, totalDuration: () => 1440, holdForSubtitles: () => false, esc: s => s, $: () => ({ textContent: '' }),
     absTime: () => (ctx.P.mode === 'direct' ? 0 : ctx.P.offset) + video.currentTime,
     toast: t => calls.toasts.push(t), fail: r => calls.failed.push(r),
     fetch: async url => ({ ok: true, status: 200, json: async () => /\/state$/.test(url) ? { repeats: 0, ts: true, sending: !!hls.sending } : { id: 'mock', t: 0 } })
   });
   vm.runInContext(source, ctx);
-  ctx.fetchWithin = hls.start || (async url => /HlsStart/.test(url) ? { ok: true, json: async () => ({ id: 'mock' }) } : { ok: true, json: async () => ({ t: 0 }) });
+  ctx.fetchWithin = hls.start || (async url => /HlsStart/.test(url) ? { ok: true, json: async () => ({ id: 'mock' }) } : { ok: true, json: async () => ({ t: +/[?&]t=([\d.]+)/.exec(url)[1] }) });
   ctx.restartAt = () => { calls.restarts++; };
   ctx.P = { stream: { ticket: 'test', filename: 'a.mp4' }, probe, audioIndex: 0, tries: {}, seq: 1, mode: null, offset: 0 };
   const settle = () => new Promise(r => setImmediate(r));
@@ -320,5 +321,134 @@ for (const [why, opts] of [['converting is off', { config: { transcode: false } 
   await s.playThenBuffer();
   await s.pass(20, { arriving: true, grow: 0.25 });
   assert.ok(Math.abs(s.ctx.connectionSpeed() - 3e6) < 0.2e6, String(s.ctx.connectionSpeed()));
+}
+
+// A dropped connection, on something that played: the same again from there, whatever way it was playing.
+const drop = async (s, code = 2) => { s.fire('error', { error: { code } }); await s.settle(); };
+const resumePlaying = async s => { s.video.error = null; s.setBuffer(0, 30); s.fire('progress'); s.fire('canplay', { readyState: 4 }); s.fire('playing'); await s.pass(1, { arriving: true }); };
+for (const [what, prepare, mode] of [
+  ['as is', () => {}, 'direct'],
+  ['repackaged', s => { s.ctx.P.tries.direct = true; }, 'remux'],
+  ['480p', s => s.ctx.saveQuality(480), 'transcode'],
+  ['as is, and not repackagable', s => { s.ctx.P.probe.video.codec = 'vp8'; s.ctx.containerOk = () => true; }, 'direct']
+]) {
+  const s = scene();
+  prepare(s);
+  await s.playThenBuffer();
+  assert.deepEqual(s.calls.modes, [mode], what);
+  await drop(s);
+  await s.pass(3);
+  assert.deepEqual(s.calls.modes, [mode, mode], what + ': reconnects');
+  await drop(s, 4); // still down: nothing loads at all
+  await s.pass(6);
+  assert.deepEqual(s.calls.modes, [mode, mode, mode], what + ': and again');
+  await resumePlaying(s);
+  assert.deepEqual([s.calls.failed.length, s.calls.toasts.length], [0, 0], what);
+  for (let i = 0; i < 8; i++) { await drop(s, 4); await s.pass(40); }
+  assert.ok(!s.calls.modes.includes('transcode') || mode === 'transcode', what + ': never converted for it');
+  assert.equal(s.calls.failed.length > 0, true, what + ': gives up in the end');
+}
+{
+  const s = scene();
+  await s.playThenBuffer();
+  await drop(s);
+  s.ctx.begin(300); await s.settle(); // the viewer jumped meanwhile
+  const n = s.calls.modes.length;
+  await s.pass(10, { arriving: true });
+  assert.equal(s.calls.modes.length, n, 'a newer start replaces the wait');
+}
+// A converted stream cut off half way through a packet ends in a decoding error (code 3), not a network one.
+for (const [what, prepare, mode] of [['480p', s => s.ctx.saveQuality(480), 'transcode'], ['repackaged', s => { s.ctx.P.tries.direct = true; }, 'remux']]) {
+  const s = scene();
+  prepare(s);
+  await s.playThenBuffer();
+  await drop(s, 3);
+  await s.pass(3);
+  assert.deepEqual([s.calls.modes.join(), s.calls.toasts.length], [mode + ',' + mode, 0], what + ': cut off: picks up again');
+  await resumePlaying(s);
+  await drop(s, 3); // at the same place again: it's the video
+  await s.pass(3);
+  assert.equal(s.calls.modes.at(-1), mode === 'remux' ? 'transcode' : 'direct', what + ': twice at one place: the next method, as before');
+}
+{
+  const s = scene();
+  await s.playThenBuffer();
+  await drop(s, 3);
+  assert.deepEqual(s.calls.modes, ['direct', 'remux'], 'as is: the file itself, so repackaged at once');
+}
+// Outages far apart in a long film each get their retries.
+{
+  const s = scene();
+  s.ctx.P.tries.direct = true;
+  await s.playThenBuffer();
+  for (let i = 0; i < 4; i++) {
+    await s.pass(30);
+    await resumePlaying(s);
+    s.ctx.P.watched = (s.ctx.P.watched || 0) + 1800;
+    s.fire('timeupdate');
+    s.fire('waiting', { readyState: 2 });
+  }
+  assert.deepEqual([s.calls.failed.length, new Set(s.calls.modes).size], [0, 1]);
+}
+{
+  const s = scene();
+  s.ctx.P.probe.video.codec = 'vp8'; s.ctx.containerOk = () => true;
+  await s.playThenBuffer();
+  await s.pass(30);
+  assert.deepEqual([s.calls.modes.join(), s.calls.failed.length], ['direct,direct', 0], 'stalled, and not repackagable: started again');
+}
+
+// A browser that stopped loading by itself has enough: it can't play it, however little that is.
+{
+  const s = scene();
+  s.ctx.begin(0); await s.settle();
+  s.video.networkState = 1;
+  for (const seconds of [25, 80]) { s.setBuffer(0, 2); await s.pass(seconds); }
+  assert.deepEqual(s.calls.modes.slice(0, 3), ['direct', 'remux', 'transcode']);
+}
+// iOS given a repackaged stream it silently doesn't start: converted, as before.
+{
+  const s = scene({ apple: true });
+  s.ctx.P.tries.direct = true;
+  s.ctx.begin(0); await s.settle(); await s.settle();
+  await s.pass(50);
+  assert.deepEqual(s.calls.modes, ['remux'], 'a proxy can hide a segment on its way: not at once');
+  await s.pass(20);
+  assert.deepEqual(s.calls.modes, ['remux', 'transcode']);
+}
+// iOS on a slow start: neither an error nor the larger original.
+for (const quality of [0, 480]) {
+  const s = scene({ apple: true, hls: { sending: true } });
+  if (quality) s.ctx.saveQuality(quality); else s.ctx.P.tries.direct = true;
+  s.ctx.begin(0); await s.settle(); await s.settle();
+  await s.pass(300);
+  assert.deepEqual([s.calls.modes.length, s.calls.failed.length, s.calls.toasts.length], [1, 0, 0], 'segment on its way, quality ' + quality);
+}
+{
+  const s = scene({ apple: true });
+  s.ctx.saveQuality(480);
+  s.ctx.begin(0); await s.settle(); await s.settle();
+  await s.pass(400);
+  assert.deepEqual([...new Set(s.calls.modes)], ['transcode'], 'the server made it, so converting works: no larger file');
+  assert.equal(s.calls.modes.length, 3, 'started again twice');
+  assert.equal(s.calls.toasts.length, 0);
+  assert.equal(s.calls.failed.length > 0, true);
+}
+
+// Quick jumps, each before the last has loaded, aren't one long wait.
+{
+  const s = scene();
+  await s.playThenBuffer();
+  s.fire('playing', { readyState: 4 });
+  for (let i = 0; i < 6; i++) { s.fire('seeking', { seeking: true }); s.fire('waiting', { readyState: 2 }); await s.pass(3, slow); }
+  assert.equal(s.boxes.length, 0);
+}
+// A quality that couldn't be converted isn't offered again.
+{
+  const s = scene();
+  await s.playThenBuffer();
+  s.ctx.P.noQuality = true;
+  await s.pass(60, slow);
+  assert.equal(s.boxes.length, 0);
 }
 console.log('PASS slow, broken and stopped streams, and the lower quality offer');

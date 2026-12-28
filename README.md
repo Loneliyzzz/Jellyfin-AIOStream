@@ -79,6 +79,7 @@ build of the Achievement Badges plugin is installed, playback counts there too; 
 **When a connection is too slow**, the player keeps loading what it's playing and doesn't convert by itself. After 10
 seconds of loading, or three pauses to load within a minute, it offers a quality that fits the speed the video arrives
 at. It only converts by itself when the browser can't play a video or a bitrate limit is set.
+If the connection drops, it tries to pick up from the same spot for about 40 seconds before showing an error.
 
 **Prefer**, on the source list, puts low or high bitrate sources first, and plays the first one:
 - *Recommended* is AIOStreams' own order. The choice is kept on the device.
