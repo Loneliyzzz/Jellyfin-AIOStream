@@ -522,6 +522,45 @@ const hevcScene = (hls, probe = hevc()) => {
   await s.pass(6);
   assert.match(s.calls.urls[1], /index\.m3u8/, 'storage blocked');
 }
+// A release whose video this device can't decode, as some Blu-ray copies on an iPhone: its next episodes are converted at once.
+{
+  const names = { this: 'Sousou no Frieren - S01E02.mkv', next: 'Sousou no Frieren - S01E03.mkv', other: '[Nix-Raws] Frieren S01E03 [CR WEB-DL 1080p AVC AAC].mkv' };
+  const bluray = { container: 'matroska', bitrate: 43e6, video: { codec: 'h264', profile: 'High', bitDepth: 8, level: 41, width: 1920, height: 1080 }, audio: [] };
+  const open = async (filename, storage, probe = bluray, config) => {
+    const s = scene({ apple: true, probe, config });
+    for (const [k, v] of storage || []) s.storage.set(k, v);
+    s.ctx.P.stream.filename = filename;
+    s.ctx.mkvPlayable = () => false;
+    s.ctx.begin(0); await s.settle(); await s.settle();
+    return s;
+  };
+  const first = await open(names.this);
+  assert.deepEqual(first.calls.modes, ['remux']);
+  await drop(first, 3); await first.settle();
+  assert.deepEqual(first.calls.modes, ['remux', 'transcode'], 'converted, as before');
+  const later = async (filename, probe, config) => (await open(filename, first.storage, probe, config)).calls.modes[0];
+  assert.equal(await later(names.this), 'transcode', 'the same episode');
+  assert.equal(await later(names.next), 'transcode', 'the next one');
+  assert.equal(await later(names.other), 'remux', 'another release');
+  assert.equal(await later(names.next, { ...bluray, video: { ...bluray.video, level: 40 } }), 'remux', 'its video is made differently');
+  assert.equal(await later(names.next, bluray, { transcode: false }), 'remux', 'the server doesn\'t convert: tried all the same');
+  const old = await open(names.this);
+  await drop(old, 3); await old.settle();
+  const [key, value] = [...old.storage].find(([k]) => /undecodable/i.test(k));
+  old.storage.set(key, value.replace(/\d{6,}/g, n => String(+n - 31 * 864e5)));
+  assert.equal((await open(names.this, old.storage)).calls.modes[0], 'remux', 'a month later: tried again');
+  for (const bad of ['abc', '[]', '{"x":"y"}', 'null']) assert.equal((await open(names.this, [[key, bad]])).calls.modes[0], 'remux', 'saved ' + bad);
+
+  // Only a video that never played, and only the device's own verdict.
+  for (const [why, fail] of [['the connection dropped', s => drop(s, 2)], ['not loaded at all', s => drop(s, 4)], ['it played, then broke', async s => { await resumePlaying(s); await drop(s, 3); }]]) {
+    const s = await open(names.this);
+    await fail(s); await s.settle();
+    assert.equal([...s.storage.keys()].some(k => /undecodable/i.test(k)), false, why);
+  }
+  const many = await open('Show 1.mkv');
+  for (let i = 0; i < 100; i++) { many.ctx.P.stream.filename = 'Show ' + String.fromCharCode(97 + i % 26) + 'x'.repeat(i) + '.mkv'; many.ctx.rememberUndecodable(); }
+  assert.ok(Object.keys(JSON.parse([...many.storage].find(([k]) => /undecodable/i.test(k))[1])).length <= 40, 'the oldest go');
+}
 // iOS on a slow start: neither an error nor the larger original.
 for (const quality of [0, 480]) {
   const s = scene({ apple: true, hls: { sending: true } });

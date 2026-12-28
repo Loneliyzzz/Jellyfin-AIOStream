@@ -38,7 +38,8 @@ Playback picks the lightest method that works in the browser:
    file above the bitrate limit).
 
 The browser and the player fall back to the next method if one fails. A slow connection isn't a failure:
-see [Quality and slow connections](#quality-and-slow-connections). Remux and transcode use Jellyfin's
+see [Quality and slow connections](#quality-and-slow-connections). When a device can't decode a release's video
+(iPhones, with some Blu-ray copies), it remembers that for a month and transcodes the release's other episodes at once. Remux and transcode use Jellyfin's
 own ffmpeg. Safari, browsers on iOS and the Jellyfin iOS app get remuxed and transcoded video as HLS,
 because they can't play an MP4 that is still being written. Audio and subtitle choices follow each user's
 Jellyfin playback preferences (preferred languages, subtitle mode), and the last choice per show is

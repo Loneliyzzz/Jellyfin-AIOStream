@@ -5177,7 +5177,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
               log('the player asked for the same HLS segment ' + j.repeats + ' times in a row: it can\'t play this ' + (j.ts ? 'MPEG-TS' : 'MP4') + ' stream');
               if (!j.ts && P.probe && P.probe.video && P.probe.video.codec === 'hevc') {
                 try { localStorage.setItem(hevcFailureKey(P.probe.video), '1'); } catch (e) { /* ignore */ }
-              }
+              } else if (P.mode === 'remux') rememberUndecodable();
               return onMediaError('Your device can\'t play this stream.');
             }
             if (++polls < 20) poll();
@@ -5193,10 +5193,27 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
   function hevcFailureKey(v) {
     return HEVC_HLS_KEY + videoCodec(v) + '.' + (v.range || (v.hdr ? 'HDR' : 'SDR'));
   }
+  // Releases whose video this device said it can't decode once repackaged (an iPhone, with some Blu-ray copies): their other
+  // episodes are converted at once rather than failing first. Kept for a month, in case the device was wrong.
+  var UNDECODABLE_KEY = 'aioStream.undecodable', UNDECODABLE_FOR = 30 * 864e5;
+  /** A release by its video's kind and its file name without the numbers, which episodes differ in. */
+  function releaseKey(v) { return videoCodec(v) + ' ' + String((P && P.stream && P.stream.filename) || '').toLowerCase().replace(/\d+/g, '#'); }
+  function undecodables() {
+    try { var all = JSON.parse(localStorage.getItem(UNDECODABLE_KEY) || '{}'); return all && typeof all === 'object' && !Array.isArray(all) ? all : {}; } catch (e) { return {}; }
+  }
+  function undecodable(v) { return Date.now() - undecodables()[releaseKey(v)] < UNDECODABLE_FOR; }
+  function rememberUndecodable() {
+    var v = P.probe && P.probe.video, all = undecodables();
+    if (!v || !P.stream.filename) return;
+    all[releaseKey(v)] = Date.now();
+    Object.keys(all).sort(function (a, b) { return all[b] - all[a]; }).slice(40).forEach(function (k) { delete all[k]; });
+    try { localStorage.setItem(UNDECODABLE_KEY, JSON.stringify(all)); } catch (e) { /* ignore */ }
+    log('this release\'s other episodes will be converted at once on this device');
+  }
   function remuxable(probe) {
     var v = probe && probe.video;
     if (!v) return true;
-    if (!videoOk(v, 'remux')) return false;
+    if (!videoOk(v, 'remux') || undecodable(v)) return false;
     if (!HLS || v.codec === 'h264') return true;
     // HlsAsTs only packages H.264 in TS and HEVC in fragmented MP4 for Apple playback.
     if (v.codec !== 'hevc') return false;
@@ -5421,6 +5438,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
       lost = true;
     }
     if (lost && P.worked === P.mode && reconnect()) return;
+    if (code === 3 && !lost && P.mode === 'remux' && P.worked !== 'remux') rememberUndecodable();
     onMediaError(lost ? 'The connection to the source dropped.' : code === 4 ? 'Your browser can\'t play this file.' : 'Playback failed.', lost);
   });
   video.addEventListener('loadedmetadata', function () {
