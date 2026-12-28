@@ -476,7 +476,7 @@ public sealed class MediaTools
         JsonNode? video = ticket.Probe == null ? null : JsonNode.Parse(ticket.Probe)?["video"];
         bool ts = HlsAsTs(video?["codec"]?.ToString(), transcodeVideo);
         string? range = ts ? null : video?["range"]?.ToString();
-        var hls = new HlsStream(Path.Combine(SubtitleDir, "hls-" + session.Id), ts, range);
+        var hls = new HlsStream(Path.Combine(SubtitleDir, "hls-" + session.Id), ts, range, video?["frameRate"]?.GetValue<double>() ?? 0);
         session.Hls = hls;
         hls.Made = slot == null ? null : slot.Touch;
         List<string> subtitleArgs = SubtitleArgs(ticket, session);

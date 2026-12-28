@@ -99,6 +99,30 @@ Is(ViewerNetwork.Of(IPAddress.Parse("203.0.113.9"), null, null, null, Local, "ot
 Is(ViewerNetwork.Of(null, null, null, null, Local, "server").Place == "unknown", "no address");
 Console.WriteLine("PASS where a viewer is");
 
+// What an iPhone is told about an HLS stream, from a real high-tier HEVC one (as ffmpeg hands it over).
+string hlsFolder = Path.Combine(Path.GetTempPath(), "hls-" + Guid.NewGuid().ToString("N"));
+using (var hls = new HlsStream(hlsFolder, ts: false, videoRange: "PQ", frameRate: 24000 / 1001.0))
+{
+    using var input = new MemoryStream(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "high-tier.mp4")));
+    Is(await hls.SegmentAsync(input, TimeSpan.FromMinutes(1), null, CancellationToken.None) >= 2, "segments");
+    Is(hls.SinceMaster < 0 && hls.PlaylistRequests == 0, "nothing asked for yet");
+    string master = hls.MasterPlaylist()!;
+    Is(hls.SinceMaster < 0, "making it isn't the player asking");
+    Is(master.Contains("CODECS=\"hvc1.2.4.L150.", StringComparison.Ordinal) && !master.Contains(".H150", StringComparison.Ordinal), "high tier is written as Jellyfin does: iPhones ignore the stream otherwise. " + master);
+    Is(master.Contains(",FRAME-RATE=23.976", StringComparison.Ordinal) && master.Contains(",RESOLUTION=160x90", StringComparison.Ordinal) && master.Contains(",VIDEO-RANGE=PQ", StringComparison.Ordinal), "size, frame rate and range. " + master);
+    hls.MasterAsked();
+    Is(hls.SinceMaster is >= 0 and < 5, "the player asked for it");
+}
+
+using (var unknown = new HlsStream(hlsFolder + "-2", ts: false))
+{
+    using var input = new MemoryStream(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "high-tier.mp4")));
+    await unknown.SegmentAsync(input, TimeSpan.FromMinutes(1), null, CancellationToken.None);
+    Is(!unknown.MasterPlaylist()!.Contains("FRAME-RATE", StringComparison.Ordinal), "frame rate unknown: left out");
+}
+
+Console.WriteLine("PASS what an iPhone is told");
+
 // Subtitle lines kept on disk.
 string folder = Path.Combine(Path.GetTempPath(), "store-" + Guid.NewGuid().ToString("N"));
 var head = new byte[20000]; Random.Shared.NextBytes(head);

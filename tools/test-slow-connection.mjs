@@ -56,10 +56,10 @@ function scene({ apple = false, probe = film(1920, 1080, 12e6), config = {}, hls
     api: async () => ({ busy: false }), ensureExtraction: noop, updatePositionState: noop, updateSlider: noop, saveProgress: noop, checkSubtitles: noop, prepareNext: noop, totalDuration: () => 1440, holdForSubtitles: () => false, esc: s => s, $: () => ({ textContent: '' }),
     absTime: () => (ctx.P.mode === 'direct' ? 0 : ctx.P.offset) + video.currentTime,
     toast: t => calls.toasts.push(t), fail: r => calls.failed.push(r),
-    fetch: async url => hls.gone ? { ok: false, status: 404 } : { ok: true, status: 200, json: async () => /\/state$/.test(url) ? { repeats: 0, ts: true, sending: !!hls.sending, more: !!hls.more } : { id: 'mock', t: 0 } }
+    fetch: async url => hls.gone ? { ok: false, status: 404 } : { ok: true, status: 200, json: async () => /\/state$/.test(url) ? { repeats: 0, ts: true, sending: !!hls.sending, more: !!hls.more, ...hls.state } : { id: 'mock', t: 0 } }
   });
   vm.runInContext(source, ctx);
-  ctx.fetchWithin = hls.start || (async url => /HlsStart/.test(url) ? (hls.gone = false, { ok: true, json: async () => ({ id: 'mock' }) }) : { ok: true, json: async () => ({ t: +/[?&]t=([\d.]+)/.exec(url)[1] }) });
+  ctx.fetchWithin = hls.start || (async url => /HlsStart/.test(url) ? (hls.gone = false, { ok: true, json: async () => ({ id: 'mock', playlist: hls.master ? 'master.m3u8' : 'index.m3u8' }) }) : { ok: true, json: async () => ({ t: +/[?&]t=([\d.]+)/.exec(url)[1] }) });
   ctx.restartAt = () => { calls.restarts++; };
   ctx.P = { stream: { ticket: 'test', filename: 'a.mp4' }, probe, audioIndex: 0, tries: {}, seq: 1, mode: null, offset: 0 };
   const settle = () => new Promise(r => setImmediate(r));
@@ -452,6 +452,75 @@ for (const [what, prepare, mode] of [['480p', s => s.ctx.saveQuality(480), 'tran
   assert.deepEqual(s.calls.modes, ['remux'], 'a proxy can hide a segment on its way: not at once');
   await s.pass(20);
   assert.deepEqual(s.calls.modes, ['remux', 'transcode']);
+}
+// An iPhone that takes the stream's description (the master playlist) and then asks for nothing: the same stream without it.
+const hevc = () => ({ container: 'matroska', bitrate: 2.3e6, video: { codec: 'hevc', profile: 'Main 10', bitDepth: 10, level: 150, width: 1920, height: 800 }, audio: [] });
+const hevcScene = (hls, probe = hevc()) => {
+  const s = scene({ apple: true, probe, hls: { master: true, ...hls } });
+  s.ctx.videoOk = () => true;
+  return s;
+};
+{
+  const state = { playlists: 0, segments: 0, sinceMaster: 1, idle: 1 }, s = hevcScene({ state });
+  s.ctx.begin(0); await s.settle(); await s.settle();
+  assert.match(s.calls.urls[0], /master\.m3u8/);
+  await s.pass(3);
+  assert.equal(s.calls.urls.length, 1, 'given a moment');
+  state.sinceMaster = state.idle = 4;
+  await s.pass(3);
+  assert.equal(s.calls.urls.length, 2, 'within seconds, not a minute');
+  assert.match(s.calls.urls[1], /mock\/index\.m3u8/, 'the same stream, not another conversion');
+  assert.deepEqual(s.calls.modes, ['remux', 'remux']);
+  Object.assign(state, { playlists: 1, segments: 1, idle: 0 });
+  await s.pass(20, { arriving: true });
+  assert.equal(s.calls.urls.length, 2, 'it plays');
+  // Every jump makes a new stream: it starts without the description from then on, also in the next video of the kind.
+  s.ctx.begin(600); await s.settle(); await s.settle();
+  assert.match(s.calls.urls[2], /index\.m3u8/);
+  const other = hevcScene({ state: {} });
+  for (const [k, v] of s.storage) other.storage.set(k, v);
+  other.ctx.begin(0); await other.settle(); await other.settle();
+  assert.match(other.calls.urls[0], /index\.m3u8/);
+  const lower = hevcScene({ state: {} }, { ...hevc(), video: { ...hevc().video, level: 120 } });
+  for (const [k, v] of s.storage) lower.storage.set(k, v);
+  lower.ctx.begin(0); await lower.settle(); await lower.settle();
+  assert.match(lower.calls.urls[0], /master\.m3u8/, 'another kind still has it');
+}
+{
+  // Without it too, nothing: converted after a few seconds.
+  const state = { playlists: 0, segments: 0, sinceMaster: 4, idle: 4 }, s = hevcScene({ state });
+  s.ctx.begin(0); await s.settle(); await s.settle();
+  await s.pass(6);
+  assert.equal(s.calls.urls.length, 2);
+  Object.assign(state, { playlists: 1, idle: 3 });
+  await s.pass(4);
+  assert.equal(s.calls.modes.at(-1), 'remux', 'given a moment');
+  state.idle = 9;
+  await s.pass(3);
+  assert.deepEqual(s.calls.modes, ['remux', 'remux', 'transcode']);
+}
+{
+  // Nothing asked for at all: no segment can be on its way, so it isn't given the extra half minute.
+  const s = hevcScene({ state: { playlists: 0, segments: 0, sinceMaster: -1, idle: 20 } });
+  s.ctx.begin(0); await s.settle(); await s.settle();
+  await s.pass(28);
+  assert.equal(s.calls.modes.length, 1);
+  await s.pass(10);
+  assert.deepEqual(s.calls.modes, ['remux', 'transcode']);
+}
+{
+  // A slow phone still fetching: left alone.
+  const s = hevcScene({ sending: true, state: { playlists: 2, segments: 1, sinceMaster: 40, idle: 30 } });
+  s.ctx.begin(0); await s.settle(); await s.settle();
+  await s.pass(120);
+  assert.equal(s.calls.urls.length, 1);
+}
+{
+  const s = hevcScene({ state: { playlists: 0, segments: 0, sinceMaster: 4, idle: 4 } });
+  s.ctx.localStorage = { getItem() { throw new Error('blocked'); }, setItem() { throw new Error('blocked'); }, removeItem() {} };
+  s.ctx.begin(0); await s.settle(); await s.settle();
+  await s.pass(6);
+  assert.match(s.calls.urls[1], /index\.m3u8/, 'storage blocked');
 }
 // iOS on a slow start: neither an error nor the larger original.
 for (const quality of [0, 480]) {

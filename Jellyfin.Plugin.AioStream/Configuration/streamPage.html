@@ -5110,7 +5110,8 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
         if (j.busy) return serverBusy(plan, start);
         // The server made it, so converting works: a player that's late to start doesn't mean the quality can't be had.
         if (plan.quality) P.qualityWorked = plan.quality;
-        setSource(BASE + '/AioStream/Hls/' + j.id + '/' + (j.playlist === 'master.m3u8' ? 'master.m3u8' : 'index.m3u8'), mode, k, 0, j.id);
+        P.hlsMaster = j.playlist === 'master.m3u8' && !plainHls();
+        setSource(BASE + '/AioStream/Hls/' + j.id + '/' + (P.hlsMaster ? 'master.m3u8' : 'index.m3u8'), mode, k, 0, j.id);
       }, function (e) {
         go.pending = false;
         if (!P || P.seq !== my || P.hlsGo !== go) return;
@@ -5150,6 +5151,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
    */
   function watchHlsStart(id) {
     var my = P.seq, polls = 0;
+    P.hlsSegments = null;
     (function poll() {
       setTimeout(function () {
         if (!P || P.seq !== my || P.hls !== id || P.progressed) return;
@@ -5158,6 +5160,19 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
           .then(function (j) {
             if (!P || P.seq !== my || P.hls !== id || P.progressed) return;
             if (j && j.sending) P.lastBytes = Date.now();
+            if (j && 'segments' in j) P.hlsSegments = j.segments;
+            // It read the master playlist, which describes the stream, and then asked for nothing: Apple's players do that
+            // with a description they don't like, without an error. The same stream without one often plays.
+            if (j && P.hlsMaster && j.playlists === 0 && j.sinceMaster >= 3) {
+              log('the player took the stream\'s description and asked for nothing more; trying without it');
+              P.hlsMaster = false;
+              try { localStorage.setItem(plainHlsKey(), '1'); } catch (e) { /* ignore */ }
+              return setSource(BASE + '/AioStream/Hls/' + encodeURIComponent(id) + '/index.m3u8', P.mode, P.offset, 0, id);
+            }
+            if (j && j.playlists > 0 && j.segments === 0 && j.idle >= 8) {
+              log('the player took the playlist and asked for none of its segments');
+              return onMediaError('Your device can\'t play this stream.');
+            }
             if (j && j.repeats >= 10) {
               log('the player asked for the same HLS segment ' + j.repeats + ' times in a row: it can\'t play this ' + (j.ts ? 'MPEG-TS' : 'MP4') + ' stream');
               if (!j.ts && P.probe && P.probe.video && P.probe.video.codec === 'hevc') {
@@ -5170,6 +5185,9 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
       }, 1500);
     })();
   }
+  // Kinds of video whose HLS master playlist this device ignored (each seek starts a new stream).
+  function plainHlsKey() { return 'aioStream.hlsPlain.' + videoCodec(P.probe && P.probe.video); }
+  function plainHls() { try { return localStorage.getItem(plainHlsKey()) === '1'; } catch (e) { return false; } }
   // A failed Main 10 HDR stream must not disable ordinary 8-bit HEVC on this device.
   var HEVC_HLS_KEY = 'aioStream.hevcHlsFails.4.';
   function hevcFailureKey(v) {
@@ -5275,7 +5293,8 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
       if (feed === 'slow' && !P.switchedFrom && (!direct || P.gotMeta || waited < 90000)) { watchdog = setTimeout(check, 5000); return; }
       if (P.hls && !P.switchedFrom) {
         // A reverse proxy can hide from the server that a segment is still on its way: a little longer, then.
-        if (feed === 'stopped' && waited < 60000) { watchdog = setTimeout(check, 5000); return; }
+        // (Not when it has asked for none.)
+        if (feed === 'stopped' && waited < 60000 && P.hlsSegments !== 0) { watchdog = setTimeout(check, 5000); return; }
         if (P.plan && P.plan.quality) { if (startAgain()) return; }
         // The server had enough to play before handing it over: a player that hasn't started can't play it.
         else feed = 'ready';

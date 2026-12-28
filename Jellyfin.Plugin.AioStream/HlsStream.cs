@@ -70,6 +70,8 @@ public sealed class HlsStream : IDisposable
     private string? _codecs;
     private string? _resolution;
     private readonly string? _videoRange;
+    private readonly double _frameRate;
+    private long _masterAt = -1;
     private bool _ended;
     private int _requested = -1;
     private int _playlistRequests;
@@ -81,8 +83,10 @@ public sealed class HlsStream : IDisposable
     private long _publishedAt = Environment.TickCount64;
     private long _lastAccess = Environment.TickCount64;
 
-    public HlsStream(string folder, bool ts, string? videoRange = null)
+    /// <param name="frameRate">Frames per second, 0 when unknown.</param>
+    public HlsStream(string folder, bool ts, string? videoRange = null, double frameRate = 0)
     {
+        _frameRate = frameRate;
         _videoRange = videoRange;
         Folder = folder;
         Ts = ts;
@@ -241,9 +245,24 @@ public sealed class HlsStream : IDisposable
                 sb.Append(",RESOLUTION=").Append(_resolution);
             }
 
+            if (_frameRate > 0)
+            {
+                // Apple asks for it, and its players turn HDR down without it.
+                sb.Append(",FRAME-RATE=").Append(_frameRate.ToString("0.000", CultureInfo.InvariantCulture));
+            }
+
             return sb.Append("\nindex.m3u8\n").ToString();
         }
     }
+
+    /// <summary>The player asked for the multivariant playlist.</summary>
+    public void MasterAsked() => Volatile.Write(ref _masterAt, Environment.TickCount64);
+
+    /// <summary>
+    /// Seconds since the player last asked for the multivariant playlist, -1 if it hasn't. One that likes it asks for the
+    /// playlist it names right after; one that doesn't asks for nothing more, and says nothing about it.
+    /// </summary>
+    public double SinceMaster => Volatile.Read(ref _masterAt) is >= 0 and long at ? (Environment.TickCount64 - at) / 1000.0 : -1;
 
     /// <summary>What the player has asked for so far, for the log.</summary>
     public string Requests
@@ -1081,10 +1100,13 @@ internal static class Mp4
         }
     }
 
-    /// <summary>"hvc1.2.4.L120.90" from an hvcC box's contents (ISO/IEC 14496-15 annex E).</summary>
+    /// <summary>
+    /// "hvc1.2.4.L120.90" from an hvcC box's contents (ISO/IEC 14496-15 annex E), but always with L, the main tier: an
+    /// iPhone (iOS 18.7) given H150 for a high tier file asked for nothing more. Jellyfin's own HLS always says L too.
+    /// </summary>
     private static string Hevc(string type, byte[] b, int c)
     {
-        int space = b[c + 1] >> 6, tier = b[c + 1] >> 5 & 1, profile = b[c + 1] & 0x1F;
+        int space = b[c + 1] >> 6, profile = b[c + 1] & 0x1F;
         uint compatibility = U32(b, c + 2), reversed = 0;
         for (int i = 0; i < 32; i++)
         {
@@ -1098,7 +1120,7 @@ internal static class Mp4
         }
 
         sb.Append(profile.ToString(CultureInfo.InvariantCulture)).Append('.').Append(reversed.ToString("X", CultureInfo.InvariantCulture))
-            .Append('.').Append(tier == 1 ? 'H' : 'L').Append(b[c + 12].ToString(CultureInfo.InvariantCulture));
+            .Append(".L").Append(b[c + 12].ToString(CultureInfo.InvariantCulture));
         int last = 5;
         while (last >= 0 && b[c + 6 + last] == 0)
         {

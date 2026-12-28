@@ -977,6 +977,7 @@ public class StreamController : ControllerBase
         {
             Response.Headers.CacheControl = "no-cache, no-store";
             string? master = hls.MasterPlaylist();
+            hls.MasterAsked();
             LogHlsRequest(id, "the master playlist" + (master == null ? " (not there)" : " (" + hls.Codecs + ")"));
             return master != null ? Content(master, "application/vnd.apple.mpegurl") : NotFound();
         }
@@ -997,7 +998,7 @@ public class StreamController : ControllerBase
         if (file == "state")
         {
             Response.Headers.CacheControl = "no-cache, no-store";
-            return Content(new JsonObject { ["repeats"] = hls.Repeats, ["ts"] = hls.Ts, ["sending"] = hls.Sending, ["more"] = hls.More, ["made"] = hls.Count, ["asked"] = hls.Requests }.ToJsonString(), MediaTypeNames.Application.Json);
+            return Content(new JsonObject { ["repeats"] = hls.Repeats, ["ts"] = hls.Ts, ["sending"] = hls.Sending, ["more"] = hls.More, ["made"] = hls.Count, ["asked"] = hls.Requests, ["playlists"] = hls.PlaylistRequests, ["segments"] = hls.SegmentRequests, ["sinceMaster"] = hls.SinceMaster, ["idle"] = hls.Idle.TotalSeconds }.ToJsonString(), MediaTypeNames.Application.Json);
         }
 
         string extension = hls.Extension;
