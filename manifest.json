@@ -8,6 +8,14 @@
     "category": "General",
     "versions": [
       {
+        "version": "4.2.1.0",
+        "changelog": "- iPhone and Safari: some HEVC videos no longer hang on Starting stream\n- iPhone and Safari: a video the device can't play is converted within seconds instead of after a minute\n- When a device can't decode a release, its other episodes are converted at once instead of failing first",
+        "targetAbi": "12.0.0.0",
+        "sourceUrl": "https://github.com/Loneliyzzz/Jellyfin-AIOStream/releases/download/v4.2.1.0/Jellyfin.Plugin.AioStream_4.2.1.0.zip",
+        "checksum": "ECC3FCC3C7899088E1258A52C52BAA60",
+        "timestamp": "2026-12-28T14:37:27Z"
+      },
+      {
         "version": "4.2.0.0",
         "changelog": "- Quality: each device keeps one for home and one for away\n- Playback details can be opened and copied any time, from the player's settings\n- HDR videos keep their colours when converted, instead of looking washed out\n- New setting: how many viewers to convert video for at once (3 unless changed, 0 for no limit)\n- Releases are tested before they're published",
         "targetAbi": "12.0.0.0",
