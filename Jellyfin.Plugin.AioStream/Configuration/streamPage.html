@@ -762,6 +762,8 @@ a.sectionTitle:hover { color: var(--accent); }
 .actionSheetItem .text { min-width: 0; flex: 1; }
 .actionSheetItem .secondary { color: var(--dim); font-size: .85em; margin-top: .2em; line-height: 1.45; word-break: break-word; }
 .actionSheetItem .aside { color: var(--dim); font-size: .85em; flex: none; }
+.prefer { display: flex; align-items: center; flex-wrap: wrap; gap: .4em .7em; padding: 0 1.2em .7em; color: var(--dim); font-size: .9em; }
+.sideHead .prefer { padding: 0; font-size: .82em; }
 .sourceBadges { display: flex; flex-wrap: wrap; gap: .35em; margin-bottom: .3em; }
 .badge { font-size: .74em; font-weight: 700; padding: .18em .5em; border-radius: .25em; background: #2a3a52; color: #eee; letter-spacing: .02em; }
 .badge.res { background: var(--accent); color: #fff; }
@@ -4039,6 +4041,14 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
       info.streamId = videoId;
       var streamsPromise = loadStreams(meta.type, videoId);
       var sel = document.getElementById('selSource');
+      var picked = false;
+      var fillSources = function (streams) {
+        sel.innerHTML = orderSources(streams, sourcePref(), infoSeconds(info)).map(function (i) {
+          return '<option value="' + i + '">' + esc(sourceTitle(streams[i])) + '</option>';
+        }).join('');
+        sel.value = bestStreamIndex(streams, info); // what Play starts
+        picked = false;
+      };
       streamsPromise.then(function (r) {
         if (seq !== routeSeq) return;
         sel.removeAttribute('aria-busy');
@@ -4046,17 +4056,13 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
           sel.innerHTML = '<option>' + esc(r.error || 'No sources found') + '</option>';
           return;
         }
-        var prefer = entry && entry.source;
-        sel.innerHTML = r.streams.map(function (s, i) {
-          return '<option value="' + i + '"' + (prefer && s.filename === prefer ? ' selected' : '') + '>' + esc(sourceTitle(s)) + '</option>';
-        }).join('');
+        fillSources(r.streams);
         sel.disabled = false;
       }, function (err) {
         if (seq !== routeSeq) return;
         sel.removeAttribute('aria-busy');
         sel.innerHTML = '<option>' + esc(err.message) + '</option>';
       });
-      var picked = false;
       sel.addEventListener('change', function () { picked = true; });
       var startWith = function (at) {
         var idx = !picked || sel.disabled ? null : +sel.value;
@@ -4066,7 +4072,8 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
       var rs2 = document.getElementById('btnRestart');
       if (rs2) rs2.addEventListener('click', function () { startWith(0); });
       document.getElementById('btnSources').addEventListener('click', function () {
-        sourceSheet(streamsPromise, sel.disabled ? -1 : +sel.value, function (i) { picked = true; sel.value = i; startWith(resume); });
+        sourceSheet(streamsPromise, sel.disabled ? -1 : +sel.value, function (i) { picked = true; sel.value = i; startWith(resume); },
+          infoSeconds(info), function () { streamsPromise.then(function (r) { fillSources(r.streams); }); });
       });
       document.getElementById('btnPlayed').addEventListener('click', function () {
         var e = watchEntry(meta.type, meta.id, '');
@@ -4199,7 +4206,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
       var at = we2 && !we2.played && we2.pos > 30 ? we2.pos : 0;
       if (e.target.closest('.epSources')) {
         var sp = loadStreams(meta.type, v.id);
-        sourceSheet(sp, -1, function (i) { play(info, { startAt: at, streamsPromise: sp, streamIndex: i }); });
+        sourceSheet(sp, -1, function (i) { play(info, { startAt: at, streamsPromise: sp, streamIndex: i }); }, infoSeconds(info));
         return;
       }
       play(info, { startAt: at });
@@ -4299,6 +4306,74 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     streamCache[key] = { at: Date.now(), p: p };
     return p;
   }
+  // ---- which source first: as AIOStreams gives them, or low or high bitrate ones (Prefer, on the source lists)
+  var PREFERS = [{ value: '', label: 'Recommended' }, { value: 'low', label: 'Low bitrate' }, { value: 'high', label: 'High bitrate' }];
+  var PREFER_KEY = 'aioStream.sourcePref';   // on the device, like the quality
+  function sourcePref() {
+    try { var v = localStorage.getItem(PREFER_KEY); return v === 'low' || v === 'high' ? v : ''; } catch (e) { return ''; }
+  }
+  function saveSourcePref(value) {
+    try { if (value) localStorage.setItem(PREFER_KEY, value); else localStorage.removeItem(PREFER_KEY); } catch (e) { /* ignore */ }
+  }
+  /** How long the episode or movie is, in seconds, by its metadata (0: unknown). */
+  function infoSeconds(info) {
+    return (info.video && info.video.runtime ? runtimeMinutes(info.video.runtime) : info.runtime || 0) * 60;
+  }
+  /** A source's bitrate, in bits per second, from its size and length (0: unknown). */
+  function sourceRate(s, seconds) {
+    var length = s.duration ? s.duration / 1000 : seconds;
+    return s.size && length ? s.size * 8 / length : 0;
+  }
+  /** A source's languages, or null when they aren't known or it can hold any. */
+  function sourceLanguages(s) {
+    var list = (s.languages || []).map(function (l) { return String(l).toLowerCase(); }).filter(function (l) { return l !== 'unknown'; });
+    return !list.length || list.some(function (l) { return l === 'multi' || l === 'dual audio'; }) ? null : list;
+  }
+  /**
+   * The order to list and try sources in, as positions in `streams` (which stays as it is: a source is known by its
+   * position). Smallest or largest first would often be a bad pick, so sources with something against them come after
+   * the others: not cached (the debrid service has to download it first), filmed in a cinema, not in a language of
+   * AIOStreams' first choice, of unknown size, very low resolution, or above the viewer's limit (it'd be converted).
+   */
+  function orderSources(streams, pref, seconds) {
+    var all = streams.map(function (s, i) { return i; });
+    if (!pref || !streams.length) return all;
+    var wanted = sourceLanguages(streams[0]), limit = bitrateLimit();
+    var against = streams.map(function (s) {
+      var languages = sourceLanguages(s), height = parseInt(s.resolution, 10);
+      return [
+        s.cached === false,
+        /^(cam|ts|tc|scr)$/i.test(s.quality || ''),
+        wanted && languages && !languages.some(function (l) { return wanted.indexOf(l) >= 0; }),
+        !s.size,
+        pref === 'low' ? height < 480 : limit && sourceRate(s, seconds) > limit * 1.05
+      ].filter(Boolean).length;
+    });
+    return all.sort(function (a, b) {
+      var size = (streams[a].size || 0) - (streams[b].size || 0);
+      return against[a] - against[b] || (pref === 'low' ? size : -size) || a - b;
+    });
+  }
+  function preferHtml() {
+    var now = sourcePref();
+    return '<div class="prefer"><span>Prefer</span><div class="seg2 small" role="group" aria-label="Prefer">' + PREFERS.map(function (p) {
+      return '<button data-prefer="' + p.value + '" class="' + (p.value === now ? 'on' : '') + '" aria-pressed="' + (p.value === now) + '">' + p.label + '</button>';
+    }).join('') + '</div></div>';
+  }
+  /** Shows the preference on a switch already there (drawing it anew would lose the keyboard's place). */
+  function markPrefer(box) {
+    var now = sourcePref();
+    box.querySelectorAll('[data-prefer]').forEach(function (b) {
+      var on = b.getAttribute('data-prefer') === now;
+      b.classList.toggle('on', on);
+      b.setAttribute('aria-pressed', String(on));
+    });
+  }
+  /** "1.4 GB · ~8 Mbps", as far as it's known. */
+  function sizeAndRate(s, seconds) {
+    var rate = sourceRate(s, seconds);
+    return fmtSize(s.size) + (rate ? ' · ~' + mbps(rate) : '');
+  }
   function sourceTitle(s) {
     var parts = [];
     if (s.resolution && s.resolution !== 'Unknown') parts.push(s.resolution);
@@ -4310,7 +4385,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     var name = s.filename || (s.name || '').split('\n')[0];
     return (label ? label + ' - ' : '') + name;
   }
-  function sourceItemHtml(s, i, selected) {
+  function sourceItemHtml(s, i, selected, seconds) {
     var badges = sourceBadges(s);
     var lines = [];
     if (s.filename) lines.push(s.filename);
@@ -4325,7 +4400,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     return '<button class="actionSheetItem" data-i="' + i + '"><span class="check">' + (selected ? icon('check') : '') + '</span>' +
       '<span class="text">' + (badges.length ? '<span class="sourceBadges">' + badges.join('') + '</span>' : '') +
       '<span class="secondary">' + lines.map(esc).join('<br>') + '</span></span>' +
-      '<span class="aside">' + esc(fmtSize(s.size)) + '</span></button>';
+      '<span class="aside">' + esc(sizeAndRate(s, seconds)) + '</span></button>';
   }
   function sourceBadges(s) {
     var badges = [];
@@ -4342,13 +4417,29 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
       '<span class="skBlock"></span><span class="skBlock skShort"></span></div>';
     return '<div class="skSources skeleton" role="status" aria-label="Finding sources">' + row.repeat(5) + '</div>';
   }
-  function sourceSheet(streamsPromise, selected, onPick) {
+  /** The sources to pick from. `seconds`: how long the title is, for their bitrates; `onPrefer`: the preference changed. */
+  function sourceSheet(streamsPromise, selected, onPick, seconds, onPrefer) {
     var sheet = openSheet('Sources', sourceSkeleton(), true);
     streamsPromise.then(function (r) {
       if (!sheet.isConnected) return;
       var scroller = sheet.querySelector('.actionSheetScroller');
       if (!r.streams.length) { scroller.innerHTML = '<div class="rowMessage">' + esc(r.error || 'No sources found.') + '</div>'; return; }
-      scroller.innerHTML = r.streams.map(function (s, i) { return sourceItemHtml(s, i, i === selected); }).join('');
+      function draw() {
+        scroller.innerHTML = orderSources(r.streams, sourcePref(), seconds).map(function (i) { return sourceItemHtml(r.streams[i], i, i === selected, seconds); }).join('');
+      }
+      draw();
+      if (r.streams.length > 1) {
+        scroller.insertAdjacentHTML('beforebegin', preferHtml());
+        sheet.addEventListener('click', function (e) {
+          var b = e.target.closest('[data-prefer]');
+          if (!b) return;
+          saveSourcePref(b.getAttribute('data-prefer'));
+          markPrefer(sheet);
+          draw();
+          scroller.scrollTop = 0;
+          if (onPrefer) onPrefer();
+        });
+      }
       scroller.addEventListener('click', function (e) {
         var it = e.target.closest('[data-i]');
         if (!it) return;
@@ -4755,8 +4846,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     if (P.mode === 'direct' && isFinite(video.duration) && video.duration > 0) return video.duration;
     if (P.probe && P.probe.duration) return P.probe.duration;
     if (P.stream && P.stream.duration) return P.stream.duration / 1000;
-    if (P.info.video && P.info.video.runtime) return runtimeMinutes(P.info.video.runtime) * 60;
-    return (P.info.runtime || 0) * 60;
+    return infoSeconds(P.info);
   }
 
   /** Opens the player and starts the movie or episode in info. */
@@ -4836,7 +4926,13 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     if (e && e.source) {
       for (var i = 0; i < streams.length; i++) if (streams[i].filename === e.source) return i;
     }
-    return 0;
+    return orderSources(streams, sourcePref(), infoSeconds(info))[0] || 0;
+  }
+  /** The source to try when number i can't be had: the next in the viewer's order not tried yet, or -1. */
+  function nextSource(i) {
+    var order = orderSources(P.streams, sourcePref(), infoSeconds(P.info)), at = order.indexOf(i);
+    var left = order.slice(at + 1).concat(order.slice(0, at)).filter(function (n) { return !P.triedSources[n]; });
+    return left.length ? left[0] : -1;
   }
 
   /** Starts (or switches to) stream number i at the given time. */
@@ -4892,9 +4988,8 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
         P.probing = false;
         stopMedia();
         if (!P.pickedSource && !P.gotData && !P.hadData && P.autoAdvances < 5) {
-          for (var n = 1; n < P.streams.length; n++) {
-            var next = (i + n) % P.streams.length;
-            if (P.triedSources[next]) continue;
+          var next = nextSource(i);
+          if (next >= 0) {
             P.autoAdvances++;
             startStream(next, at);
             setStatus('Source unavailable, trying the next one…', true);
@@ -5919,6 +6014,12 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     stopMedia();
     startStream(i, t);
   }
+  /** The source sheet for what's playing. */
+  function playingSources(onPick) {
+    sourceSheet(Promise.resolve({ streams: P.streams || [] }), P.streamIndex, onPick, infoSeconds(P.info), function () {
+      if (P && !(P.info.meta && isSeries(P.info.meta))) renderWatchSide(); // a movie's sources are beside the player too
+    });
+  }
   /** Fills the page around the player for what P plays: title, buttons, details, and episodes or sources. */
   function renderWatch() {
     var info = P.info;
@@ -6153,7 +6254,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     if (!b || !P) return;
     if (b.id === 'wPrev' && P.prevEp) playEpisode(P.prevEp);
     else if (b.id === 'wNext' && P.nextEp) playEpisode(P.nextEp);
-    else if (b.id === 'wSource') sourceSheet(Promise.resolve({ streams: P.streams || [] }), P.streamIndex, switchSource);
+    else if (b.id === 'wSource') playingSources(switchSource);
     else if (b.id === 'wExternal') externalSheet();
   });
   $('wTools').addEventListener('change', function (e) {
@@ -6175,12 +6276,13 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
   function renderWatchSide() {
     var info = P.info, meta = info.meta, box = $('wSide');
     if (!(meta && isSeries(meta))) {
-      box.innerHTML = '<div class="sideHead"><div class="sideHeadRow"><h2>Sources</h2><span class="sideCount">' + (P.streams ? P.streams.length + ' found' : '') + '</span></div></div>' +
+      box.innerHTML = '<div class="sideHead"><div class="sideHeadRow"><h2>Sources</h2><span class="sideCount">' + (P.streams ? P.streams.length + ' found' : '') + '</span></div>' +
+        (P.streams && P.streams.length > 1 ? preferHtml() : '') + '</div>' +
         '<div class="sideList" id="wList">' + (!P.streams ? sourceSkeleton()
-          : P.streams.length ? P.streams.map(function (s, i) {
-            var b = sourceBadges(s);
+          : P.streams.length ? orderSources(P.streams, sourcePref(), infoSeconds(info)).map(function (i) {
+            var s = P.streams[i], b = sourceBadges(s);
             return '<button class="srcRow" data-src="' + i + '">' + (b.length ? '<span class="sourceBadges">' + b.join('') + '</span>' : '') +
-              '<span class="name">' + esc(s.filename || (s.name || '').split('\n')[0] || 'Source ' + (i + 1)) + '</span>' + (s.size ? '<span class="size">' + esc(fmtSize(s.size)) + '</span>' : '') + '</button>';
+              '<span class="name">' + esc(s.filename || (s.name || '').split('\n')[0] || 'Source ' + (i + 1)) + '</span>' + (s.size ? '<span class="size">' + esc(sizeAndRate(s, infoSeconds(info))) + '</span>' : '') + '</button>';
           }).join('') : '<div class="sideEmpty">No sources found.</div>') + '</div>';
       markSource();
       return;
@@ -6286,6 +6388,14 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     if (!P) return;
     var src = e.target.closest('[data-src]');
     if (src) return switchSource(+src.getAttribute('data-src'));
+    var prefer = e.target.closest('[data-prefer]');
+    if (prefer) {
+      saveSourcePref(prefer.getAttribute('data-prefer'));
+      renderWatchSide();
+      var again = $('wSide').querySelector('[data-prefer="' + sourcePref() + '"]');
+      if (again) again.focus({ preventScroll: true });
+      return;
+    }
     var row = e.target.closest('.epRow');
     if (!row || row.classList.contains('current') || row.classList.contains('upcoming')) return;
     var v = episodesOf(side.meta).filter(function (x) { return x.id === row.getAttribute('data-video'); })[0];
@@ -6521,7 +6631,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
       { label: 'Open in another player', secondary: 'VLC, MPV, Infuse… or copy the link', value: 'external' }
     ]), function (v) {
       if (v === 'source') {
-        sourceSheet(Promise.resolve({ streams: P.streams || [] }), P.streamIndex, switchSource);
+        playingSources(switchSource);
       } else if (v === 'quality') {
         if (P && P.probe) listSheet('Quality', qualityItems(), pickQuality);
       } else if (v === 'speed') {
@@ -6623,7 +6733,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
       if (act === 'close') return closePlayer();
       if (act === 'external') return externalSheet();
       if (act === 'details') return showDetails();
-      sourceSheet(Promise.resolve({ streams: P.streams }), P.streamIndex, function (i) { panel.remove(); P.pickedSource = true; startStream(i, P.pendingSeek || absTime() || P.startAt); });
+      playingSources(function (i) { panel.remove(); P.pickedSource = true; startStream(i, P.pendingSeek || absTime() || P.startAt); });
     });
     playerEl.appendChild(panel);
     showOsd(true);

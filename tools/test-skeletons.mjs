@@ -15,6 +15,7 @@ const ui = vm.createContext({
   esc: text => text.replaceAll('<', '&lt;'),
   posterCard: m => m.poster,
   sourceItemHtml: s => s.filename,
+  orderSources: streams => streams.map((_, i) => i), sourcePref: () => '',
   openSheet(title, html) {
     list.innerHTML = html;
     return { isConnected: true, querySelector: () => list };
