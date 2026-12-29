@@ -225,6 +225,11 @@ the probe, starting, seeking and switching tracks fetch only the position wanted
 subtitle tracks carry tens of MB of fonts at the start; Jellyfin's ffmpeg never needs them (subtitles are
 sent as text), so it skips them instead of downloading them.
 
+What will probably be played next is opened before Play is pressed: a movie, or a show's next episodes, once its page
+has been open for a moment; and the next episode in the last three minutes of this one. For iPhones, iPads and Safari the
+server then also makes the next episode's first half minute, so that it starts at once. If it isn't played after all,
+that's thrown away; if it has to be converted, it's only made while a place is left for another viewer.
+
 The server log has a line for each download from the debrid server: `AIO Stream: source of <file>
 answered in <n> s, then sent <n> MB in <n> s (<n> Mbps)`. Subtitles from the file and audio tracks the
 browser can't play are read by the server even when "Play through the server" is off, so the server needs
@@ -239,8 +244,8 @@ It keeps text lines on disk, so watching the same file again, by anyone and afte
 The player waits up to two seconds for subtitles before playback. Late cues may miss opening dialogue.
 Indexed text can appear in plain form while JASSUB loads ASS styles. The current text window is split
 so the first few seconds can arrive independently. The server also keeps a bounded in-memory cache of
-indexed text for the same stream ticket for up to 12 hours or until restart. The player reuses up to
-24 MiB of matching font data across episodes in the same page. The server still reads each file's
+indexed text for the same stream ticket for up to 12 hours or until restart. Fonts are sent compressed, and
+the browser keeps them: other episodes with the same fonts don't load them again. The server still reads each file's
 attachments to identify them. The console says `subtitles: reading track
 <n> … from the file's index` and `libass drawing`; the server log has `read the subtitle index of <file>`.
 Files without such an index (and MP4) fall back to ffmpeg, described next.

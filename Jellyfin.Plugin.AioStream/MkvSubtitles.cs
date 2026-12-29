@@ -295,6 +295,16 @@ public sealed class MkvSubtitles : IDisposable
         return await task.WaitAsync(ct).ConfigureAwait(false);
     }
 
+    /// <summary>A file each font seen is attached to, by the font's hash.</summary>
+    private readonly ConcurrentDictionary<string, StreamTicket> _fontIn = new(StringComparer.Ordinal);
+
+    /// <summary>An attached font by its hash (as <see cref="FontsAsync"/> gave it out), as it's to be sent; null when it isn't known.</summary>
+    public async Task<(byte[] Data, bool Gzip)?> FontAsync(string hash, bool gzip, CancellationToken ct)
+    {
+        FontSet? fonts = _fontIn.TryGetValue(hash, out StreamTicket? ticket) ? await FontsAsync(ticket, ct).ConfigureAwait(false) : null;
+        return fonts?.Find(hash) is int file and >= 0 ? fonts.Sent(file, gzip) : null;
+    }
+
     /// <summary>
     /// Starts reading the file's index, and with <paramref name="fonts"/> its attached fonts when it has
     /// ASS subtitles, without waiting: called while the file is probed, so that by the time the page has
@@ -1126,13 +1136,17 @@ public sealed class MkvSubtitles : IDisposable
             }
 
             byte[] data = b[dataAt..dataEnd];
-            foreach (FontNames.Face face in FontNames.Read(data))
+            int at = set.Add(data);
+            if (_fontIn.Count > 5000)
             {
-                set.Faces.Add(new FontFace(set.Data.Count, face.Family, face.Names, face.Weight, face.Italic));
+                _fontIn.Clear();
             }
 
-            set.Hashes.Add(Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(data)));
-            set.Data.Add(data);
+            _fontIn[set.Hashes[at]] = ticket;
+            foreach (FontNames.Face face in FontNames.Read(data))
+            {
+                set.Faces.Add(new FontFace(at, face.Family, face.Names, face.Weight, face.Italic));
+            }
         }
 
         _log.LogInformation("AIO Stream: read {Count} attached fonts ({Size:0.0} MB) in {Seconds:0.0} s", set.Data.Count, b.Length / 1048576.0, clock.Elapsed.TotalSeconds);
@@ -1320,6 +1334,48 @@ public sealed class FontSet
     public List<string> Hashes { get; } = [];
 
     public List<FontFace> Faces { get; } = [];
+
+    private readonly ConcurrentDictionary<int, byte[]> _gzipped = new();
+
+    /// <summary>Adds a font file, unless it's there already, and gives its number.</summary>
+    public int Add(byte[] data)
+    {
+        string hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(data));
+        int at = Find(hash);
+        if (at < 0)
+        {
+            at = Data.Count;
+            Data.Add(data);
+            Hashes.Add(hash);
+        }
+
+        return at;
+    }
+
+    /// <summary>The number of the font file with this hash, or -1.</summary>
+    public int Find(string hash) => Hashes.IndexOf(hash);
+
+    /// <summary>A font file as it's sent: TrueType outlines get about half as large with gzip, others not always smaller.</summary>
+    public (byte[] Data, bool Gzip) Sent(int file, bool gzip)
+    {
+        byte[] data = Data[file];
+        if (!gzip)
+        {
+            return (data, false);
+        }
+
+        byte[] zipped = _gzipped.GetOrAdd(file, _ =>
+        {
+            using var to = new MemoryStream(data.Length / 2);
+            using (var zip = new GZipStream(to, CompressionLevel.Optimal, leaveOpen: true))
+            {
+                zip.Write(data);
+            }
+
+            return to.Length < data.Length * 0.95 ? to.ToArray() : data;
+        });
+        return (zipped, zipped != data);
+    }
 }
 
 /// <summary>A face of attached font file <paramref name="File"/>, by the names libass may ask for.</summary>

@@ -1242,24 +1242,28 @@ public class StreamController : ControllerBase
             MediaTypeNames.Application.Json);
     }
 
-    [HttpGet("SubFont/{ticket}/{file}")]
+    /// <summary>
+    /// One of those fonts, by its hash. A release's episodes mostly share theirs, so the address names the font, not the
+    /// file it's in: the browser keeps it for all of them.
+    /// </summary>
+    [HttpGet("Font/{hash}")]
     [AllowAnonymous]
-    public async Task<ActionResult> SubFont([FromRoute] string ticket, [FromRoute] int file, CancellationToken ct)
+    public async Task<ActionResult> Font([FromRoute] string hash, CancellationToken ct)
     {
-        StreamTicket? st = _tickets.Get(ticket);
-        if (st == null || st.IsSubtitle)
+        bool gzip = Request.Headers.AcceptEncoding.ToString().Contains("gzip", StringComparison.OrdinalIgnoreCase);
+        if (await _mkv.FontAsync(hash, gzip, ct).ConfigureAwait(false) is not { } font)
         {
             return NotFound();
         }
 
-        FontSet? fonts = await _mkv.FontsAsync(st, ct).ConfigureAwait(false);
-        if (fonts == null || file < 0 || file >= fonts.Data.Count)
+        Response.Headers.CacheControl = "private, max-age=31536000, immutable";
+        Response.Headers.Vary = "Accept-Encoding";
+        if (font.Gzip)
         {
-            return NotFound();
+            Response.Headers.ContentEncoding = "gzip";
         }
 
-        Response.Headers.CacheControl = "private, max-age=3600";
-        return File(fonts.Data[file], "font/ttf");
+        return File(font.Data, "font/ttf");
     }
 
     /// <summary>The bundled ASS renderer (JASSUB: libass for the browser), see Web/jassub.</summary>

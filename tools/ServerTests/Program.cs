@@ -291,6 +291,27 @@ using (var sources = new SourceCache(tickets, NullLogger<SourceCache>.Instance))
 File.Delete(ffmpeg);
 Console.WriteLine("PASS the next episode's stream");
 
+// Fonts attached to a file, as they're sent.
+var fonts = new FontSet();
+byte[] plainFont = System.Text.Encoding.ASCII.GetBytes(string.Concat(Enumerable.Repeat("glyf loca hmtx ", 5000)));
+byte[] packedFont = System.Security.Cryptography.RandomNumberGenerator.GetBytes(50_000);
+Is(fonts.Add(plainFont) == 0 && fonts.Add(packedFont) == 1 && fonts.Add([.. plainFont]) == 0 && fonts.Data.Count == 2, "the same font twice is one");
+Is(fonts.Hashes[0].Length == 64 && fonts.Hashes[0] != fonts.Hashes[1], "named by their content");
+Is(fonts.Find(fonts.Hashes[1]) == 1 && fonts.Find("0") == -1, "found by it");
+(byte[] sent, bool gzip) = fonts.Sent(0, gzip: true);
+Is(gzip && sent.Length < plainFont.Length / 2, "smaller");
+using (var unzipped = new MemoryStream())
+{
+    using var zip = new System.IO.Compression.GZipStream(new MemoryStream(sent), System.IO.Compression.CompressionMode.Decompress);
+    zip.CopyTo(unzipped);
+    Is(unzipped.ToArray().AsSpan().SequenceEqual(plainFont), "and whole");
+}
+
+Is(ReferenceEquals(fonts.Sent(0, gzip: true).Data, sent), "compressed once");
+Is(fonts.Sent(0, gzip: false) == (plainFont, false), "a browser that takes no gzip");
+Is(fonts.Sent(1, gzip: true) == (packedFont, false), "one that doesn't get smaller");
+Console.WriteLine("PASS fonts");
+
 // Subtitle lines kept on disk.
 string folder = Path.Combine(Path.GetTempPath(), "store-" + Guid.NewGuid().ToString("N"));
 var head = new byte[20000]; Random.Shared.NextBytes(head);

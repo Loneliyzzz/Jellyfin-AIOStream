@@ -8009,7 +8009,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
       check(false);
     });
   }
-  // Identical attachments can have different names and ticket URLs in the next episode.
+  // The fonts last used, for the next episode: at hand without even asking the browser's cache.
   var fontCache = new Map(), fontBytes = 0, fontBudget = 24 * 1024 * 1024;
   function fontData(url, hash, signal) {
     if (!hash) return Promise.resolve(url);
@@ -8047,7 +8047,8 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     Promise.all([jassubLoad, fontsP]).then(function (res) {
       if (ix !== x) return;
       var JASSUB = res[0], faces = res[1].faces || [];
-      var fontUrl = function (i) { return new URL(BASE + '/AioStream/SubFont/' + encodeURIComponent(x.ticket) + '/' + i, location.href).href; };
+      // By their content, so that the browser keeps a font for every episode that has it, also when the page is opened anew.
+      var fontUrl = function (i) { return new URL(BASE + '/AioStream/Font/' + res[1].hashes[i], location.href).href; };
       var hashes = new Map();
       (res[1].hashes || []).forEach(function (hash, i) { hashes.set(fontUrl(i), hash); });
       function loadFonts(urls) {
