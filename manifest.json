@@ -8,6 +8,14 @@
     "category": "General",
     "versions": [
       {
+        "version": "4.3.0.0",
+        "changelog": "- New Auto quality: checks your connection as a video starts and picks a size that fits. It is the default away from home; pick Original or a fixed size to change that\n- Skipping ahead to a part the server already has ready no longer starts the stream again\n- Opening and ending clips without credits (NCOP, NCED) are listed last, labelled, and never play by themselves\n- Playback details show the measured connection speed, and why a skip had to start a new stream",
+        "targetAbi": "12.0.0.0",
+        "sourceUrl": "https://github.com/Loneliyzzz/Jellyfin-AIOStream/releases/download/v4.3.0.0/Jellyfin.Plugin.AioStream_4.3.0.0.zip",
+        "checksum": "F19B16D65D59491B9CB51D8F0669F51A",
+        "timestamp": "2026-12-29T07:23:06Z"
+      },
+      {
         "version": "4.2.1.0",
         "changelog": "- iPhone and Safari: some HEVC videos no longer hang on Starting stream\n- iPhone and Safari: a video the device can't play is converted within seconds instead of after a minute\n- When a device can't decode a release, its other episodes are converted at once instead of failing first",
         "targetAbi": "12.0.0.0",
