@@ -4711,13 +4711,13 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     return (near || Math.round(size)) + 'p'; // 576p isn't any of those
   }
   function mbps(bitrate) { return (bitrate / 1e6).toFixed(1).replace(/\.0$/, '') + ' Mbps'; }
-  /** The qualities below a file's own, largest first; none when the server doesn't convert or the size isn't known. */
-  function qualityOptions(probe) {
+  /** The qualities below a file's own (`same`: its own size too), largest first; none when the server doesn't convert or the size isn't known. */
+  function qualityOptions(probe, same) {
     var size = videoClass(probe && probe.video), limit = bitrateLimit();
     if (!CONFIG.transcode) return [];
     return QUALITIES.filter(function (q) {
       // Sizes vary a little (1296x728 is 720p too): only clearly smaller ones.
-      return q.height < size * 0.95 && q.height <= (CONFIG.maxHeight || 1080);
+      return q.height < size * (same ? 1.08 : 0.95) && q.height <= (CONFIG.maxHeight || 1080);
     }).map(function (q) {
       // Small HEVC files can be under these figures already: a smaller picture shouldn't take more.
       return { height: q.height, bitrate: Math.min(q.bitrate, probe.bitrate || Infinity, limit || Infinity) };
@@ -4743,16 +4743,19 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
   }
   function qualityTitle() { return CONFIG.place === 'away' ? (atHome() ? 'Quality at home' : 'Quality away from home') : CONFIG.place === 'home' ? 'Quality at home' : 'Quality'; }
   // Kept on the device, not with the account: it's about this device's connection. Home and away each have their own;
-  // away is as at home until something is picked there.
+  // away is as at home until something is picked there, and Auto when nothing was picked at all.
   var QUALITY_KEY = 'aioStream.quality', AWAY_KEY = QUALITY_KEY + '.away';
-  /** The largest picture the viewer wants on this device; 0 for the original, whatever its size. */
+  /** The largest picture the viewer wants on this device; 0 for the original, whatever its size; 'auto' for what the connection takes. */
   function savedQuality() {
+    var unset = atHome() ? 0 : 'auto';
     try {
-      var known = function (text) { return text === '0' || QUALITIES.some(function (q) { return String(q.height) === text; }); };
+      var known = function (text) { return text === '0' || text === 'auto' || QUALITIES.some(function (q) { return String(q.height) === text; }); };
       var away = atHome() ? null : localStorage.getItem(AWAY_KEY), home = localStorage.getItem(QUALITY_KEY);
-      return known(away) ? +away : known(home) ? +home : 0;
-    } catch (e) { return 0; }
+      var saved = known(away) ? away : known(home) ? home : unset;
+      return saved === 'auto' ? saved : +saved;
+    } catch (e) { return unset; }
   }
+  function autoQuality() { return !!CONFIG.transcode && savedQuality() === 'auto'; }
   function saveQuality(height) {
     try {
       if (!atHome()) localStorage.setItem(AWAY_KEY, String(height)); // the original too: home may have another
@@ -4763,20 +4766,114 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
   /** What to convert a file to for the saved quality; null to play it as it is. */
   function qualityFor(probe) {
     var saved = savedQuality();
-    if (!saved || (P && P.noQuality) || videoClass(probe && probe.video) * 0.95 <= saved) return null;
+    if (!saved || saved === 'auto' || (P && P.noQuality) || videoClass(probe && probe.video) * 0.95 <= saved) return null;
     return qualityOptions(probe).filter(function (q) { return q.height <= saved; })[0] || null;
   }
   /** Whether a source looks larger than the saved quality, before its file has been read. */
   function aboveQuality(s) {
     var saved = CONFIG.transcode ? savedQuality() : 0;
-    return !!saved && !(parseInt(s.resolution, 10) <= saved);
+    return !!saved && saved !== 'auto' && !(parseInt(s.resolution, 10) <= saved);
+  }
+
+  // ---- the Auto quality: decided once, as a video starts, from how fast the server reaches this device
+  // The server can't tell by itself: a proxy or tunnel in between takes data faster than the device gets it.
+  var SPEED_KEY = 'aioStream.speed', SPEED_FOR = 10 * 60000;
+  var FITS = 0.7;   // a video may take this much of the connection: files have busier parts, and connections worse moments
+  /** The speed measured on this network a short while ago, in bits per second, or 0. */
+  function knownSpeed() {
+    try {
+      var saved = JSON.parse(localStorage.getItem(SPEED_KEY)), age = Date.now() - saved.at;
+      return saved.network === (CONFIG.network || '') && age >= 0 && age < SPEED_FOR && saved.speed > 0 ? +saved.speed : 0;
+    } catch (e) { return 0; }
+  }
+  function rememberSpeed(speed) {
+    try { localStorage.setItem(SPEED_KEY, JSON.stringify({ network: CONFIG.network || '', at: Date.now(), speed: Math.round(speed) })); } catch (e) { /* ignore */ }
+  }
+  /**
+   * Downloads random data for two seconds (12 MB at most) and gives its speed in bits per second; 0 when that can't be
+   * told. The first third doesn't count: a connection takes a moment to get up to speed, or starts faster than it can
+   * keep up.
+   */
+  function measureSpeed() {
+    return new Promise(function (done) {
+      var asked = Date.now(), ctl = new AbortController(), marks = [], bytes = 0, over = false;
+      var timer = setTimeout(function () { finish(false); }, 5000);
+      function finish(all) {
+        if (over) return;
+        over = true;
+        clearTimeout(timer);
+        if (!all) ctl.abort();
+        if (!marks.length) return done(0);
+        var end = all ? marks[marks.length - 1].at : Date.now(), warm = marks[0].at + (end - marks[0].at) / 3;
+        var from = marks.filter(function (m) { return m.at <= warm; }).pop();
+        // Over the whole time when it came all at once, or nothing did after that.
+        done(8000 * (end - from.at >= 100 && (bytes - from.bytes) / (end - from.at) || bytes / Math.max(1, end - asked)));
+      }
+      fetch(BASE + '/AioStream/Speed', { headers: { Authorization: authHeader() }, signal: ctl.signal, cache: 'no-store' }).then(function (r) {
+        if (!r.ok || !r.body) return finish(false);
+        var reader = r.body.getReader();
+        return (function next() {
+          return reader.read().then(function (part) {
+            if (over) return;
+            if (part.done) return finish(true);
+            if (!marks.length) { clearTimeout(timer); timer = setTimeout(function () { finish(false); }, 2000); }
+            bytes += part.value.length;
+            marks.push({ at: Date.now(), bytes: bytes });
+            return next();
+          });
+        })();
+      }).catch(function () { finish(false); });
+    });
+  }
+  /** Finds the speed for what's playing (P.speed): the one known for this network, else measured. */
+  function askSpeed() {
+    var player = P, known = knownSpeed();
+    if (P.speed) return Promise.resolve();
+    if (known) {
+      P.speed = known;
+      log('connection: about ' + mbps(known) + ', as measured a short while ago');
+      return Promise.resolve();
+    }
+    return P.measuring = P.measuring || measureSpeed().then(function (speed) {
+      player.measuring = null;
+      player.speed = speed;
+      if (speed) rememberSpeed(speed);
+      log('connection: ' + (speed ? 'about ' + mbps(speed) : 'its speed couldn\'t be measured'));
+    });
+  }
+  /** What a plan takes, in bits per second (0: unknown). Converted without a limit it's what the server aims for. */
+  function planBitrate(plan, probe) {
+    var own = (probe && probe.bitrate) || 0;
+    return plan.mode === 'transcode' ? plan.bitrate || Math.min(own || 8e6, 8e6) : own;
+  }
+  /** The qualities Auto could pick instead of `plan`. Not for files the browser loads from the debrid service itself. */
+  function autoOptions(plan, probe) {
+    var rate = planBitrate(plan, probe);
+    if (plan.mode === 'direct' && !CONFIG.proxy) return [];
+    // Converting for the connection has to save something worth it; what's converted anyway can as well fit.
+    return qualityOptions(probe, true).filter(function (q) { return plan.mode === 'transcode' ? q.bitrate < rate : q.bitrate <= rate * 0.7; });
+  }
+  /** `plan`, or converting to what the connection takes when that's too much for it, in Auto. */
+  function fitted(plan, probe) {
+    if (!P || P.noQuality || !autoQuality()) return plan;
+    var options = autoOptions(plan, probe), fits = P.speed * FITS, pick = null;
+    if (P.slower) pick = qualityOptions(probe).filter(function (q) { return q.height === P.slower; })[0];
+    else if (P.speed && planBitrate(plan, probe) > fits) pick = options.filter(function (q) { return q.bitrate <= fits; })[0] || options[options.length - 1];
+    return pick ? { mode: 'transcode', quality: pick.height, bitrate: pick.bitrate, auto: true } : plan;
+  }
+  /** Whether Auto has to know the connection's speed for a file; when its details aren't known, it may. */
+  function needsSpeed(probe, filename) {
+    if (!autoQuality() || P.noQuality || P.slower) return false;
+    return !probe || !probe.container || !!autoOptions(plainPlan(probe, filename, P.audioIndex == null ? chooseAudio(probe) : P.audioIndex), probe).length;
   }
   /** The Quality menu's rows. */
   function qualityItems() {
-    var now = (P.plan && P.plan.quality) || 0, own = sizeName(P.probe.video);
-    return [{ label: 'Original' + (own ? ' (' + own + ')' : ''), aside: P.probe.bitrate ? mbps(P.probe.bitrate) : '', selected: !now, value: 0 }]
-      .concat(qualityOptions(P.probe).map(function (q) {
-        return { label: q.height + 'p', aside: '~' + mbps(q.bitrate), selected: q.height === now, value: q.height };
+    var now = (P.plan && P.plan.quality) || 0, own = sizeName(P.probe.video), auto = autoQuality();
+    return [
+      { label: 'Auto' + (auto ? ' (' + (now ? now + 'p' : 'original') + ')' : ''), secondary: 'Fits your connection, checked when a video starts', selected: auto, value: 'auto' },
+      { label: 'Original' + (own ? ' (' + own + ')' : ''), aside: P.probe.bitrate ? mbps(P.probe.bitrate) : '', selected: !now && !auto, value: 0 }
+    ].concat(qualityOptions(P.probe).map(function (q) {
+        return { label: q.height + 'p', aside: '~' + mbps(q.bitrate), selected: q.height === now && !auto, value: q.height };
       })).concat(CONFIG.place === 'away' && CONFIG.network ? [
         { label: atHome() ? 'This isn\'t my home network' : 'This is my home network', secondary: 'Home and away each keep their own quality', value: 'home' }
       ] : []);
@@ -4785,6 +4882,10 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     if (!probe || !probe.container) return { mode: 'direct', unknown: true };
     var smaller = qualityFor(probe);
     if (smaller) return { mode: 'transcode', quality: smaller.height, bitrate: smaller.bitrate };
+    return fitted(plainPlan(probe, filename, audioIndex), probe);
+  }
+  /** How to play a file whatever the quality: as it is if the browser can, else repackaged, else converted. */
+  function plainPlan(probe, filename, audioIndex) {
     // Over the bitrate limit: convert down to it, whatever the browser could play.
     var limit = bitrateLimit();
     if (limit && probe.bitrate > limit * 1.05 && CONFIG.transcode) return { mode: 'transcode', bitrate: limit };
@@ -5007,6 +5108,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     P.earlyEnd = null;
     P.switchedFrom = null;
     P.noQuality = P.lost = false;
+    P.slower = 0;
     P.qualityWorked = P.reconnects = 0;
     P.worked = P.cutAt = null;
     if (!keepTracks) { P.audioIndex = null; P.subSel = null; P.cues = []; renderSubs(true); stopExtraction(); stopIndexed(); pgsStop(); }
@@ -5032,6 +5134,11 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
         })
         .catch(function (e) { log('probe failed:', e && e.name === 'AbortError' ? 'timed out' : (e && e.message)); return null; }))
       : Promise.resolve(null);
+    // For Auto, how fast the connection is, measured meanwhile. Not while the browser loads the file itself: each would
+    // slow the other down.
+    var speedP = early ? null : P.where.then(function () {
+      return P && P.seq === my && P.stream === s && needsSpeed(s.__probe, s.filename) ? askSpeed() : null;
+    });
     // Until the file info is in, which subtitles to show isn't known (see subtitleState).
     P.probing = true;
     if (early) {
@@ -5039,7 +5146,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
       P.plan = { mode: 'direct', early: true };
       setSource(s.url, 'direct', 0, at);
     }
-    Promise.all([probeP, P.where]).then(function (r) { return checkVideoCapabilities(r[0]); }).then(function (probe) {
+    Promise.all([probeP, P.where, speedP]).then(function (r) { return checkVideoCapabilities(r[0]); }).then(function (probe) {
       if (!P || P.seq !== my || P.stream !== s) return;
       if (probe && probe.unavailable) {
         P.probing = false;
@@ -5071,7 +5178,13 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
         var plan = planFor(P.probe, s.filename, P.audioIndex);
         if (plan.mode === 'direct') { P.plan = plan; return; }
         log('switching to ' + plan.mode + ' now that the file info is in');
-        return begin(P.gotData ? absTime() : at, plan);
+        var from = P.gotData ? absTime() : at, token = P.beginToken;
+        if (P.speed || !needsSpeed(P.probe, s.filename)) return begin(from, plan);
+        clearTimeout(watchdog);
+        video.removeAttribute('src');
+        video.load();
+        setStatus('Starting stream…', true);
+        return askSpeed().then(function () { if (P && P.seq === my && P.stream === s && P.beginToken === token) begin(from); });
       }
       begin(at);
     });
@@ -5086,6 +5199,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     if (plan.mode === 'transcode' && !CONFIG.transcode) plan = { mode: 'remux', risky: true };
     if (plan.mode === 'direct' && !CONFIG.proxy && !P.stream.url) plan = { mode: 'remux' };
     P.plan = plan;
+    if (plan.auto) log('auto quality: ' + plan.quality + 'p at ' + mbps(plan.bitrate) + ' (the file takes ' + mbps(P.probe.bitrate || 0) + (P.speed ? ', about ' + mbps(P.speed) + ' arrives' : '') + ')');
     cancelStart();
     var mine = P.beginToken = {};
     var ticket = encodeURIComponent(P.stream.ticket);
@@ -5099,7 +5213,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     var early = P.kf && P.kf.ticket === P.stream.ticket && Math.abs(P.kf.at - start) < 0.01 ? P.kf.promise : null;
     P.kf = null;
     var kf = vt || start < 1 ? Promise.resolve(start) : early || keyframeAt(P.stream.ticket, start);
-    setStatus(vt ? 'Converting for your browser…' : 'Starting stream…', true);
+    setStatus(plan.auto ? 'Converting to ' + plan.quality + 'p for your connection…' : vt ? 'Converting for your browser…' : 'Starting stream…', true);
     var mode = vt ? 'transcode' : 'remux';
     // Each start replaces the one before (a seek while one is starting): only the newest gets played. Keyframe
     // lookups can answer out of order (one needs the file's index from the source, the next has it).
@@ -5340,15 +5454,15 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
       // 30 s later won't.
     }, direct ? 20000 : P.hls ? 30000 : P.switchedFrom ? 45000 : 75000);
   }
+  function rangesText(r) {
+    var out = [];
+    for (var i = 0; r && i < r.length; i++) out.push(r.start(i).toFixed(1) + '-' + r.end(i).toFixed(1));
+    return out.join(' ') || 'nothing';
+  }
   function mediaState() {
-    function ranges(r) {
-      var out = [];
-      for (var i = 0; r && i < r.length; i++) out.push(r.start(i).toFixed(1) + '-' + r.end(i).toFixed(1));
-      return out.join(' ') || 'nothing';
-    }
     return 'readyState ' + video.readyState + ', networkState ' + video.networkState + ', time ' + video.currentTime.toFixed(1) +
       ', duration ' + video.duration + ', ' + (video.paused ? 'paused' : 'not paused') + ', ' + video.videoWidth + 'x' + video.videoHeight +
-      ', buffered ' + ranges(video.buffered) + ', seekable ' + ranges(video.seekable) +
+      ', buffered ' + rangesText(video.buffered) + ', seekable ' + rangesText(video.seekable) +
       (video.error ? ', error ' + video.error.code + ' ' + (video.error.message || '') : '');
   }
   // What an HLS player does on the way to playing (once each per source): where it gets stuck, in the Details log.
@@ -5392,10 +5506,10 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     P.lost = !!stopped; // until something plays: an error meanwhile is the connection's too
     P.tries[plan.mode] = true;
     if (CONFIG.remux && plan.mode === 'direct' && !P.tries.remux && remuxable(P.probe)) return begin(at, { mode: 'remux' });
-    if (!stopped && CONFIG.transcode && !P.tries.transcode && plan.mode !== 'transcode') return begin(at, { mode: 'transcode' });
+    if (!stopped && CONFIG.transcode && !P.tries.transcode && plan.mode !== 'transcode') return begin(at, fitted({ mode: 'transcode' }, P.probe));
     // Converting to the quality picked failed: the original, with all its own steps still to try. Not when it played
-    // and then stopped coming: the original is larger still.
-    if (plan.quality && !(stopped && P.qualityWorked === plan.quality)) {
+    // and then stopped coming: the original is larger still. Nor when the original was tried first (Auto).
+    if (plan.quality && !(stopped && P.qualityWorked === plan.quality) && !(plan.auto && P.tries.remux)) {
       P.noQuality = true;
       P.tries.transcode = false;
       toast('Couldn\'t convert to ' + plan.quality + 'p, so the original is playing.');
@@ -5620,11 +5734,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     return Date.now() - (P.lastBytes || 0) < 8000 ? 'slow' : 'stopped';
   }
   /** What's playing takes about this much, in bits per second; 0 when unknown. */
-  function playingBitrate() {
-    var own = (P.probe && P.probe.bitrate) || 0;
-    if (P.mode !== 'transcode') return own;
-    return (P.plan && P.plan.bitrate) || Math.min(own || 8e6, 8e6); // the server's aim without a limit
-  }
+  function playingBitrate() { return planBitrate({ mode: P.mode, bitrate: P.plan && P.plan.bitrate }, P.probe); }
   /** How fast the video has been arriving since it ran dry, in bits per second; null when that can't be told. */
   function connectionSpeed() {
     var from = (P.rebuffers || [])[0] || P.feedStart;
@@ -5653,7 +5763,14 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
       if (!a) return;
       box.remove();
       if (!P) return;
-      if (a.getAttribute('data-a') === 'switch') pickQuality(q.height); else P.offerOff = true;
+      if (a.getAttribute('data-a') !== 'switch') P.offerOff = true;
+      else if (!autoQuality()) pickQuality(q.height);
+      else {
+        // Auto stays the choice: this video goes lower, and the next one starts from what was seen here.
+        rememberSpeed(P.speed = Math.min(connectionSpeed() || Infinity, Math.ceil(q.bitrate / FITS)));
+        P.slower = q.height;
+        switchQuality(q.height);
+      }
     });
     playerEl.appendChild(box);
   }
@@ -5951,7 +6068,8 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
           return;
         }
       }
-      if (P.hls) return jumpAhead(t, rel);
+      if (P.hls && reachable(rel)) return jumpAhead(t, rel);
+      if (P.hls) log('jumping to ' + t.toFixed(1) + ' s (' + rel.toFixed(1) + ' in the stream) with a new stream: the player has ' + rangesText(video.buffered) + ' and can move within ' + rangesText(video.seekable));
     }
     restartAt(t);
   }
@@ -5980,7 +6098,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
       // Too close to the last part made there's nothing to go on playing with, unless the file ends there.
       var there = j && rel >= j.from && (rel <= j.until - 6 || (rel <= j.until && P.offset + j.until >= totalDuration() - 1));
       if (!there || !reachable(rel)) {
-        if (there) log('the server has ' + t.toFixed(1) + ' s ready, but the player can\'t move there: a new stream');
+        log('jumping to ' + t.toFixed(1) + ' s with a new stream: ' + (j ? 'the server has ' + j.from + '-' + j.until + ' of this one' : 'no answer about this one'));
         return restartAt(t);
       }
       log('jumping to ' + t.toFixed(1) + ' s, which the server has ready');
@@ -6677,9 +6795,25 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
       toast(atHome() ? 'Saved as your home network.' : 'No longer your home network.');
       if (P) P.noQuality = false;
       var theirs = P && qualityFor(P.probe);
-      height = theirs ? theirs.height : 0;
+      height = autoQuality() ? 'auto' : theirs ? theirs.height : 0;
     } else saveQuality(height);
     hideOffer();
+    if (P) P.slower = 0;
+    if (height === 'auto') pickAuto(); else switchQuality(height);
+  }
+  /** Auto was picked while something plays: that changes to what fits, unless it's the original and plays well. */
+  function pickAuto() {
+    if (!P || !P.stream) return;
+    var player = P, stream = P.stream, now = (P.plan && P.plan.quality) || 0;
+    P.noQuality = false;
+    if (!now && P.gotData && !P.bufferingSince && !(P.rebuffers || []).length && !playerEl.querySelector('.errorPanel')) return;
+    askSpeed().then(function () {
+      if (P !== player || P.stream !== stream || !P.speed || !autoQuality()) return;
+      switchQuality(planFor(P.probe, stream.filename, P.audioIndex).quality || 0);
+    });
+  }
+  /** Goes on in another size, from the same spot. What it is follows from what's saved (see planFor). */
+  function switchQuality(height) {
     var failed = playerEl.querySelector('.errorPanel');
     if (!P || !P.stream || (((P.plan && P.plan.quality) || 0) === height && !failed)) return;
     playerEl.querySelectorAll('.errorPanel').forEach(function (n) { n.remove(); });
@@ -6998,7 +7132,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
         ', Main 10: ' + (videoOk({ codec: 'hevc', bitDepth: 10 }) ? 'yes' : 'no'),
       'Network: ' + (CONFIG.place === 'away' || CONFIG.place === 'home' ? (atHome() ? 'at home' : 'away from home') : 'can\'t be told (the proxy doesn\'t say)') +
         (CONFIG.remote ? '' : ', local to Jellyfin') + ', limit ' + (bitrateLimit() ? mbps(bitrateLimit()) : 'none') + ', through the server: ' + (CONFIG.proxy ? 'yes' : 'no'),
-      'Quality: ' + (savedQuality() || 'original') + ', sources: ' + (sourcePref() || 'recommended') + ', converting with: ' + (CONFIG.hardware || 'CPU')];
+      'Quality: ' + (savedQuality() || 'original') + (P && P.speed ? ' (about ' + mbps(P.speed) + ' arrives)' : '') + ', sources: ' + (sourcePref() || 'recommended') + ', converting with: ' + (CONFIG.hardware || 'CPU')];
     if (P && P.stream) {
       var p = P.probe || {}, v = p.video || {};
       lines.push('Playing: ' + (P.stream.filename || P.stream.name || '?') + ' (' + [p.container, v.codec, sizeName(v), p.bitrate ? mbps(p.bitrate) : ''].filter(Boolean).join(', ') + ')',
@@ -7139,7 +7273,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     }
     if (P.mode === 'remux') rows.push(['Reason', 'Container or audio not supported by this browser']);
     if (P.mode === 'transcode') {
-      rows.push(['Reason', P.plan && P.plan.quality ? 'Quality set to ' + P.plan.quality + 'p' : P.plan && P.plan.bitrate ? 'Above the bitrate limit (' + (P.plan.bitrate / 1e6).toFixed(1) + ' Mbps)' : 'Video format unsupported or previous playback attempt failed']);
+      rows.push(['Reason', P.plan && P.plan.auto ? 'Auto quality: ' + P.plan.quality + 'p fits this connection' : P.plan && P.plan.quality ? 'Quality set to ' + P.plan.quality + 'p' : P.plan && P.plan.bitrate ? 'Above the bitrate limit (' + (P.plan.bitrate / 1e6).toFixed(1) + ' Mbps)' : 'Video format unsupported or previous playback attempt failed']);
       if (v.hdr && CONFIG.toneMap) rows.push(['Colours', 'HDR converted to SDR']);
       rows.push(['Encoder', CONFIG.hardware ? 'Hardware (' + CONFIG.hardware.toUpperCase() + ', CPU if it fails)' : 'CPU (x264)']);
     }

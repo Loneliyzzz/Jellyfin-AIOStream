@@ -61,7 +61,7 @@ build of the Achievement Badges plugin is installed, playback counts there too; 
 [docs/achievement-badges.md](docs/achievement-badges.md).
 
 ## Quality and slow connections
-**Quality**, in the player's settings, offers Original and every smaller size the server allows:
+**Quality**, in the player's settings, offers Auto, Original and every smaller size the server allows:
 
 | Quality | About |
 |---|---|
@@ -71,11 +71,17 @@ build of the Achievement Badges plugin is installed, playback counts there too; 
 | 480p | 1.5 Mbps |
 | 360p | 0.8 Mbps |
 
+- **Auto** checks how fast the connection is as a video starts, while the file's details are read, and converts only
+  files that need more than 70% of it: to the largest size that fits, the file's own included (a 34 Mbps 1080p file becomes
+  1080p at 6 Mbps on a 9 Mbps connection). It doesn't change while a video plays. The check downloads random data from the
+  server for up to two seconds (12 MB at most) and counts for ten minutes on that network. Files the browser loads
+  straight from the debrid service (**Play through the server** off) don't use that connection, so Auto leaves them alone.
+- Away from home Auto is the default; at home, and when the server can't tell where a viewer is, Original is.
 - None takes more than the original does, or than a bitrate limit allows.
 - The choice is kept on the device, as a maximum: with 480p picked, a 1080p episode is converted to 480p and a
   480p one plays as is.
 - Home and away each keep their own, so a phone can use 480p on mobile data and the original on Wi-Fi. Until something
-  is picked away, it's as at home. A home reached through a tunnel or a public address looks like any other network:
+  is picked away, it's what was picked at home, or Auto. A home reached through a tunnel or a public address looks like any other network:
   **This is my home network**, at the bottom of the menu, tells the device it's home. Behind a reverse proxy this needs the
   viewer's address in `X-Forwarded-For`, `X-Real-IP` or `CF-Connecting-IP`, which most send; without it there's one
   quality for both.
@@ -86,7 +92,8 @@ build of the Achievement Badges plugin is installed, playback counts there too; 
 
 **When a connection is too slow**, the player keeps loading what it's playing and doesn't convert by itself. After 10
 seconds of loading, or three pauses to load within a minute, it offers a quality that fits the speed the video arrives
-at. It only converts by itself when the browser can't play a video or a bitrate limit is set.
+at. With Auto that counts for this video, and Auto stays on for the next. Otherwise it only converts by itself when the
+browser can't play a video or a bitrate limit is set.
 If the connection drops, it tries to pick up from the same spot for about 40 seconds before showing an error.
 
 **Prefer**, on the source list, puts low or high bitrate sources first, and plays the first one:
@@ -95,6 +102,8 @@ If the connection drops, it tries to pick up from the same spot for about 40 sec
   not in a language of AIOStreams' first choice. So do sources under 480p for *Low bitrate*, and those over the
   viewer's bitrate limit for *High bitrate*.
 - A video that was left part way goes on with the file it was started with.
+- Openings and endings without credits (NCOP, NCED), which some addons list for an episode, always come last. They're
+  labelled *Not the episode* and never start by themselves.
 
 For a slow connection, *Low bitrate* is worth trying first: a small file often needs no conversion.
 

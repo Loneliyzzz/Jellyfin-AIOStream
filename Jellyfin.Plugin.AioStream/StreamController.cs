@@ -147,6 +147,38 @@ public class StreamController : ControllerBase
     public ActionResult GetBusy([FromQuery] string? p) =>
         Forbidden() ? Forbid() : Content(new JsonObject { ["busy"] = _media.IsBusy(PlayerId(p)) }.ToJsonString(), MediaTypeNames.Application.Json);
 
+    /// <summary>
+    /// Random bytes for the page to time, for its Auto quality: what the viewer's connection takes can only be seen from
+    /// their device, since a proxy or tunnel on the way takes data faster. The page stops after about two seconds.
+    /// </summary>
+    [HttpGet("Speed")]
+    public async Task<ActionResult> GetSpeed(CancellationToken ct)
+    {
+        const int Pieces = 192, PieceSize = 65536; // 12 MB
+        if (Forbidden())
+        {
+            return Forbid();
+        }
+
+        MediaTools.NoBuffering(Response, MediaTypeNames.Application.Octet);
+        Response.ContentLength = Pieces * PieceSize;
+        byte[] piece = new byte[PieceSize];
+        try
+        {
+            for (int i = 0; i < Pieces; i++)
+            {
+                Random.Shared.NextBytes(piece); // noise: nothing on the way can make it smaller
+                await Response.Body.WriteAsync(piece, ct).ConfigureAwait(false);
+            }
+        }
+        catch (Exception ex) when (ex is OperationCanceledException or IOException)
+        {
+            // It has seen enough.
+        }
+
+        return new EmptyResult();
+    }
+
     private void AddViewer(JsonObject result)
     {
         ViewerNetwork network = _server.NetworkOf(HttpContext, _host.SystemId);

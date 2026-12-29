@@ -108,13 +108,13 @@ const film = (width, height, bitrate) => ({ container: 'mp4', bitrate, video: { 
   const { ctx } = player();
   ctx.P = { probe: film(1920, 800, 12.4e6), plan: { mode: 'transcode', quality: 480 } };
   assert.deepEqual(Array.from(ctx.qualityItems(), i => [i.label, i.aside, i.selected, i.value]), [
-    ['Original (1080p)', '12.4 Mbps', false, 0], ['720p', '~3 Mbps', false, 720], ['480p', '~1.5 Mbps', true, 480], ['360p', '~0.8 Mbps', false, 360]
+    ['Auto', undefined, false, 'auto'], ['Original (1080p)', '12.4 Mbps', false, 0], ['720p', '~3 Mbps', false, 720], ['480p', '~1.5 Mbps', true, 480], ['360p', '~0.8 Mbps', false, 360]
   ]);
   for (const [w, h, name] of [[1024, 576, '576p'], [960, 544, '544p'], [3840, 1600, '2160p'], [4096, 2160, '2160p'], [1916, 1036, '1080p'], [640, 360, '360p']]) {
     assert.equal(ctx.sizeName({ width: w, height: h }), name);
   }
   ctx.P = { probe: film(1920, 1080, 0), plan: { mode: 'direct' } };
-  assert.deepEqual([ctx.qualityItems()[0].aside, ctx.qualityItems()[0].selected], ['', true]);
+  assert.deepEqual([ctx.qualityItems()[1].aside, ctx.qualityItems()[1].selected], ['', true]);
 }
 
 // What the server is asked for.

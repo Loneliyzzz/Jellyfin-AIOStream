@@ -28,7 +28,7 @@ function scene({ state = {}, seekable = [[0, 82]], hls = 'one', lands = t => t, 
   const ctx = vm.createContext({
     video, BASE: '', encodeURIComponent, log: noop, updateSlider: noop, clearStall: noop, resumeTimer: 0, showBigPlay: noop, setStatus: (text, spinning) => { ctx.spinning = spinning; },
     Date: { now: () => now }, setTimeout: (fn, ms) => { timers.set(++ids, { at: now + ms, fn }); return ids; }, clearTimeout: id => timers.delete(id),
-    ranges: () => '', totalDuration: () => 1440, absTime: () => ctx.P.offset + position,
+    rangesText: r => r.length + ' ranges', totalDuration: () => 1440, absTime: () => ctx.P.offset + position,
     fetchWithin: async url => { asked.push(url); if (offline) throw new Error('offline'); return server.gone ? { ok: false, status: 404 } : { ok: true, json: async () => ({ ...server }) }; },
     begin: t => { events.push('new stream ' + t); ctx.P.beginToken = {}; }
   });
@@ -89,6 +89,7 @@ for (const [why, options, to] of [
   const s = scene(options);
   s.ctx.seekTo(to); await settle();
   assert.deepEqual(s.events.filter(e => !/^move/.test(e)), ['new stream ' + to], why);
+  if (/^(the player can't|nor)/.test(why)) assert.equal(s.asked.length, 0, why + ': no need to wait for the server\'s answer');
 }
 {
   const s = scene({ seekable: [[0, Infinity]] });
