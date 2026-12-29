@@ -87,6 +87,7 @@ Is(taken == 5, "asked for all at once");
 // The conversion of a viewer's next episode, made before this one ends: others come first.
 slots = new Conversions(time);
 Is(slots.TakeNext("a", 1) is { } alone && slots.IsFull("b", 1) && !slots.IsFull("a", 1), "one place, and the viewer's own conversion is done: theirs");
+Is(slots.TakeNext("a", 1) != null, "also when it's made anew (another quality)");
 slots = new Conversions(time);
 a = slots.Take("a", 1);
 Is(slots.TakeNext("a", 1) == null && slots.TakeNext("a", 2) == null, "never the last place while their own still runs");
@@ -204,7 +205,7 @@ Console.WriteLine("PASS what an iPhone is told");
 
 // The next episode's stream, made while this one still plays, and taken over by the page's own start of it.
 string ffmpeg = Path.Combine(Path.GetTempPath(), "ffmpeg-" + Guid.NewGuid().ToString("N"));
-File.WriteAllText(ffmpeg, $"#!/bin/sh\nsleep 1\ncat '{Path.Combine(AppContext.BaseDirectory, "high-tier.mp4")}'\n");
+File.WriteAllText(ffmpeg, $"#!/bin/sh\nsleep 1\n[ -e '{ffmpeg}.broken' ] && exit 1\necho >> '{ffmpeg}.ran'\ncat '{Path.Combine(AppContext.BaseDirectory, "high-tier.mp4")}'\n");
 if (!OperatingSystem.IsWindows())
 {
     File.SetUnixFileMode(ffmpeg, UnixFileMode.UserRead | UnixFileMode.UserExecute);
@@ -241,6 +242,9 @@ using (var sources = new SourceCache(tickets, NullLogger<SourceCache>.Instance))
     Is(await Play(two, quality: 720) == ahead && clock.ElapsedMilliseconds < 500, "the page's own start gets it, at once");
     Is(await Soon(() => media.Hls(playing) == null) && media.Hls(ahead) != null, "in place of the last one");
     Is((await media.WaitForSessionAsync("p", two.Id, 0, CancellationToken.None))?.Id == ahead, "its subtitles are found");
+    string after = (await Play(Episode(2 + 8), next: true))!;
+    await Task.Delay(300);
+    Is(media.Hls(ahead) != null && media.Hls(after) != null, "the one after it is made beside it");
     string moved = (await Play(two, at: 60, quality: 720))!;
     Is(moved != ahead && await Soon(() => media.Hls(ahead) == null), "a jump replaces it like any other");
 
@@ -259,7 +263,11 @@ using (var sources = new SourceCache(tickets, NullLogger<SourceCache>.Instance))
     ahead = (await Play(Episode(4), next: true))!;
     Is(await Soon(() => media.Hls(replaced) == null) && media.Hls(ahead) != null, "a page has one at a time");
     media.StopHls(ahead);
-    Is(await Soon(() => media.Hls(ahead) == null) && await Play(Episode(4)) is { } anew && anew != ahead, "one that was stopped isn't handed out");
+    Is(await Play(Episode(4)) is { } anew && anew != ahead, "one that was stopped isn't handed out");
+    File.WriteAllText(ffmpeg + ".broken", "");
+    Is(await Play(Episode(11), next: true) == null, "it can't be made");
+    File.Delete(ffmpeg + ".broken");
+    Is(await Play(Episode(11)) != null, "played: tried again");
 
     // Pressed while it's still being made.
     using (var asked = new CancellationTokenSource())
@@ -271,13 +279,17 @@ using (var sources = new SourceCache(tickets, NullLogger<SourceCache>.Instance))
         try { await making; } catch (OperationCanceledException) { }
     }
 
-    using (var asked = new CancellationTokenSource())
+    // Given up before anyone wanted it (the page was closed): ffmpeg is stopped, for a next episode or any other start.
+    foreach (bool next in new[] { true, false })
     {
-        Task<string?> making = Play(Episode(6), next: true, ct: asked.Token);
+        using var asked = new CancellationTokenSource();
+        Task<string?> making = Play(Episode(6), next, ct: asked.Token);
+        await Task.Delay(200);
+        File.Delete(ffmpeg + ".ran");
         asked.Cancel();
         try { await making; } catch (OperationCanceledException) { }
-        clock.Restart();
-        Is(await Play(Episode(6)) != null && clock.ElapsedMilliseconds > 800, "given up before anyone wanted it: made anew");
+        await Task.Delay(1500);
+        Is(!File.Exists(ffmpeg + ".ran"), "nobody waits for it: stopped");
     }
 
     ahead = (await Play(Episode(7), next: true))!;
@@ -289,6 +301,7 @@ using (var sources = new SourceCache(tickets, NullLogger<SourceCache>.Instance))
 }
 
 File.Delete(ffmpeg);
+File.Delete(ffmpeg + ".ran");
 Console.WriteLine("PASS the next episode's stream");
 
 // Fonts attached to a file, as they're sent.

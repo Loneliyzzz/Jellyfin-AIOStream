@@ -120,6 +120,7 @@ for (const [what, options, meta, change] of [
   change(s);
   await s.pass(2000);
   assert.deepEqual(s.calls.probes, [], what);
+  assert.deepEqual(s.calls.searches, [], what + ': nor looked for');
 }
 {
   const s = scene({ watch: { tt1: { pos: 5000, played: true } } });
@@ -176,6 +177,42 @@ for (const [what, options, change] of [
   await s.watchUntil(170);
   await s.at(170, 4);
   assert.equal(s.ahead().length, 1, 'watched before: it starts at its beginning');
+}
+// The very request that playing it makes, whatever that depends on.
+for (const [what, options, asked] of [
+  ['a file this device could play, but whose link the page doesn\'t have', { files: { 't-show:2': { ...film(), container: 'mov,mp4' } } }, { vt: '0' }],
+  ['a limit on the server\'s upload', { config: { proxy: true, maxBitrate: 20e6 } }, { vt: '0', b: '20000000' }],
+  ['a file over it', { config: { proxy: true, maxBitrate: 4e6 } }, { vt: '1', b: '4000000' }],
+  ['no converting allowed', { config: { transcode: false }, files: { 't-show:2': film(8e6, 'vp9') } }, { vt: '0' }]
+]) {
+  const s = scene(options);
+  await s.watchUntil(170);
+  await s.at(170, 4);
+  assert.deepEqual(s.ahead(), [{ ticket: 't-show:2', next: true, t: '0.000', a: '0', ...asked }], what);
+  const made = s.server.ahead.id;
+  await s.next();
+  assert.ok(s.calls.played.at(-1).includes(made), what);
+}
+{
+  const s = scene({ files: { 't-show:2': { ...film(), container: 'mov,mp4' } }, sources: id => [{ ticket: 't-' + id, filename: id + '.mp4', url: 'https://debrid/' + id }] });
+  await s.watchUntil(170);
+  await s.at(170, 8);
+  assert.deepEqual(s.ahead(), [], 'one the device plays from the debrid service itself needs nothing from the server');
+  let worked = 0;
+  s.ctx.chooseAudio = () => { worked++; return 0; };
+  await s.at(160, 9);
+  assert.ok(worked <= 4, 'worked out every few seconds, not at every tick: ' + worked);
+}
+// Left before it began to play.
+for (const leave of [s => s.ctx.closePlayer(), s => s.ctx.play({ ...s.ctx.baseInfo(movie), videoId: '', streamId: 'tt1' })]) {
+  const s = scene();
+  await s.watchUntil(170);
+  await s.at(170, 4);
+  const made = s.server.ahead.id;
+  s.ctx.playEpisode(show.videos[1]);
+  leave(s);
+  await settle();
+  assert.ok(s.calls.stopped.includes(made));
 }
 // Left without the next one: nothing stays behind.
 {

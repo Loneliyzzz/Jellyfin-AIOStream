@@ -531,17 +531,19 @@ public sealed class MediaTools
     {
         Task<bool> ready = session.Hls!.Ready;
         object mine = session.WaitedForBy = new object();
-
-        // The page gave up waiting: nobody will play it. (Unless it was made ahead, and another request waits for it now.)
-        using (ct.Register(() =>
+        try
         {
-            if (!ready.IsCompleted && session.WaitedForBy == mine)
+            return await ready.WaitAsync(ct).ConfigureAwait(false) ? session.Id : null;
+        }
+        catch (OperationCanceledException)
+        {
+            // The page gave up waiting: nobody will play it. (Unless it was made ahead, and another request waits for it now.)
+            if (session.WaitedForBy == mine)
             {
                 session.Cancel();
             }
-        }))
-        {
-            return await ready.WaitAsync(ct).ConfigureAwait(false) ? session.Id : null;
+
+            throw;
         }
     }
 

@@ -107,12 +107,12 @@ assert.equal(downloads, 1);
   include('function driveAss(');
   let clock = 0;
   /** Draws in `seconds`, on a 60 Hz screen, from second `from` of the video. `reports`: ms between the frames it reports. */
-  const draws = ({ lines = [[0, 60000, '']], fps = 24000 / 1001, reports = 0, from = 5, seconds = 10, video = {}, busy = false, drawing = true, x = null, slow = 0 } = {}) => {
+  const draws = ({ lines = [[0, 60000, '']], fps = 24000 / 1001, reports = 0, from = 5, seconds = 10, video = {}, busy = false, drawing = true, x = null, slow = 0, offset = 0 } = {}) => {
     const drawn = [];
     let done = 0;
     x = ctx.ix = x || { all: lines, layerReady: true, drawing, driven: 0, layer: { manualRender: async f => { drawn.push(f.mediaTime); done = clock + slow; } } };
     Object.assign(ctx, { performance: { now: () => clock }, video: { paused: false, videoWidth: 1920, videoHeight: 1080, currentTime: from, ...video } });
-    Object.assign(ctx.P, { offset: 0, probe: { video: { frameRate: fps } } });
+    Object.assign(ctx.P, { offset, probe: { video: { frameRate: fps } } });
     const begun = clock;
     let reported = clock;
     while (clock < begun + seconds * 1000) {
@@ -139,6 +139,8 @@ assert.equal(downloads, 1);
   near(draws({ slow: 60 }).rate, 15, 'one that takes long to draw isn\'t asked for more than it can do');
   // Nothing on screen, nothing to draw: but a line that ends has to go, and one that starts to show at once.
   assert.equal(draws({ lines: [] }).drawn.length, 0);
+  near(draws({ lines: [[605000, 60000, '']], offset: 600 }).rate, 24, 'a repackaged stream begins somewhere in the file');
+  assert.equal(draws({ lines: [[5000, 60000, '']], offset: 600 }).drawn.length, 0);
   const one = draws({ lines: [[7000, 2000, '']] });
   assert.ok(one.drawn[0] >= 7 && one.drawn[0] < 7.06, 'on time: ' + one.drawn[0]);
   assert.ok(one.drawn.at(-1) >= 9 && one.drawn.at(-1) < 9.1, 'and off again: ' + one.drawn.at(-1));
