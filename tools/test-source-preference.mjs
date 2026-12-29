@@ -189,10 +189,10 @@ const rows = html => [...html.matchAll(/data-(?:i|src)="(\d+)"/g)].map(m => list
   const clips = async (names, type) => Array.from(await load(names, type)).filter(x => x.clip).map(x => x.filename);
   const episode = '[sam] Hunter x Hunter (2011) - 002v2 [BD 1080p FLAC] [EFECE313].mkv', nced = '[sam] Hunter x Hunter (2011) - NCED 02 [BD 1080p FLAC] [67E12FB2].mkv';
   const others = [episode, 'Show - 02.mkv', 'Show.S01E02.mkv', 'Show 1x02.mkv', 'c.mkv', 'd.mkv', 'e.mkv', 'f.mkv', 'g.mkv'];
-  for (const name of [nced, 'Show_NCOP1v2_[BD].mkv', 'Show.NCED.mkv', 'show ncop01.mkv', 'Show - Creditless Ending 2.mkv', 'Show - Textless Opening.mkv', 'Show - Clean Opening.mkv', 'Show/Extras/Show NCOP.mkv']) {
+  for (const name of [nced, 'Show_NCOP1v2_[BD].mkv', 'Show.NCED.mkv', 'show ncop01.mkv', 'Show - Creditless Ending 2.mkv', 'Show - Textless Opening.mkv', 'Show - Clean Opening.mkv', 'Show/Extras/Show NCOP.mkv', 'Show NCOPv2 [BD].mkv', 'Show - NC OP1.mkv', 'Show - Clean OP.mkv', 'Show - Non-Credit OP.mkv', 'Show S00E03 NCED.mkv']) {
     assert.deepEqual(await clips([...others, name]), [name], name);
   }
-  for (const name of ['Show (BD) [NCOP+NCED]/Show - 02.mkv', 'Show S01 + NCOP + NCED.mkv', 'Vincent.S01E02.mkv', 'Dance.Danced.mkv', 'The.Menu.2022.mkv', 'Show - Ending.mkv', 'Clean.Slate.mkv']) {
+  for (const name of ['Show (BD) [NCOP+NCED]/Show - 02.mkv', 'Show S01 + NCOP + NCED.mkv', 'Vincent.S01E02.mkv', 'Dance.Danced.mkv', 'The.Menu.2022.mkv', 'Show - Ending.mkv', 'Clean.Slate.mkv', 'Show S01E05 [BD][NCED].mkv', 'Show - S01E02 + NCOP.mkv', 'Show 1x02 NCOP.mkv', 'Film.2019.Textless.2160p.mkv', 'Clean.Operation.mkv', 'NC.Edwards.mkv']) {
     assert.deepEqual(await clips([...others, name]), [], name);
   }
   assert.deepEqual(await clips([...others, s('', 1, { filename: null, name: 'Show NCED' })]), [], 'only a file\'s own name counts');

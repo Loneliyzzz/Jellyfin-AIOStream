@@ -42,6 +42,14 @@ foreach (string? type in new[] { null, "nvenc", "qsv", "vaapi", "amf", "videotoo
 
 Console.WriteLine("PASS HDR to SDR");
 
+// How much of a file each track takes: MP4 says so itself, MKV in tags its muxer adds.
+static long Rate(string json) => MediaTools.TrackBitrate((System.Text.Json.Nodes.JsonObject)System.Text.Json.Nodes.JsonNode.Parse(json)!);
+Is(Rate("""{"bit_rate":"5000000","tags":{"BPS":"1"}}""") == 5_000_000, "its own");
+Is(Rate("""{"tags":{"language":"jpn","BPS":"1750123"}}""") == 1_750_123, "a tag");
+Is(Rate("""{"bit_rate":"N/A","tags":{"BPS-eng":"640000"}}""") == 640_000, "an older muxer's tag");
+Is(Rate("""{"tags":{"BPS":"x"}}""") == 0 && Rate("{}") == 0 && Rate("""{"bit_rate":"-5"}""") == 0, "unknown");
+Console.WriteLine("PASS track bitrates");
+
 // How many videos are converted at once.
 var time = new TestTime();
 var slots = new Conversions(time);

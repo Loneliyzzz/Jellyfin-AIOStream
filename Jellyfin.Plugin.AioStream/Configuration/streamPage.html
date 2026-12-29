@@ -4336,9 +4336,11 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
   /** Whether a file is an opening or ending without credits (NCOP, NCED): Blu-rays have them beside the episodes. */
   function isClip(s) {
     var name = String(s.filename || '').split(/[\\/]/).pop();
-    var op = /(^|[^a-z])ncop(?![a-z])/i.test(name), ed = /(^|[^a-z])nced(?![a-z])/i.test(name);
+    // An episode that says what else its release has ("S01E02 + NCOP"). Specials (S00) can be clips.
+    if (/(^|[^a-z0-9])(s0*[1-9]\d*[ ._-]?e|[1-9]\d*x)\d+/i.test(name)) return false;
+    var op = /(^|[^a-z])nc[ ._-]?op(?=v?\d|[^a-z]|$)/i.test(name), ed = /(^|[^a-z])nc[ ._-]?ed(?=v?\d|[^a-z]|$)/i.test(name);
     // With both it's a whole season's name ("Show + NCOP + NCED").
-    return op !== ed || (!op && /(^|[^a-z])((credit|text)less|clean[ ._-]+(opening|ending))(?![a-z])/i.test(name));
+    return op !== ed || (!op && /(^|[^a-z])(creditless|(clean|textless|non[ ._-]?credit(ed|s)?)[ ._-]+(op|ed|opening|ending)(?=v?\d|[^a-z]|$))/i.test(name));
   }
   /** Labels the clips some addons list for an episode. When most are clips, a clip is what was asked for. */
   function markClips(streams, type) {
@@ -4777,17 +4779,19 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
 
   // ---- the Auto quality: decided once, as a video starts, from how fast the server reaches this device
   // The server can't tell by itself: a proxy or tunnel in between takes data faster than the device gets it.
-  var SPEED_KEY = 'aioStream.speed', SPEED_FOR = 10 * 60000;
-  var FITS = 0.7;   // a video may take this much of the connection: files have busier parts, and connections worse moments
-  /** The speed measured on this network a short while ago, in bits per second, or 0. */
-  function knownSpeed() {
+  var SPEED_KEY = 'aioStream.speed', SPEED_FOR = 10 * 60000, SPEED_AT_MOST = 60 * 60000;
+  // How much of the connection a video may take: files have busier parts, and connections worse moments. What's converted
+  // may take less, so that it also starts soon; a file as it is gets a little more, since converting it costs picture.
+  var FITS = 0.7, FITS_AS_IS = 0.8;
+  /** The speed measured on this network no longer than `within` ago, in bits per second, or 0. */
+  function knownSpeed(within) {
     try {
       var saved = JSON.parse(localStorage.getItem(SPEED_KEY)), age = Date.now() - saved.at;
-      return saved.network === (CONFIG.network || '') && age >= 0 && age < SPEED_FOR && saved.speed > 0 ? +saved.speed : 0;
+      return saved.network === (CONFIG.network || '') && age >= 0 && age < (within || SPEED_FOR) && saved.speed > 0 ? +saved.speed : 0;
     } catch (e) { return 0; }
   }
-  function rememberSpeed(speed) {
-    try { localStorage.setItem(SPEED_KEY, JSON.stringify({ network: CONFIG.network || '', at: Date.now(), speed: Math.round(speed) })); } catch (e) { /* ignore */ }
+  function rememberSpeed(speed, network) {
+    try { localStorage.setItem(SPEED_KEY, JSON.stringify({ network: (network == null ? CONFIG.network : network) || '', at: Date.now(), speed: Math.round(speed) })); } catch (e) { /* ignore */ }
   }
   /**
    * Downloads random data for two seconds (12 MB at most) and gives its speed in bits per second; 0 when that can't be
@@ -4797,7 +4801,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
   function measureSpeed() {
     return new Promise(function (done) {
       var asked = Date.now(), ctl = new AbortController(), marks = [], bytes = 0, over = false;
-      var timer = setTimeout(function () { finish(false); }, 5000);
+      var timer = setTimeout(function () { finish(false); }, 3000);
       function finish(all) {
         if (over) return;
         over = true;
@@ -4825,40 +4829,68 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
       }).catch(function () { finish(false); });
     });
   }
-  /** Finds the speed for what's playing (P.speed): the one known for this network, else measured. */
-  function askSpeed() {
-    var player = P, known = knownSpeed();
+  var measuring = null;
+  /** Measures and keeps the speed: once, however many ask meanwhile (two at a time would each get half). */
+  function measureOnce() {
+    var network = CONFIG.network || '';
+    return measuring = measuring || measureSpeed().then(function (speed) {
+      measuring = null;
+      if (speed) rememberSpeed(speed, network);
+      log('connection: ' + (speed ? 'about ' + mbps(speed) : 'its speed couldn\'t be measured'));
+      return speed;
+    });
+  }
+  /**
+   * Finds the speed for what's playing (P.speed): the one known for this network, else measured. `hurry`: the video could
+   * start right away, so an older measurement will do.
+   */
+  function askSpeed(hurry) {
+    var player = P, known = knownSpeed() || (hurry ? knownSpeed(SPEED_AT_MOST) : 0);
+    P.asked = true;
     if (P.speed) return Promise.resolve();
     if (known) {
       P.speed = known;
-      log('connection: about ' + mbps(known) + ', as measured a short while ago');
+      log('connection: about ' + mbps(known) + ', as measured before');
       return Promise.resolve();
     }
-    return P.measuring = P.measuring || measureSpeed().then(function (speed) {
-      player.measuring = null;
-      player.speed = speed;
-      if (speed) rememberSpeed(speed);
-      log('connection: ' + (speed ? 'about ' + mbps(speed) : 'its speed couldn\'t be measured'));
-    });
+    return measureOnce().then(function (speed) { player.speed = player.speed || speed; });
   }
-  /** What a plan takes, in bits per second (0: unknown). Converted without a limit it's what the server aims for. */
+  /**
+   * For the next episode, which is ready to start at once: measures the connection as this one ends, when the rest of it
+   * has loaded and nothing else is loading.
+   */
+  function measureForNext() {
+    if (!P || !P.prepared || P.measured || !autoQuality() || knownSpeed()) return;
+    var dur = totalDuration();
+    if (!dur || (P.mode === 'direct' ? 0 : P.offset) + bufferedEnd() < dur - 2) return;
+    P.measured = true;
+    measureOnce();
+  }
+  /**
+   * What a plan takes, in bits per second (0: unknown). Converted without a limit it's what the server aims for; repackaged
+   * it's the video and one audio track, as far as the file says what each takes.
+   */
   function planBitrate(plan, probe) {
-    var own = (probe && probe.bitrate) || 0;
-    return plan.mode === 'transcode' ? plan.bitrate || Math.min(own || 8e6, 8e6) : own;
+    var own = (probe && probe.bitrate) || 0, video = (probe && probe.video && probe.video.bitrate) || 0;
+    if (plan.mode === 'transcode') return plan.bitrate || Math.min(own || 8e6, 8e6);
+    if (plan.mode !== 'remux' || !own) return own;
+    var audio = (probe.audio || []).reduce(function (sum, a) { return sum + (a.bitrate || 0); }, 0);
+    var rest = video || (audio && audio < own ? own - audio : 0);
+    return rest ? Math.min(own, rest + 192e3) : own;
   }
   /** The qualities Auto could pick instead of `plan`. Not for files the browser loads from the debrid service itself. */
   function autoOptions(plan, probe) {
     var rate = planBitrate(plan, probe);
-    if (plan.mode === 'direct' && !CONFIG.proxy) return [];
+    if (plan.mode === 'direct' && !CONFIG.proxy && P.stream.url) return [];
     // Converting for the connection has to save something worth it; what's converted anyway can as well fit.
     return qualityOptions(probe, true).filter(function (q) { return plan.mode === 'transcode' ? q.bitrate < rate : q.bitrate <= rate * 0.7; });
   }
   /** `plan`, or converting to what the connection takes when that's too much for it, in Auto. */
   function fitted(plan, probe) {
     if (!P || P.noQuality || !autoQuality()) return plan;
-    var options = autoOptions(plan, probe), fits = P.speed * FITS, pick = null;
+    var options = autoOptions(plan, probe), fits = P.speed * FITS, most = plan.mode === 'transcode' ? fits : P.speed * FITS_AS_IS, pick = null;
     if (P.slower) pick = qualityOptions(probe).filter(function (q) { return q.height === P.slower; })[0];
-    else if (P.speed && planBitrate(plan, probe) > fits) pick = options.filter(function (q) { return q.bitrate <= fits; })[0] || options[options.length - 1];
+    else if (P.speed && planBitrate(plan, probe) > most) pick = options.filter(function (q) { return q.bitrate <= fits; })[0] || options[options.length - 1];
     return pick ? { mode: 'transcode', quality: pick.height, bitrate: pick.bitrate, auto: true } : plan;
   }
   /** Whether Auto has to know the connection's speed for a file; when its details aren't known, it may. */
@@ -5109,6 +5141,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     P.switchedFrom = null;
     P.noQuality = P.lost = false;
     P.slower = 0;
+    P.asked = P.waiting = false;
     P.qualityWorked = P.reconnects = 0;
     P.worked = P.cutAt = null;
     if (!keepTracks) { P.audioIndex = null; P.subSel = null; P.cues = []; renderSubs(true); stopExtraction(); stopIndexed(); pgsStop(); }
@@ -5137,7 +5170,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     // For Auto, how fast the connection is, measured meanwhile. Not while the browser loads the file itself: each would
     // slow the other down.
     var speedP = early ? null : P.where.then(function () {
-      return P && P.seq === my && P.stream === s && needsSpeed(s.__probe, s.filename) ? askSpeed() : null;
+      return P && P.seq === my && P.stream === s && needsSpeed(s.__probe, s.filename) ? askSpeed(!!s.__probe) : null;
     });
     // Until the file info is in, which subtitles to show isn't known (see subtitleState).
     P.probing = true;
@@ -5174,22 +5207,40 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
       if (!keepTracks) autoSubtitles();
       if (sheetEl && sheetEl.__redraw) sheetEl.__redraw();
       if (early) {
+        if (P.waiting) { P.waiting = false; return begin(P.pendingSeek != null ? P.pendingSeek : at); }
         if (P.mode !== 'direct' || P.tries.direct) return; // already fell back on its own
         var plan = planFor(P.probe, s.filename, P.audioIndex);
         if (plan.mode === 'direct') { P.plan = plan; return; }
         log('switching to ' + plan.mode + ' now that the file info is in');
-        var from = P.gotData ? absTime() : at, token = P.beginToken;
-        if (P.speed || !needsSpeed(P.probe, s.filename)) return begin(from, plan);
-        clearTimeout(watchdog);
-        video.removeAttribute('src');
-        video.load();
-        setStatus('Starting stream…', true);
-        return askSpeed().then(function () { if (P && P.seq === my && P.stream === s && P.beginToken === token) begin(from); });
+        return begin(P.gotData ? absTime() : at);
       }
       begin(at);
     });
   }
-  /** Picks the play method for the current stream/audio and loads it at time at. */
+  /** Empties the player, so that what it was loading doesn't share the connection with what comes next. */
+  function stopLoading() {
+    clearTimeout(watchdog);
+    clearStall();
+    video.removeAttribute('src');
+    try { video.load(); } catch (e) { /* ignore */ }
+  }
+  /** Auto can't start this without knowing the connection's speed: finds that out, then starts. */
+  function speedFirst(at, plan) {
+    var player = P, stream = P.stream;
+    cancelStart();
+    var mine = P.beginToken = {};
+    P.starting = true;
+    P.pendingSeek = at;
+    P.plan = { mode: plan.mode, bitrate: plan.bitrate, fit: true };
+    // What plays well stays on meanwhile; what's only loading would slow the measurement down.
+    if (P.bufferingSince || (P.mode === 'direct' && video.networkState === 2)) stopLoading();
+    setStatus('Checking your connection…', true);
+    askSpeed().then(function () { if (P === player && P.stream === stream && P.beginToken === mine) begin(at, P.plan); });
+  }
+  /**
+   * Picks the play method for the current stream/audio and loads it at time at. `forced`: this way instead; with `fit`,
+   * still in a size that fits the connection (Auto).
+   */
   function begin(at, forced) {
     P.retry = null; // this start replaces a restart waiting after an early end
     var plan = forced || planFor(P.probe, P.stream.filename, P.audioIndex);
@@ -5198,7 +5249,12 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     if (plan.mode !== 'direct' && !CONFIG.remux) plan = { mode: 'direct', unsupported: true };
     if (plan.mode === 'transcode' && !CONFIG.transcode) plan = { mode: 'remux', risky: true };
     if (plan.mode === 'direct' && !CONFIG.proxy && !P.stream.url) plan = { mode: 'remux' };
+    if (!forced || forced.fit) {
+      if (!P.speed && (!P.asked || measuring) && !P.noQuality && !P.slower && autoQuality() && autoOptions(plan, P.probe).length) return speedFirst(at, plan);
+      plan = fitted(plan, P.probe);
+    }
     P.plan = plan;
+    P.starting = true; // until setSource
     if (plan.auto) log('auto quality: ' + plan.quality + 'p at ' + mbps(plan.bitrate) + ' (the file takes ' + mbps(P.probe.bitrate || 0) + (P.speed ? ', about ' + mbps(P.speed) + ' arrives' : '') + ')');
     cancelStart();
     var mine = P.beginToken = {};
@@ -5258,6 +5314,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     log('the server is converting for as many viewers as it may');
     if (plan.quality) {
       P.noQuality = true;
+      P.busyThen = true; // it may have room again by the time the original turns out too slow
       toast('The server is busy converting for others, so the original is playing.');
       return begin(at);
     }
@@ -5385,6 +5442,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     clearTimeout(resumeTimer);
     P.mode = mode;
     P.offset = offset || 0;
+    P.starting = false;
     P.seekWait = null;
     P.pendingSeek = mode === 'direct' && seekTo > 0 ? seekTo : null;
     P.loadStarted = Date.now();
@@ -5505,8 +5563,17 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     var plan = P.plan || { mode: 'direct' };
     P.lost = !!stopped; // until something plays: an error meanwhile is the connection's too
     P.tries[plan.mode] = true;
-    if (CONFIG.remux && plan.mode === 'direct' && !P.tries.remux && remuxable(P.probe)) return begin(at, { mode: 'remux' });
-    if (!stopped && CONFIG.transcode && !P.tries.transcode && plan.mode !== 'transcode') return begin(at, fitted({ mode: 'transcode' }, P.probe));
+    // The browser can't play the file itself, and what Auto makes of it depends on its details, which are on their way.
+    if (plan.early && P.probing && !P.waiting && autoQuality()) {
+      P.waiting = true;
+      video.removeAttribute('src');
+      setStatus('Reading file info…', true);
+      askSpeed();
+      return;
+    }
+    P.waiting = false;
+    if (CONFIG.remux && plan.mode === 'direct' && !P.tries.remux && remuxable(P.probe)) return begin(at, { mode: 'remux', fit: true });
+    if (!stopped && CONFIG.transcode && !P.tries.transcode && plan.mode !== 'transcode') return begin(at, { mode: 'transcode', fit: true });
     // Converting to the quality picked failed: the original, with all its own steps still to try. Not when it played
     // and then stopped coming: the original is larger still. Nor when the original was tried first (Auto).
     if (plan.quality && !(stopped && P.qualityWorked === plan.quality) && !(plan.auto && P.tries.remux)) {
@@ -5750,7 +5817,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
   }
   function hideOffer() { playerEl.querySelectorAll('.slowOffer').forEach(function (n) { n.remove(); }); }
   function offerSlow() {
-    if (P.offerOff || P.noQuality || playerEl.querySelector('.slowOffer, .upNext, .errorPanel')) return;
+    if (P.offerOff || (P.noQuality && !P.busyThen) || playerEl.querySelector('.slowOffer, .upNext, .errorPanel')) return;
     var q = suggestQuality();
     if (!q) return;
     log('slow connection: offering ' + q.height + 'p' + (connectionSpeed() ? ', about ' + mbps(connectionSpeed()) + ' is arriving' : ''));
@@ -5769,6 +5836,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
         // Auto stays the choice: this video goes lower, and the next one starts from what was seen here.
         rememberSpeed(P.speed = Math.min(connectionSpeed() || Infinity, Math.ceil(q.bitrate / FITS)));
         P.slower = q.height;
+        P.busyThen = false;
         switchQuality(q.height);
       }
     });
@@ -5837,6 +5905,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     // Stay below the achievement tracker's 15-second seek cutoff at faster playback speeds.
     if (Date.now() - P.lastReport > (P.tracking ? 4000 : 10000)) reportPlayback('Progress');
     checkSubtitles();
+    measureForNext();
     if (P.nextEp && totalDuration() && totalDuration() - absTime() < 1 && !P.upNextShown) showUpNext();
     prepareNext();
   });
@@ -6044,7 +6113,9 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     P.heldAt = null; // the viewer's own jump, not the player's (see the timeupdate handler)
     var dur = totalDuration();
     t = Math.max(0, dur ? Math.min(t, dur - 2) : t);
-    if (P.mode === 'direct') {
+    // Another start on its way (another audio track, a quality), or one waiting to reconnect, replaces what's loaded here.
+    var leaving = P.starting || P.retry;
+    if (P.mode === 'direct' && !leaving) {
       try { video.currentTime = t; } catch (e) { /* ignore */ }
       if (P.subSel && P.subSel.kind === 'embedded') ensureExtraction(t);
       updateSlider();
@@ -6057,10 +6128,11 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     video.pause();
     var rel = t - P.offset;
     // Once a restart is underway the server may already have retired this buffer's stream.
-    if (P.seekWait !== 'restart' && rel >= 0) {
+    if (P.seekWait !== 'restart' && !leaving && rel >= 0) {
       for (var i = 0; i < video.buffered.length; i++) {
         if (rel >= video.buffered.start(i) && rel <= video.buffered.end(i) - 1) {
           P.seekWait = 'buffer';
+          if (P.jump) setStatus('', false);
           P.jump = P.pendingSeek = null;
           video.currentTime = rel;
           updateSlider();
@@ -6115,8 +6187,8 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
           if (!current() || P.seekWait !== 'buffer') return;
           ask().then(function (now) {
             if (!current() || P.seekWait !== 'buffer') return;
-            var coming = now && (now.sending || now.segments > j.segments);
-            if (coming && Date.now() - moved < 20000) return look();
+            var longest = !now ? 0 : now.sending ? 60000 : now.segments > j.segments ? 20000 : 0;
+            if (Date.now() - moved < longest) return look();
             log('the jump to ' + t.toFixed(1) + ' s didn\'t get there in ' + ((Date.now() - moved) / 1000).toFixed(0) + ' s; starting a new stream');
             restartAt(t);
           });
@@ -6804,9 +6876,14 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
   /** Auto was picked while something plays: that changes to what fits, unless it's the original and plays well. */
   function pickAuto() {
     if (!P || !P.stream) return;
-    var player = P, stream = P.stream, now = (P.plan && P.plan.quality) || 0;
+    var player = P, stream = P.stream, now = (P.plan && P.plan.quality) || 0, seen = connectionSpeed();
     P.noQuality = false;
-    if (!now && P.gotData && !P.bufferingSince && !(P.rebuffers || []).length && !playerEl.querySelector('.errorPanel')) return;
+    if (!now && !playerEl.querySelector('.errorPanel') && ((P.gotData && !P.bufferingSince && !(P.rebuffers || []).length) ||
+      !autoOptions(plainPlan(P.probe, stream.filename, P.audioIndex), P.probe).length)) return;
+    P.speed = 0;
+    P.asked = false;
+    if (seen && !knownSpeed()) rememberSpeed(seen); // it ran dry, so that's all the connection takes
+    if (P.bufferingSince && !knownSpeed()) return begin(P.pendingSeek != null ? P.pendingSeek : absTime());
     askSpeed().then(function () {
       if (P !== player || P.stream !== stream || !P.speed || !autoQuality()) return;
       switchQuality(planFor(P.probe, stream.filename, P.audioIndex).quality || 0);

@@ -1550,6 +1550,21 @@ public sealed class MediaTools
         return profile.Contains("10", StringComparison.Ordinal) ? 10 : 8;
     }
 
+    /// <summary>What a track takes, in bits per second (0: unknown). MKV has it only in tags, which its usual muxer adds ("BPS", formerly "BPS-eng").</summary>
+    public static long TrackBitrate(JsonObject stream)
+    {
+        IEnumerable<string?> found = (stream["tags"] as JsonObject ?? []).Where(t => t.Key == "BPS" || t.Key.StartsWith("BPS-", StringComparison.Ordinal)).Select(t => t.Value?.ToString());
+        foreach (string? text in found.Prepend(stream["bit_rate"]?.ToString()))
+        {
+            if (long.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out long rate) && rate > 0)
+            {
+                return rate;
+            }
+        }
+
+        return 0;
+    }
+
     /// <summary>ffprobe JSON down to what the player decides with.</summary>
     private static JsonObject? Normalise(JsonObject? root)
     {
@@ -1613,6 +1628,7 @@ public sealed class MediaTools
                         ["width"] = stream["width"]?.GetValue<int>() ?? 0,
                         ["height"] = stream["height"]?.GetValue<int>() ?? 0,
                         ["hdr"] = range.Length > 0,
+                        ["bitrate"] = TrackBitrate(stream),
                     };
                     break;
                 }
@@ -1623,6 +1639,7 @@ public sealed class MediaTools
                         ["codec"] = codec,
                         ["profile"] = stream["profile"]?.GetValue<string>() ?? string.Empty,
                         ["channels"] = stream["channels"]?.GetValue<int>() ?? 0,
+                        ["bitrate"] = TrackBitrate(stream),
                         ["lang"] = lang,
                         ["title"] = title,
                         ["isDefault"] = isDefault,

@@ -127,7 +127,26 @@ for (const loading of [{ sending: true }, { segments: 5 }]) {
   s.ctx.seekTo(160); await settle();
   s.server.sending = true;
   await s.pass(30);
+  assert.deepEqual(s.events, ['move 60'], 'a large part on a slow line: what has come would be lost');
+  await s.pass(40);
   assert.deepEqual(s.events, ['move 60', 'new stream 160'], 'not for ever');
+}
+{
+  const s = scene();
+  s.ctx.seekTo(160); await settle();
+  s.server.segments = 5;
+  await s.pass(30);
+  assert.deepEqual(s.events, ['move 60', 'new stream 160'], 'asked for, but nothing is on its way any more');
+}
+// While another start is on its way (another audio track, a quality) or waits to reconnect, the stream playing is about
+// to go: the jump has to go to the new one, wherever it is.
+for (const waiting of [{ starting: true }, { retry: {} }]) {
+  for (const [mode, to] of [['remux', 160], ['remux', 115], ['direct', 15]]) {
+    const s = scene();
+    Object.assign(s.ctx.P, waiting, { mode, plan: { mode: 'transcode', quality: 480 } });
+    s.ctx.seekTo(to); await settle();
+    assert.deepEqual(s.events, ['new stream ' + to], JSON.stringify(waiting) + ' ' + mode + ' ' + to);
+  }
 }
 // Several jumps in a row: only the last counts.
 {
@@ -147,6 +166,7 @@ for (const loading of [{ sending: true }, { segments: 5 }]) {
   s.ctx.seekTo(160);
   s.ctx.seekTo(115);
   assert.equal(s.ctx.P.pendingSeek, null);
+  assert.equal(s.ctx.spinning, false);
   await settle();
   assert.deepEqual(s.events, ['move 15'], 'the answer for the first comes too late');
 }

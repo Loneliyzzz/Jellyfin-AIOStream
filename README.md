@@ -72,16 +72,17 @@ build of the Achievement Badges plugin is installed, playback counts there too; 
 | 360p | 0.8 Mbps |
 
 - **Auto** checks how fast the connection is as a video starts, while the file's details are read, and converts only
-  files that need more than 70% of it: to the largest size that fits, the file's own included (a 34 Mbps 1080p file becomes
-  1080p at 6 Mbps on a 9 Mbps connection). It doesn't change while a video plays. The check downloads random data from the
-  server for up to two seconds (12 MB at most) and counts for ten minutes on that network. Files the browser loads
-  straight from the debrid service (**Play through the server** off) don't use that connection, so Auto leaves them alone.
+  files that need more than 80% of it: to the largest size that takes up to 70%, the file's own included (a 34 Mbps 1080p
+  file becomes 1080p at 6 Mbps on a 9 Mbps connection). It doesn't change while a video plays. The check downloads random
+  data from the server for up to two seconds (12 MB at most) and counts for ten minutes on that network. It's done again
+  as an episode ends, so the next one needn't wait. Files the browser loads straight from the debrid service (**Play
+  through the server** off) don't use that connection, so Auto leaves them alone.
 - Away from home Auto is the default; at home, and when the server can't tell where a viewer is, Original is.
 - None takes more than the original does, or than a bitrate limit allows.
 - The choice is kept on the device, as a maximum: with 480p picked, a 1080p episode is converted to 480p and a
   480p one plays as is.
 - Home and away each keep their own, so a phone can use 480p on mobile data and the original on Wi-Fi. Until something
-  is picked away, it's what was picked at home, or Auto. A home reached through a tunnel or a public address looks like any other network:
+  is picked away, it's the smaller size picked at home, if any, or Auto. A home reached through a tunnel or a public address looks like any other network:
   **This is my home network**, at the bottom of the menu, tells the device it's home. Behind a reverse proxy this needs the
   viewer's address in `X-Forwarded-For`, `X-Real-IP` or `CF-Connecting-IP`, which most send; without it there's one
   quality for both.
