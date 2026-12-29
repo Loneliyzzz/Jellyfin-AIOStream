@@ -292,7 +292,19 @@ public sealed class MkvSubtitles : IDisposable
             task = file.Fonts ??= ReadFontsAsync(ticket, file);
         }
 
-        return await task.WaitAsync(ct).ConfigureAwait(false);
+        FontSet? fonts = await task.WaitAsync(ct).ConfigureAwait(false);
+        if (_fontIn.Count > 5000)
+        {
+            _fontIn.Clear();
+        }
+
+        // The file asked about last is the one playing: its fonts are at hand, another's with the same ones may not be.
+        foreach (string hash in fonts?.Hashes ?? [])
+        {
+            _fontIn[hash] = ticket;
+        }
+
+        return fonts;
     }
 
     /// <summary>A file each font seen is attached to, by the font's hash.</summary>
@@ -1137,12 +1149,6 @@ public sealed class MkvSubtitles : IDisposable
 
             byte[] data = b[dataAt..dataEnd];
             int at = set.Add(data);
-            if (_fontIn.Count > 5000)
-            {
-                _fontIn.Clear();
-            }
-
-            _fontIn[set.Hashes[at]] = ticket;
             foreach (FontNames.Face face in FontNames.Read(data))
             {
                 set.Faces.Add(new FontFace(at, face.Family, face.Names, face.Weight, face.Italic));

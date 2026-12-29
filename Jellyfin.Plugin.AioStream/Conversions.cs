@@ -99,15 +99,23 @@ public sealed class Conversions
         /// <summary>The viewer has taken some of it: they're watching.</summary>
         public void Touch() => Volatile.Write(ref _used, _owner._time.GetTimestamp());
 
-        /// <summary>The viewer has got to it: it's their one conversion now.</summary>
-        public void Watch()
+        /// <summary>
+        /// The viewer has got to it: it's their one conversion now. False when others have taken all the places meanwhile
+        /// (one that waits for long doesn't count).
+        /// </summary>
+        public bool Watch(int max)
         {
             lock (_owner._slots)
             {
-                IsNext = false;
-            }
+                if (_owner.IsFull(Player, max))
+                {
+                    return false;
+                }
 
-            Touch();
+                IsNext = false;
+                Touch();
+                return true;
+            }
         }
 
         public void Dispose()

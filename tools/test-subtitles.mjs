@@ -137,6 +137,34 @@ assert.equal(downloads, 1);
   assert.equal(draws({ busy: true }).drawn.length, 0, 'still drawing the last one');
   assert.equal(draws({ video: { videoWidth: 0 } }).drawn.length, 0, 'no picture yet');
   near(draws({ slow: 60 }).rate, 15, 'one that takes long to draw isn\'t asked for more than it can do');
+  // Reports that come rarely and late: what's drawn for them must not be older than what was drawn meanwhile.
+  include('function reportedFrame(');
+  {
+    const shown = [], due = [];
+    clock += 1000;
+    const x = ctx.ix = { all: [[0, 60000, '']], layerReady: true, drawing: true, driven: 0, layer: { busy: false, manualRender: async f => { shown.push(f.mediaTime); } } };
+    Object.assign(ctx, { video: { paused: false, videoWidth: 1920, videoHeight: 1080, currentTime: 5 } });
+    const begun = clock;
+    let last = clock;
+    const frame = report => { const f = ctx.reportedFrame(x, report); assert.equal(f.width, 1920); shown.push(f.mediaTime); };
+    while (clock < begun + 5000) {
+      clock += 1000 / 60;
+      ctx.video.currentTime = 5 + (clock - begun) / 1000;
+      if (clock - last >= 100) { last = clock; due.push({ at: clock + 150, mediaTime: ctx.video.currentTime, width: 1920 }); }
+      while (due.length && due[0].at <= clock) frame(due.shift());
+      ctx.driveAss();
+    }
+    assert.ok(shown.length > 90 && shown.every((t, i) => !i || t >= shown[i - 1]), 'time only goes forward');
+    // A jump back is not an old frame.
+    ctx.video.currentTime = 2;
+    frame({ mediaTime: 2, width: 1920 });
+    assert.equal(shown.at(-1), 2);
+    clock += 5000;
+    ctx.video.currentTime = 7.04;
+    frame({ mediaTime: 7, width: 1920 });
+    assert.equal(shown.at(-1), 7, 'one that\'s on time is taken as it is');
+    assert.equal(x.frameAt, clock, 'and noted, so that driveAss leaves it to the video');
+  }
   // Nothing on screen, nothing to draw: but a line that ends has to go, and one that starts to show at once.
   assert.equal(draws({ lines: [] }).drawn.length, 0);
   near(draws({ lines: [[605000, 60000, '']], offset: 600 }).rate, 24, 'a repackaged stream begins somewhere in the file');

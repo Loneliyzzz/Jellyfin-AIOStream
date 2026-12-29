@@ -128,6 +128,17 @@ for (const [what, options, meta, change] of [
   await s.pass(1000);
   assert.deepEqual(s.calls.probes, ['t-other@0'], 'watched: from the start; and under the ID its page finds sources with');
 }
+// A source the debrid service doesn't have yet isn't opened: that would make it download something only looked at.
+{
+  const s = scene({ sources: id => [{ ticket: 't-' + id, filename: id, cached: false }] });
+  s.ctx.preloadTitle(movie, 1);
+  s.ctx.preloadTitle(show, 1);
+  await s.pass(2000);
+  assert.deepEqual(s.calls.probes, []);
+  await s.watchUntil(170);
+  await s.at(170, 4);
+  assert.ok(s.calls.probes.includes('t-show:2@0'), 'the next episode is: it will be needed in a moment');
+}
 // Episodes as before: the first two, or where the viewer is.
 {
   const s = scene();
@@ -272,6 +283,25 @@ for (const leave of [s => s.ctx.closePlayer(), s => s.next(3)]) {
   s.watch.audio = 0;
   await s.next();
   assert.ok(s.calls.stopped.includes(second) && !s.calls.played.at(-1).includes(second), 'and at the last moment');
+}
+// Near the end once, then back: nothing is made for an episode that's a long way off. And what the server has dropped
+// meanwhile (it keeps an unwatched stream for ten minutes) is made again.
+{
+  const s = scene();
+  await s.watchUntil(170);
+  await s.at(170, 4);
+  s.watch.audio = 1;
+  await s.at(1200, 20);
+  assert.equal(s.ahead().length, 1, 'not 20 minutes before the end');
+  s.watch.audio = 0;
+  await s.at(170, 4);
+  assert.equal(s.ahead().length, 1, 'still there');
+  await s.pass(9.5 * 60000);
+  await s.at(160, 4);
+  assert.equal(s.ahead().length, 2, 'made anew after a long pause');
+  const made = s.server.ahead.id;
+  await s.next();
+  assert.ok(s.calls.played.at(-1).includes(made));
 }
 // A smaller quality is made in that quality; while the server is busy it's asked again later, without a word to the viewer.
 {

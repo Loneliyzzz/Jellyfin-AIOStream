@@ -510,7 +510,8 @@ public sealed class MediaTools
             || session.Wanted != wanted
             || session.Token.IsCancellationRequested
             || session.Hls is not HlsStream hls
-            || hls.Ready is { IsCompletedSuccessfully: true, Result: false })
+            || hls.Ready is { IsCompletedSuccessfully: true, Result: false }
+            || session.Slot?.Watch(Plugin.Settings.MaxConversions) == false)
         {
             return null;
         }
@@ -521,7 +522,6 @@ public sealed class MediaTools
         }
 
         _sessions.TryRemove(new KeyValuePair<string, PlaybackSession>(player + NextSuffix, session));
-        session.Slot?.Watch();
         _log.LogInformation("AIO Stream: HLS {Id}, made ahead, is played now", session.Id[..6]);
         return session;
     }

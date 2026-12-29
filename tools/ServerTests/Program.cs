@@ -105,8 +105,17 @@ a = slots.Take("a", 2);
 upNext = slots.TakeNext("a", 0);
 Is(upNext != null, "0: no limit");
 a!.Dispose();
-upNext!.Watch();
-Is(slots.Active == 1 && slots.TakeNext("a", 2) == null, "watched: it's their own now");
+Is(upNext!.Watch(2) && slots.Active == 1 && slots.TakeNext("a", 2) == null, "watched: it's their own now");
+slots = new Conversions(time);
+upNext = slots.TakeNext("a", 1);
+time.Pass(61);
+b = slots.Take("b", 1);
+Is(b != null && !upNext!.Watch(1) && upNext.Watch(0) && upNext.Watch(2), "it waited so long that somebody else has the place: as full as for any other start");
+upNext = slots.TakeNext("c", 0);
+b!.Dispose();
+a = slots.Take("a", 0);
+a!.Dispose();
+Is(upNext!.Watch(2), "room again");
 Console.WriteLine("PASS conversions at once");
 
 // Where a viewer is, for keeping one quality at home and one away.

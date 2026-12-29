@@ -6395,9 +6395,9 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
   var PREPARE_BEFORE = 180;
   function prepareNext() {
     if (!P || !P.nextEp || !P.progressed) return;
-    if (P.prepared) return streamNext();
     var dur = totalDuration();
     if (!dur || dur - absTime() > PREPARE_BEFORE) return;
+    if (P.prepared) return streamNext();
     var meta = P.info.meta, v = P.nextEp;
     var info = Object.assign(baseInfo(meta), episodeInfo(meta, v));
     var p = loadStreams(info.type, info.streamId), next = P.prepared = { videoId: v.id, promise: p, info: info };
@@ -6424,12 +6424,13 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
       return plan.mode === 'direct' ? null : startQuery(plan, 0);
     });
     var url = q && BASE + '/AioStream/HlsStart/' + encodeURIComponent(s.ticket) + '?' + qs(q);
-    if (next.ahead && next.ahead.url === url) return;
+    // (The server drops one nobody has played for ten minutes.)
+    if (next.ahead && next.ahead.url === url && now - next.ahead.at < 9 * 60000) return;
     dropAhead(next.ahead);
     next.ahead = null;
     if (!url) return;
     log('making the next episode\'s stream');
-    var ahead = next.ahead = { url: url };
+    var ahead = next.ahead = { url: url, at: now };
     fetchWithin(url + '&' + qs({ next: 1, p: PLAYER_ID, g: ++startGeneration }), 90000).then(function (r) {
       // Converting for as many as it may: there may be room in a while.
       if (r.status === 503 && next.ahead === ahead) { next.ahead = null; next.again = Date.now() + 10000; }
@@ -6455,13 +6456,14 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
    * Opens a title's best source on the server before it's played, from the sources `streams` gives: the file
    * info, and with it the subtitle index, the fonts and the opening lines from `at` (s). Playing it then finds
    * them ready (loadStreams keeps the sources, and so the file info on them, for a few minutes). libass is
-   * loaded too when the file has styled subtitles.
+   * loaded too when the file has styled subtitles. `looking`: the viewer only looks at the title so far, which is no
+   * reason to make the debrid service download a source it doesn't have.
    */
-  function openAhead(info, at, streams, what) {
+  function openAhead(info, at, streams, what, looking) {
     var started = Date.now();
     streams.then(function (r) {
       var s = r.streams[bestStreamIndex(r.streams, info)];
-      if (!s || !s.ticket || !CONFIG.probe || s.__probe || s.__ahead) return;
+      if (!s || !s.ticket || !CONFIG.probe || s.__probe || s.__ahead || (looking && s.cached === false)) return;
       s.__ahead = true;
       return fetchWithin(BASE + '/AioStream/Probe/' + encodeURIComponent(s.ticket) + subWarmQuery(at, info.metaId), 50000)
         .then(function (res) { return res.ok ? res.json() : null; })
@@ -6500,7 +6502,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
       if (seq !== routeSeq || playerOpen) return;
       picks.forEach(function (pk) {
         var info = Object.assign(baseInfo(meta), pk.v ? episodeInfo(meta, pk.v) : { videoId: '', streamId: defaultVideo(meta) });
-        openAhead(info, pk.at, loadStreams(info.type, info.streamId), info.epLabel || meta.name);
+        openAhead(info, pk.at, loadStreams(info.type, info.streamId), info.epLabel || meta.name, true);
       });
     }, PRELOAD_AFTER);
   }
@@ -7916,9 +7918,18 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     var shows = lineShows(x.all, (P.offset + t) * 1000);
     if (!shows && !x.shows && x.drawing) return;
     x.drivenT = t;
+    x.drivenAt = now;
     if (++x.driven === 20) log('subtitles: the video isn\'t reporting its frames; libass draws on a timer');
     x.layer.manualRender({ mediaTime: t, width: video.videoWidth, height: video.videoHeight, expectedDisplayTime: now }).catch(function () { /* ignore */ });
     x.shows = shows;
+  }
+  /**
+   * The frame libass is asked to draw when the video reports one. Where those reports come rarely they can come late too:
+   * older than what driveAss has had drawn meanwhile, and a sign would jump back. Then the frame showing now.
+   */
+  function reportedFrame(x, frame) {
+    var now = x.frameAt = performance.now();
+    return x.drivenT > frame.mediaTime && now - x.drivenAt < 250 ? Object.assign({}, frame, { mediaTime: video.currentTime }) : frame;
   }
   function addPlainCues(x, lines) {
     var ass = x.info.kind === 'ass';
@@ -8104,7 +8115,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
         });
       };
       var onFrame = layer._handleRVFC;
-      layer._handleRVFC = function () { x.frameAt = performance.now(); return onFrame.apply(layer, arguments); };
+      layer._handleRVFC = function (id, frame) { return onFrame.call(layer, id, reportedFrame(x, frame)); };
       // libass starts with no fonts while the lines download; then the fonts the opening lines use are loaded
       // before anything is drawn (a font libass has to ask for is drawn in another until it arrives). Heavy
       // releases attach dozens of large fonts, most of which the first minutes never use.
