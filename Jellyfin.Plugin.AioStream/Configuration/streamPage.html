@@ -770,6 +770,7 @@ a.sectionTitle:hover { color: var(--accent); }
 .badge.res { background: var(--accent); color: #fff; }
 .badge.cached { background: #2e7d32; color: #fff; }
 .badge.uncached { background: #6d4c41; color: #fff; }
+.badge.clip { background: #8a6100; color: #fff; }
 .badge.hdr { background: #7b1fa2; color: #fff; }
 
 /* ---------------- toast ---------------- */
@@ -4300,6 +4301,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     var p = api('/AioStream/Streams?' + qs({ type: type, id: id }), { timeout: 120000 }).then(function (r) {
       r.streams = r.streams || [];
       r.subtitles = r.subtitles || [];
+      markClips(r.streams, type);
       // Nothing playable isn't kept: trying again asks AIOStreams again (an addon may have been down).
       if (!r.streams.length && streamCache[key] && streamCache[key].p === p) delete streamCache[key];
       return r;
@@ -4331,16 +4333,31 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     var list = (s.languages || []).map(function (l) { return String(l).toLowerCase(); }).filter(function (l) { return l !== 'unknown'; });
     return !list.length || list.some(function (l) { return l === 'multi' || l === 'dual audio'; }) ? null : list;
   }
+  /** Whether a file is an opening or ending without credits (NCOP, NCED): Blu-rays have them beside the episodes. */
+  function isClip(s) {
+    var name = String(s.filename || '').split(/[\\/]/).pop();
+    var op = /(^|[^a-z])ncop(?![a-z])/i.test(name), ed = /(^|[^a-z])nced(?![a-z])/i.test(name);
+    // With both it's a whole season's name ("Show + NCOP + NCED").
+    return op !== ed || (!op && /(^|[^a-z])((credit|text)less|clean[ ._-]+(opening|ending))(?![a-z])/i.test(name));
+  }
+  /** Labels the clips some addons list for an episode. When most are clips, a clip is what was asked for. */
+  function markClips(streams, type) {
+    var clips = streams.filter(isClip);
+    if (clips.length * 2 > streams.length) return;
+    clips.forEach(function (s) { s.clip = type === 'movie' ? 'Not the movie' : 'Not the episode'; });
+  }
   /**
    * The order to list and try sources in, as positions in `streams` (which stays as it is: a source is known by its
-   * position). Smallest or largest first would often be a bad pick, so sources with something against them come after
-   * the others: not cached (the debrid service has to download it first), filmed in a cinema, not in a language of
-   * AIOStreams' first choice, of unknown size, very low resolution, or above the viewer's limit (it'd be converted).
+   * position). Clips come last. Smallest or largest first would often be a bad pick, so sources with something against
+   * them come after the others: not cached (the debrid service has to download it first), filmed in a cinema, not in a
+   * language of AIOStreams' first choice, of unknown size, very low resolution, or above the viewer's limit (it'd be
+   * converted).
    */
   function orderSources(streams, pref, seconds) {
-    var all = streams.map(function (s, i) { return i; });
+    var clip = function (i) { return streams[i].clip ? 1 : 0; };
+    var all = streams.map(function (s, i) { return i; }).sort(function (a, b) { return clip(a) - clip(b) || a - b; });
     if (!pref || !streams.length) return all;
-    var wanted = sourceLanguages(streams[0]), limit = bitrateLimit();
+    var wanted = sourceLanguages(streams[all[0]]), limit = bitrateLimit();
     var against = streams.map(function (s) {
       var languages = sourceLanguages(s), height = parseInt(s.resolution, 10);
       return [
@@ -4353,7 +4370,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     });
     return all.sort(function (a, b) {
       var size = (streams[a].size || 0) - (streams[b].size || 0);
-      return against[a] - against[b] || (pref === 'low' ? size : -size) || a - b;
+      return clip(a) - clip(b) || against[a] - against[b] || (pref === 'low' ? size : -size) || a - b;
     });
   }
   function preferHtml() {
@@ -4406,6 +4423,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
   }
   function sourceBadges(s) {
     var badges = [];
+    if (s.clip) badges.push('<span class="badge clip">' + esc(s.clip) + '</span>');
     if (s.resolution && s.resolution !== 'Unknown') badges.push('<span class="badge res">' + esc(s.resolution) + '</span>');
     (s.visualTags || []).forEach(function (t) { if (/HDR|DV|Dolby/i.test(t)) badges.push('<span class="badge hdr">' + esc(t) + '</span>'); });
     if (s.quality && s.quality !== 'Unknown') badges.push('<span class="badge">' + esc(s.quality) + '</span>');
@@ -4962,14 +4980,14 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     // The file it was watched with, so the position and subtitles match. With a preference, only when there's a
     // position to go back to.
     if (e && e.source && (!sourcePref() || (!e.played && e.pos > 30))) {
-      for (var i = 0; i < streams.length; i++) if (streams[i].filename === e.source) return i;
+      for (var i = 0; i < streams.length; i++) if (streams[i].filename === e.source && !streams[i].clip) return i;
     }
     return orderSources(streams, sourcePref(), infoSeconds(info))[0] || 0;
   }
-  /** The source to try when number i can't be had: the next in the viewer's order not tried yet, or -1. */
+  /** The source to try when number i can't be had: the next in the viewer's order not tried yet, or -1. Never a clip. */
   function nextSource(i) {
     var order = orderSources(P.streams, sourcePref(), infoSeconds(P.info)), at = order.indexOf(i);
-    var left = order.slice(at + 1).concat(order.slice(0, at)).filter(function (n) { return !P.triedSources[n]; });
+    var left = order.slice(at + 1).concat(order.slice(0, at)).filter(function (n) { return !P.triedSources[n] && !P.streams[n].clip; });
     return left.length ? left[0] : -1;
   }
 

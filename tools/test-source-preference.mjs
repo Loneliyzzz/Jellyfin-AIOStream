@@ -36,12 +36,14 @@ const ctx = vm.createContext({
     return sheet;
   },
   $: id => id === 'wSide' ? side : element(), markSource() { ctx.marked = ctx.P.streamIndex; },
-  switchSource: i => picked.push(i), episodesOf: () => [], document: { querySelectorAll: () => [] }
+  switchSource: i => picked.push(i), episodesOf: () => [], document: { querySelectorAll: () => [] },
+  streamCache: {}, qs: q => JSON.stringify(q), api: async () => ({ streams: ctx.answer })
 });
 side = element();
 vm.runInContext([
   section('  function fmtSize(', '  function clockAt('),
   section('  function runtimeMinutes(', '  var toastTimer;'),
+  section('  function loadStreams(', '  // ---- which source first'),
   section('  // ---- which source first', '  // ------------------------------------------------------------------ action sheet'),
   section('  function bitrateLimit()', '  function videoClass('),
   section('  function mbps(', '  /** The qualities below'),
@@ -176,4 +178,45 @@ const rows = html => [...html.matchAll(/data-(?:i|src)="(\d+)"/g)].map(m => list
   side.click('data-src', 2);
   assert.deepEqual(picked, [2]);
 }
-console.log('PASS source order, preference, next source and both lists');
+
+// Openings and endings without credits, which some addons list for an episode: last, never by themselves, and labelled.
+{
+  const load = async (names, type = 'series') => {
+    ctx.streamCache = {};
+    ctx.answer = names.map(n => typeof n === 'string' ? s(n, 1) : n);
+    return (await ctx.loadStreams(type, 'x:1:2')).streams;
+  };
+  const clips = async (names, type) => Array.from(await load(names, type)).filter(x => x.clip).map(x => x.filename);
+  const episode = '[sam] Hunter x Hunter (2011) - 002v2 [BD 1080p FLAC] [EFECE313].mkv', nced = '[sam] Hunter x Hunter (2011) - NCED 02 [BD 1080p FLAC] [67E12FB2].mkv';
+  const others = [episode, 'Show - 02.mkv', 'Show.S01E02.mkv', 'Show 1x02.mkv', 'c.mkv', 'd.mkv', 'e.mkv', 'f.mkv', 'g.mkv'];
+  for (const name of [nced, 'Show_NCOP1v2_[BD].mkv', 'Show.NCED.mkv', 'show ncop01.mkv', 'Show - Creditless Ending 2.mkv', 'Show - Textless Opening.mkv', 'Show - Clean Opening.mkv', 'Show/Extras/Show NCOP.mkv']) {
+    assert.deepEqual(await clips([...others, name]), [name], name);
+  }
+  for (const name of ['Show (BD) [NCOP+NCED]/Show - 02.mkv', 'Show S01 + NCOP + NCED.mkv', 'Vincent.S01E02.mkv', 'Dance.Danced.mkv', 'The.Menu.2022.mkv', 'Show - Ending.mkv', 'Clean.Slate.mkv']) {
+    assert.deepEqual(await clips([...others, name]), [], name);
+  }
+  assert.deepEqual(await clips([...others, s('', 1, { filename: null, name: 'Show NCED' })]), [], 'only a file\'s own name counts');
+  assert.deepEqual(await clips([nced, 'Show NCED 03.mkv', episode]), [], 'mostly clips: a clip is what was asked for');
+  assert.deepEqual(await clips([nced]), []);
+
+  const streams = await load([s(nced, 0.08), s(episode, 3), s('small.mkv', 1)]);
+  for (const [pref, expected] of [['', [episode, 'small.mkv', nced]], ['low', ['small.mkv', episode, nced]], ['high', [episode, 'small.mkv', nced]]]) {
+    assert.deepEqual(order(streams, pref), expected, 'preferring ' + (pref || 'nothing'));
+  }
+  assert.equal(order(await load([s(nced, 9), s('a.mkv', 1, { cached: false, quality: 'CAM', size: null }), s('b.mkv', 2)]), 'high').at(-1), nced, 'after everything else, whatever that has against it');
+  ctx.saveSourcePref('');
+  assert.equal(ctx.bestStreamIndex(streams, info), 1);
+  watched = { source: nced, pos: 600 };
+  assert.equal(ctx.bestStreamIndex(streams, info), 1, 'also when it was played by mistake before');
+  watched = null;
+  ctx.P = { streams, info, triedSources: [true, true, true] };
+  ctx.P.triedSources[0] = false;
+  assert.equal(ctx.nextSource(1), -1, 'the episode\'s sources can\'t be had: not a clip instead');
+  ctx.sourceSheet(Promise.resolve({ streams }), 1, () => {}, 1440);
+  await new Promise(setImmediate);
+  const labelled = sheet.scroller.innerHTML.split('<button').filter(b => /Not the episode/.test(b));
+  assert.equal(labelled.length, 1);
+  assert.match(labelled[0], /NCED 02/);
+  assert.equal((await load([nced, 'a.mkv', 'b.mkv'], 'movie'))[0].clip, 'Not the movie');
+}
+console.log('PASS source order, preference, clips last, next source and both lists');
