@@ -226,9 +226,10 @@ subtitle tracks carry tens of MB of fonts at the start; Jellyfin's ffmpeg never 
 sent as text), so it skips them instead of downloading them.
 
 What will probably be played next is opened before Play is pressed: a movie, or a show's next episodes, once its page
-has been open for a moment; and the next episode in the last three minutes of this one. For iPhones, iPads and Safari the
-server then also makes the next episode's first half minute, so that it starts at once. If it isn't played after all,
-that's thrown away; if it has to be converted, it's only made while a place is left for another viewer.
+has been open for a moment (not a source the debrid service would have to download first); and the next episode in the
+last three minutes of this one. For iPhones, iPads and Safari the server then also makes the next episode's first half
+minute, so that it starts sooner. If it isn't played after all, that's thrown away; if it has to be converted, it's only
+made while a place is left for another viewer.
 
 The server log has a line for each download from the debrid server: `AIO Stream: source of <file>
 answered in <n> s, then sent <n> MB in <n> s (<n> Mbps)`. Subtitles from the file and audio tracks the
