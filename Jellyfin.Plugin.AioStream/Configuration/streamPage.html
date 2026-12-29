@@ -7900,18 +7900,25 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     log('subtitles: libass drew its first frame ' + ((Date.now() - x.started) / 1000).toFixed(1) + ' s after asking' +
       (P.loadStarted ? ', ' + ((Date.now() - P.loadStarted) / 1000).toFixed(1) + ' s after the source was set' : ''));
   }
+  function lineShows(lines, ms) { return lines.some(function (l) { return l[0] <= ms && l[0] + l[1] > ms; }); }
   /**
    * libass draws when the video reports a frame (requestVideoFrameCallback), which Apple's players do late or
-   * unevenly for HLS: while playing without those reports, it is asked to draw on a timer instead.
+   * unevenly for HLS: while playing without those reports, it is asked to draw instead, once for each frame there should
+   * be (signs and karaoke move with the picture), as long as there's a line to draw or to take away.
    */
   function driveAss() {
     var x = ix;
     if (!x || !x.layerReady || !x.layer || x.layer.busy || video.paused || !video.videoWidth || !video.videoHeight) return;
-    var now = performance.now();
-    if (now - (x.frameAt || 0) < 250 || now - (x.drivenAt || 0) < 100) return;
-    x.drivenAt = now;
+    var now = performance.now(), t = video.currentTime;
+    var frame = 1000 / Math.min(30, (P.probe && P.probe.video && P.probe.video.frameRate) || 24);
+    if (now < (x.dueAt || 0) || now - (x.frameAt || 0) < frame * 1.5 || t === x.drivenT) return;
+    x.dueAt = Math.max((x.dueAt || 0) + frame, now + frame / 2); // the screen's own rhythm is another: on average, then
+    var shows = lineShows(x.all, (P.offset + t) * 1000);
+    if (!shows && !x.shows && x.drawing) return;
+    x.drivenT = t;
     if (++x.driven === 20) log('subtitles: the video isn\'t reporting its frames; libass draws on a timer');
-    x.layer.manualRender({ mediaTime: video.currentTime, width: video.videoWidth, height: video.videoHeight, expectedDisplayTime: now }).catch(function () { /* ignore */ });
+    x.layer.manualRender({ mediaTime: t, width: video.videoWidth, height: video.videoHeight, expectedDisplayTime: now }).catch(function () { /* ignore */ });
+    x.shows = shows;
   }
   function addPlainCues(x, lines) {
     var ass = x.info.kind === 'ass';
@@ -8089,6 +8096,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
       // The first frame drawn into a sized canvas ends the plain lines.
       var demand = layer._demandRender;
       layer._demandRender = function () {
+        x.shows = true; // maybe: driveAss then draws once more, and knows
         return demand.apply(layer, arguments).then(function (r) {
           if (x.sized && x.layerReady && layer._canvas.offsetWidth) assDrawing(x);
           return r;

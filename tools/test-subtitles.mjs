@@ -101,4 +101,55 @@ assert.equal(downloads, 1);
   t = 600; start({ kind: 'pgs' }, true);
   assert.deepEqual(await read(), range(58, 78), 'pictures as before');
 }
-console.log('Subtitle startup, paused fallback, progressive ASS and font reuse passed.');
+// Styled lines are drawn as the video reports its frames. Apple's players report few: then as often as there are frames.
+{
+  include('function lineShows(');
+  include('function driveAss(');
+  let clock = 0;
+  /** Draws in `seconds`, on a 60 Hz screen, from second `from` of the video. `reports`: ms between the frames it reports. */
+  const draws = ({ lines = [[0, 60000, '']], fps = 24000 / 1001, reports = 0, from = 5, seconds = 10, video = {}, busy = false, drawing = true, x = null, slow = 0 } = {}) => {
+    const drawn = [];
+    let done = 0;
+    x = ctx.ix = x || { all: lines, layerReady: true, drawing, driven: 0, layer: { manualRender: async f => { drawn.push(f.mediaTime); done = clock + slow; } } };
+    Object.assign(ctx, { performance: { now: () => clock }, video: { paused: false, videoWidth: 1920, videoHeight: 1080, currentTime: from, ...video } });
+    Object.assign(ctx.P, { offset: 0, probe: { video: { frameRate: fps } } });
+    const begun = clock;
+    let reported = clock;
+    while (clock < begun + seconds * 1000) {
+      clock += 1000 / 60;
+      if (!ctx.video.paused && !video.stalled) ctx.video.currentTime = from + (clock - begun) / 1000;
+      if (reports && clock - reported >= reports) x.frameAt = reported = clock;
+      x.layer.busy = busy || clock < done;
+      ctx.driveAss();
+    }
+    return { x, drawn, rate: drawn.length / seconds };
+  };
+  const near = (a, b, what) => assert.ok(Math.abs(a - b) <= 1.5, what + ': ' + a + ' a second, not ' + b);
+  near(draws().rate, 24, 'every frame of a film');
+  near(draws({ fps: 25 }).rate, 25, 'PAL');
+  near(draws({ fps: 59.94 }).rate, 30, 'no more than 30: a phone has other things to do');
+  near(draws({ fps: 0 }).rate, 24, 'frame rate unknown');
+  near(draws({ fps: 12 }).rate, 12, 'a slow one');
+  assert.ok(draws({ reports: 42 }).drawn.length <= 1, 'a player that reports its frames needs no help');
+  assert.ok(draws({ reports: 300 }).rate > 18, 'one that reports now and then does');
+  assert.equal(draws({ video: { paused: true } }).drawn.length, 0, 'paused');
+  assert.ok(draws({ video: { stalled: true } }).drawn.length <= 1, 'waiting for data: the same picture');
+  assert.equal(draws({ busy: true }).drawn.length, 0, 'still drawing the last one');
+  assert.equal(draws({ video: { videoWidth: 0 } }).drawn.length, 0, 'no picture yet');
+  near(draws({ slow: 60 }).rate, 15, 'one that takes long to draw isn\'t asked for more than it can do');
+  // Nothing on screen, nothing to draw: but a line that ends has to go, and one that starts to show at once.
+  assert.equal(draws({ lines: [] }).drawn.length, 0);
+  const one = draws({ lines: [[7000, 2000, '']] });
+  assert.ok(one.drawn[0] >= 7 && one.drawn[0] < 7.06, 'on time: ' + one.drawn[0]);
+  assert.ok(one.drawn.at(-1) >= 9 && one.drawn.at(-1) < 9.1, 'and off again: ' + one.drawn.at(-1));
+  near(one.drawn.length / 2, 24, 'while it shows');
+  const left = draws({ lines: [[4000, 3000, '']], from: 6, seconds: 0.5 });
+  draws({ x: left.x, from: 300, seconds: 5 });
+  assert.equal(left.drawn.filter(t => t >= 300).length, 1, 'a jump away from a line clears it, once');
+  const other = draws({ lines: [], seconds: 0.1 });
+  other.x.shows = true;
+  draws({ x: other.x, from: 20 });
+  assert.equal(other.drawn.length, 1, 'drawn some other way (a frame it did report, a resize): gone too');
+  assert.ok(draws({ lines: [], drawing: false }).drawn.length > 0, 'until the first picture is drawn, whatever there is');
+}
+console.log('Subtitle startup, paused fallback, progressive ASS and font reuse, and how often styled lines are drawn passed.');
