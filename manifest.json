@@ -8,6 +8,14 @@
     "category": "General",
     "versions": [
       {
+        "version": "4.4.0.0",
+        "changelog": "- iPhone, iPad and Safari: the next episode starts sooner, as its stream is made while the current one ends\n- Movies start sooner: the file is opened while you are on its page\n- Styled subtitles (signs, karaoke) move smoothly on iPhone and iPad\n- Subtitle fonts are sent compressed and kept by your device, so other episodes do not load them again\n- Fixed: a video closed while it was still starting could keep loading on the server for up to 10 minutes",
+        "targetAbi": "12.0.0.0",
+        "sourceUrl": "https://github.com/Loneliyzzz/Jellyfin-AIOStream/releases/download/v4.4.0.0/Jellyfin.Plugin.AioStream_4.4.0.0.zip",
+        "checksum": "1F6A37317C0C26627B13C086E47F6DBD",
+        "timestamp": "2026-12-29T14:53:46Z"
+      },
+      {
         "version": "4.3.0.0",
         "changelog": "- New Auto quality: checks your connection as a video starts and picks a size that fits. It is the default away from home; pick Original or a fixed size to change that\n- Skipping ahead to a part the server already has ready no longer starts the stream again\n- Opening and ending clips without credits (NCOP, NCED) are listed last, labelled, and never play by themselves\n- Playback details show the measured connection speed, and why a skip had to start a new stream",
         "targetAbi": "12.0.0.0",
