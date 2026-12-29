@@ -923,12 +923,13 @@ public class StreamController : ControllerBase
     /// <summary>
     /// Like <see cref="Remux"/>, as HLS: Apple's players (Safari, every browser on iOS, the Jellyfin iOS app) can't
     /// play a stream of MP4 that has no byte ranges. Answers <c>{"id":"…"}</c> once the first segment is ready;
-    /// the playlist is then at <c>Hls/{id}/index.m3u8</c>.
+    /// the playlist is then at <c>Hls/{id}/index.m3u8</c>. With <paramref name="next"/> the page only wants it ready
+    /// for later (see <see cref="MediaTools.StartHlsAsync"/>).
     /// </summary>
     [HttpGet("HlsStart/{ticket}")]
     [AllowAnonymous]
     [Produces(MediaTypeNames.Application.Json)]
-    public async Task<ActionResult> HlsStart([FromRoute] string ticket, [FromQuery] double t, [FromQuery] int a, [FromQuery] int vt, [FromQuery] string? p, [FromQuery] long? b, [FromQuery] int? q, [FromQuery] long? g, CancellationToken ct)
+    public async Task<ActionResult> HlsStart([FromRoute] string ticket, [FromQuery] double t, [FromQuery] int a, [FromQuery] int vt, [FromQuery] string? p, [FromQuery] long? b, [FromQuery] int? q, [FromQuery] long? g, [FromQuery] int next, CancellationToken ct)
     {
         PluginConfiguration c = Plugin.Settings;
         StreamTicket? st = _tickets.Get(ticket);
@@ -939,7 +940,7 @@ public class StreamController : ControllerBase
         }
 
         // The page has asked for a newer start (a quick seek or source switch): this one must not replace it.
-        if (_media.IsOutdated(player, g))
+        if (next != 1 && _media.IsOutdated(player, g))
         {
             return StatusCode(StatusCodes.Status409Conflict);
         }
@@ -953,7 +954,7 @@ public class StreamController : ControllerBase
                 await _media.ProbeAsync(st, ct).ConfigureAwait(false);
             }
 
-            string? id = await _media.StartHlsAsync(st, t, a, transcode, player, RemuxBitrate(b), q ?? 0, g, ct).ConfigureAwait(false);
+            string? id = await _media.StartHlsAsync(st, t, a, transcode, player, RemuxBitrate(b), q ?? 0, g, next == 1, ct).ConfigureAwait(false);
             return id == null
                 ? Problem("The server's ffmpeg couldn't " + (transcode ? "convert" : "repackage") + " this source.", statusCode: StatusCodes.Status502BadGateway)
                 : Content(new JsonObject { ["id"] = id, ["playlist"] = _media.Hls(id)?.MasterPlaylist() != null ? "master.m3u8" : "index.m3u8" }.ToJsonString(), MediaTypeNames.Application.Json);

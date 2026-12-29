@@ -54,8 +54,28 @@ public sealed class Conversions
         }
     }
 
+    /// <summary>
+    /// Counts the conversion of a viewer's next video, made before the one they watch ends. While that one is still being
+    /// converted this is a second one for them: only if it leaves a place for somebody else.
+    /// </summary>
+    public Slot? TakeNext(string player, int max)
+    {
+        lock (_slots)
+        {
+            bool own = _slots.Any(s => s.Player == player && !s.IsNext && s.Quiet < Paused);
+            if (max > 0 && Others(player) + (own ? 2 : 0) >= max)
+            {
+                return null;
+            }
+
+            var slot = new Slot(this, player) { IsNext = true };
+            _slots.Add(slot);
+            return slot;
+        }
+    }
+
     private int Others(string? player) =>
-        _slots.Where(s => s.Player != player && s.Quiet < Paused).Select(s => s.Player).Distinct(StringComparer.Ordinal).Count();
+        _slots.Where(s => s.Player != player && s.Quiet < Paused).Select(s => (s.Player, s.IsNext)).Distinct().Count();
 
     public sealed class Slot : IDisposable
     {
@@ -71,10 +91,24 @@ public sealed class Conversions
 
         internal string Player { get; }
 
+        /// <summary>For what the viewer will probably watch next, beside what they're watching.</summary>
+        internal bool IsNext { get; set; }
+
         internal TimeSpan Quiet => _owner._time.GetElapsedTime(Volatile.Read(ref _used));
 
         /// <summary>The viewer has taken some of it: they're watching.</summary>
         public void Touch() => Volatile.Write(ref _used, _owner._time.GetTimestamp());
+
+        /// <summary>The viewer has got to it: it's their one conversion now.</summary>
+        public void Watch()
+        {
+            lock (_owner._slots)
+            {
+                IsNext = false;
+            }
+
+            Touch();
+        }
 
         public void Dispose()
         {

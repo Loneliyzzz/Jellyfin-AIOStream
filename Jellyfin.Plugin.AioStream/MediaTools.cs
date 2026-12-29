@@ -460,13 +460,25 @@ public sealed class MediaTools
     /// id once it has enough segments to play, or null when ffmpeg couldn't make any. It replaces the page's previous
     /// stream, whose subtitle requests then follow this one (<see cref="WaitForSessionAsync"/>).
     /// </summary>
+    /// <param name="next">
+    /// Not to play yet: the next episode, while this one ends. Kept beside the page's stream until the page asks for the
+    /// same without this, which then gets it (<see cref="TakeNext"/>).
+    /// </param>
     /// <remarks>Throws <see cref="StaleStartException"/> when the page has asked for a newer start meanwhile.</remarks>
-    public async Task<string?> StartHlsAsync(StreamTicket ticket, double start, int audio, bool transcodeVideo, string player, long maxBitrate, int quality, long? generation, CancellationToken ct)
+    public async Task<string?> StartHlsAsync(StreamTicket ticket, double start, int audio, bool transcodeVideo, string player, long maxBitrate, int quality, long? generation, bool next, CancellationToken ct)
     {
         string ffmpeg = _paths.Ffmpeg ?? throw new InvalidOperationException("Jellyfin's ffmpeg wasn't found.");
-        Conversions.Slot? slot = transcodeVideo ? TakeSlot(player) : null;
-        var session = new PlaybackSession(ticket.Id, start, new CancellationTokenSource());
-        if (!TakeOver(player, generation, session))
+        var wanted = new StreamWanted(ticket.Id, Math.Round(start, 3), audio, transcodeVideo, maxBitrate, quality);
+        if (!next && TakeNext(player, generation, wanted) is PlaybackSession made)
+        {
+            return await ReadyAsync(made, ct).ConfigureAwait(false);
+        }
+
+        Conversions.Slot? slot = !transcodeVideo ? null
+            : next ? _conversions.TakeNext(player, Plugin.Settings.MaxConversions) ?? throw new ConversionsFullException()
+            : TakeSlot(player);
+        var session = new PlaybackSession(ticket.Id, start, new CancellationTokenSource()) { Wanted = wanted, Slot = slot };
+        if (!TakeOver(next ? player + NextSuffix : player, generation, session))
         {
             slot?.Dispose();
             session.Dispose();
@@ -482,17 +494,54 @@ public sealed class MediaTools
         List<string> subtitleArgs = SubtitleArgs(ticket, session);
         _hls[session.Id] = session;
         _ = Task.Run(() => RunHlsAsync(ffmpeg, session, player, ticket, start, audio, transcodeVideo, maxBitrate, quality, subtitleArgs, slot));
+        return await ReadyAsync(session, ct).ConfigureAwait(false);
+    }
 
-        // The page gave up waiting: nobody will play it.
+    /// <summary>Added to a player's id for the stream of its next episode. (Not a character an id can have.)</summary>
+    private const string NextSuffix = "+next";
+
+    /// <summary>
+    /// The stream made ahead for <paramref name="player"/>, if it's exactly what the page wants to play now: from here on
+    /// it's the page's stream, in place of the last one.
+    /// </summary>
+    private PlaybackSession? TakeNext(string player, long? generation, StreamWanted wanted)
+    {
+        if (!_sessions.TryGetValue(player + NextSuffix, out PlaybackSession? session)
+            || session.Wanted != wanted
+            || session.Token.IsCancellationRequested
+            || session.Hls is not HlsStream hls
+            || hls.Ready is { IsCompletedSuccessfully: true, Result: false })
+        {
+            return null;
+        }
+
+        if (!TakeOver(player, generation, session))
+        {
+            throw new StaleStartException();
+        }
+
+        _sessions.TryRemove(new KeyValuePair<string, PlaybackSession>(player + NextSuffix, session));
+        session.Slot?.Watch();
+        _log.LogInformation("AIO Stream: HLS {Id}, made ahead, is played now", session.Id[..6]);
+        return session;
+    }
+
+    /// <summary>The stream's id once it can be played; null when ffmpeg couldn't make it.</summary>
+    private static async Task<string?> ReadyAsync(PlaybackSession session, CancellationToken ct)
+    {
+        Task<bool> ready = session.Hls!.Ready;
+        object mine = session.WaitedForBy = new object();
+
+        // The page gave up waiting: nobody will play it. (Unless it was made ahead, and another request waits for it now.)
         using (ct.Register(() =>
         {
-            if (!hls.Ready.IsCompleted)
+            if (!ready.IsCompleted && session.WaitedForBy == mine)
             {
                 session.Cancel();
             }
         }))
         {
-            return await hls.Ready.WaitAsync(ct).ConfigureAwait(false) ? session.Id : null;
+            return await ready.WaitAsync(ct).ConfigureAwait(false) ? session.Id : null;
         }
     }
 
@@ -565,6 +614,7 @@ public sealed class MediaTools
             session.Done = true;
             _hls.TryRemove(session.Id, out _);
             _sessions.TryRemove(new KeyValuePair<string, PlaybackSession>(player, session));
+            _sessions.TryRemove(new KeyValuePair<string, PlaybackSession>(player + NextSuffix, session));
             hls.Dispose();
             session.Dispose();
             _ = DeleteLaterAsync(subtitleFiles.Values.ToList());
@@ -1796,6 +1846,14 @@ public sealed class PlaybackSession : IDisposable
     /// <summary>The segments, when this remux is played as HLS.</summary>
     public HlsStream? Hls { get; set; }
 
+    /// <summary>What the page asked for, and its place among the conversions, when played as HLS.</summary>
+    internal StreamWanted? Wanted { get; init; }
+
+    internal Conversions.Slot? Slot { get; init; }
+
+    /// <summary>The newest request waiting for the stream to be ready.</summary>
+    internal volatile object? WaitedForBy;
+
     private volatile bool _done;
 
     public bool Done
@@ -1817,6 +1875,9 @@ public sealed class PlaybackSession : IDisposable
 
     public void Dispose() => _cts.Dispose();
 }
+
+/// <summary>Everything that makes one HLS stream different from another.</summary>
+internal sealed record StreamWanted(string Ticket, double Start, int Audio, bool Transcode, long Bitrate, int Quality);
 
 /// <summary>A start the player page has since replaced with a newer one (it sends a number, g, with each).</summary>
 public sealed class StaleStartException : Exception

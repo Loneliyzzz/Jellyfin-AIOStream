@@ -3885,7 +3885,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
         if (from) moveWatch(meta, from.id, from.season);
         document.title = meta.name + ' - Stream';
         fillDetail(meta, seq);
-        preloadEpisodes(meta, seq);
+        preloadTitle(meta, seq);
       };
       // An IMDb show the metadata has as one season, opened at another (from Continue Watching): that season is
       // a title of its own there, so open that one, with the progress of the IMDb one.
@@ -4039,7 +4039,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
         toast(on ? 'Marked every episode out so far as watched.' : 'Unmarked all episodes.');
       });
     } else {
-      var videoId = (meta.behaviorHints && meta.behaviorHints.defaultVideoId) || meta.id;
+      var videoId = defaultVideo(meta);
       info.videoId = '';
       info.streamId = videoId;
       var streamsPromise = loadStreams(meta.type, videoId);
@@ -4101,6 +4101,8 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
       logo: safeUrl(meta.logo), runtime: runtimeMinutes(meta.runtime), meta: meta
     };
   }
+  /** The ID a title without episodes has its sources under. */
+  function defaultVideo(meta) { return (meta.behaviorHints && meta.behaviorHints.defaultVideoId) || meta.id; }
   function episodeInfo(meta, v) {
     return {
       videoId: v.id, streamId: v.id, epLabel: epLabel(v), epTitle: epTitle(v), thumb: safeUrl(v.thumbnail) || safeUrl(meta.background),
@@ -5050,8 +5052,10 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
       saveProgress();
       reportPlayback('Stopped');
       stopMedia();
+      if (P.ahead !== opts.ahead) dropAhead(P.ahead);
+      if (P.prepared && P.prepared.ahead !== opts.ahead) dropAhead(P.prepared.ahead);
     }
-    P = { info: info, seq: ++playbackSeq, offset: 0, mode: null, stream: null, probe: null, tries: {}, cues: [], subSel: null, startAt: opts.startAt || 0, t0: Date.now() };
+    P = { info: info, seq: ++playbackSeq, ahead: opts.ahead || null, offset: 0, mode: null, stream: null, probe: null, tries: {}, cues: [], subSel: null, startAt: opts.startAt || 0, t0: Date.now() };
     P.triedSources = [];
     P.autoAdvances = 0;
     var was = watchEntry(info.type, info.metaId, info.videoId);
@@ -5246,9 +5250,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     var plan = forced || planFor(P.probe, P.stream.filename, P.audioIndex);
     // Restarts (a stall, an early end, another audio track) don't go back to playing the file as is once that failed.
     if (!forced && plan.mode === 'direct' && P.tries.direct) plan = { mode: remuxable(P.probe) ? 'remux' : 'transcode' };
-    if (plan.mode !== 'direct' && !CONFIG.remux) plan = { mode: 'direct', unsupported: true };
-    if (plan.mode === 'transcode' && !CONFIG.transcode) plan = { mode: 'remux', risky: true };
-    if (plan.mode === 'direct' && !CONFIG.proxy && !P.stream.url) plan = { mode: 'remux' };
+    plan = possible(plan);
     if (!forced || forced.fit) {
       if (!P.speed && (!P.asked || measuring) && !P.noQuality && !P.slower && autoQuality() && autoOptions(plan, P.probe).length) return speedFirst(at, plan);
       plan = fitted(plan, P.probe);
@@ -5281,7 +5283,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
       var k = r[0];
       if (!P || P.seq !== my || P.hlsGo !== go || P.beginToken !== mine) return;
       if (r[1]) return serverBusy(plan, start);
-      var q = { t: k.toFixed(3), a: P.audioIndex || 0, vt: vt, p: PLAYER_ID, g: ++startGeneration, b: plan.bitrate || bitrateLimit() || null, q: plan.quality || null };
+      var q = Object.assign(startQuery(plan, k), { p: PLAYER_ID, g: ++startGeneration });
       if (!go) return setSource(BASE + '/AioStream/Remux/' + ticket + '?' + qs(q), mode, k, 0);
       // HLS: the server answers once the stream has enough segments to play (the player then fetches them itself).
       fetchWithin(BASE + '/AioStream/HlsStart/' + ticket + '?' + qs(q), 90000, go).then(function (r) {
@@ -5308,6 +5310,17 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
         onMediaError(e && !late && e.message ? e.message : 'The server didn\'t start the stream in time.', late);
       });
     });
+  }
+  /** A plan, or what comes closest with what the server allows. */
+  function possible(plan) {
+    if (plan.mode !== 'direct' && !CONFIG.remux) plan = { mode: 'direct', unsupported: true };
+    if (plan.mode === 'transcode' && !CONFIG.transcode) plan = { mode: 'remux', risky: true };
+    if (plan.mode === 'direct' && !CONFIG.proxy && !P.stream.url) plan = { mode: 'remux' };
+    return plan;
+  }
+  /** What the server is asked for to play the current file by `plan` from t. */
+  function startQuery(plan, t) {
+    return { t: t.toFixed(3), a: P.audioIndex || 0, vt: plan.mode === 'transcode' ? 1 : 0, b: plan.bitrate || bitrateLimit() || null, q: plan.quality || null };
   }
   /** No room for another conversion: without one if that plays, else the viewer is asked to wait. */
   function serverBusy(plan, at) {
@@ -5436,6 +5449,11 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     if (!hlsId) cancelStart();
     if (P.hls && P.hls !== hlsId) stopHls(P.hls);
     P.hls = hlsId || null;
+    if (P.ahead) {
+      if (P.ahead.id && P.ahead.id === hlsId) log('that stream was made ahead');
+      else dropAhead(P.ahead);
+      P.ahead = null;
+    }
     if (hlsId) watchHlsStart(hlsId);
     clearStall();
     var previousMode = P.mode;
@@ -6363,27 +6381,75 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     var e = watchEntry(meta.type, meta.id, v.id);
     var info = Object.assign(baseInfo(meta), episodeInfo(meta, v));
     // The sources prepareNext found (their tickets are the ones the server has opened); asked for again if they failed.
-    var ready = meta === P.info.meta && P.prepared && P.prepared.videoId === v.id ? P.prepared.promise.then(function (r) {
+    var next = meta === P.info.meta && P.prepared && P.prepared.videoId === v.id ? P.prepared : null;
+    var ready = next && next.promise.then(function (r) {
       return r.streams.length ? r : loadStreams(info.type, info.streamId);
-    }, function () { return loadStreams(info.type, info.streamId); }) : null;
-    play(info, { startAt: e && !e.played && e.pos > 30 ? e.pos : 0, streamsPromise: ready });
+    }, function () { return loadStreams(info.type, info.streamId); });
+    play(info, { startAt: e && !e.played && e.pos > 30 ? e.pos : 0, streamsPromise: ready, ahead: next && next.ahead });
   }
   /**
    * Gets the next episode ready during this one's last minutes: its sources, and the one it will play opened on the
-   * server (details, subtitle index, fonts). The debrid service's slow first answers are then behind it when Next is
-   * pressed or autoplay starts it.
+   * server (details, subtitle index, fonts), then its stream made (streamNext). The debrid service's slow first answers
+   * are then behind it when Next is pressed or autoplay starts it.
    */
   var PREPARE_BEFORE = 180;
   function prepareNext() {
-    if (!P || !P.nextEp || P.prepared || !P.progressed) return;
+    if (!P || !P.nextEp || !P.progressed) return;
+    if (P.prepared) return streamNext();
     var dur = totalDuration();
     if (!dur || dur - absTime() > PREPARE_BEFORE) return;
     var meta = P.info.meta, v = P.nextEp;
     var info = Object.assign(baseInfo(meta), episodeInfo(meta, v));
-    var p = loadStreams(info.type, info.streamId);
-    P.prepared = { videoId: v.id, promise: p };
+    var p = loadStreams(info.type, info.streamId), next = P.prepared = { videoId: v.id, promise: p, info: info };
+    p.then(function (r) { next.streams = r.streams; }, function () { /* playing it asks again */ });
     log('getting the next episode ready');
     openAhead(info, 0, p, 'next episode'); // the next episode starts at its beginning
+  }
+  /**
+   * For players that take HLS (Apple's), the server also makes the start of the next episode's stream: getting from an
+   * opened file to one that can be played takes it seconds more. The page's own start then gets that stream, if it asks
+   * for exactly the same. So what it will ask for is worked out here as if the episode were playing, and again every few
+   * seconds: the viewer may pick something else, or the connection be measured, meanwhile.
+   */
+  function streamNext() {
+    var next = P.prepared, now = Date.now();
+    if (!HLS || !next.streams || now < (next.again || 0)) return;
+    next.again = now + 3000;
+    var s = next.streams[bestStreamIndex(next.streams, next.info)], e = watchEntry(next.info.type, next.info.metaId, next.info.videoId);
+    if (!s || !s.__probe || !s.__probe.container || (e && !e.played && e.pos > 30)) return; // one left half way goes on from there
+    var q = asPlaying({ info: next.info, stream: s, probe: s.__probe, speed: knownSpeed(SPEED_AT_MOST), tries: {} }, function () {
+      P.audioIndex = chooseAudio(P.probe);
+      if (!P.speed && needsSpeed(P.probe, s.filename)) return null; // measured when this episode has loaded (measureForNext)
+      var plan = fitted(possible(planFor(P.probe, s.filename, P.audioIndex)), P.probe);
+      return plan.mode === 'direct' ? null : startQuery(plan, 0);
+    });
+    var url = q && BASE + '/AioStream/HlsStart/' + encodeURIComponent(s.ticket) + '?' + qs(q);
+    if (next.ahead && next.ahead.url === url) return;
+    dropAhead(next.ahead);
+    next.ahead = null;
+    if (!url) return;
+    log('making the next episode\'s stream');
+    var ahead = next.ahead = { url: url };
+    fetchWithin(url + '&' + qs({ next: 1, p: PLAYER_ID, g: ++startGeneration }), 90000).then(function (r) {
+      // Converting for as many as it may: there may be room in a while.
+      if (r.status === 503 && next.ahead === ahead) { next.ahead = null; next.again = Date.now() + 10000; }
+      return r.ok ? r.json() : {};
+    }).then(function (j) {
+      ahead.id = j.id;
+      if (ahead.dropped) dropAhead(ahead);
+    }).catch(function () { /* only a head start: the episode starts as usual */ });
+  }
+  /** Stops a stream made ahead that won't be played; one still being made, once its id is known. */
+  function dropAhead(ahead) {
+    if (!ahead) return;
+    ahead.dropped = true;
+    if (ahead.id && !(P && P.hls === ahead.id)) stopHls(ahead.id);
+  }
+  /** Runs fn as if `player` were playing: what decides how to play something looks at P. */
+  function asPlaying(player, fn) {
+    var playing = P;
+    P = player;
+    try { return fn(); } finally { P = playing; }
   }
   /**
    * Opens a title's best source on the server before it's played, from the sources `streams` gives: the file
@@ -6411,23 +6477,30 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     }).catch(function () { /* only a head start: playing it finds and opens it as usual */ });
   }
   /**
-   * On a show's page, the episodes most likely played next are made ready before Play is pressed: one in Continue
-   * Watching (from where it was left) and the one after it; the one in Next up alone; else the first two. Only
-   * once the page has been open a moment, so passing through it costs no requests to AIOStreams or the debrid service.
+   * On a title's page, what's most likely played next is made ready before Play is pressed. For a movie, its file, from
+   * where it was left. For a show, the episode in Continue Watching (from where it was left) and the one after it; the
+   * one in Next up alone; else the first two. Only once the page has been open a moment, so passing through it costs no
+   * requests to AIOStreams or the debrid service.
    */
   var PRELOAD_AFTER = 800;
-  function preloadEpisodes(meta, seq) {
-    if (!CONFIG.probe || premiere(meta) || !isSeries(meta)) return;
-    var eps = episodesOf(meta).filter(aired), pr = showProgress(meta), picks;
-    if (pr && pr.kind === 'next') picks = [{ v: pr.video, at: 0 }];
-    else if (pr) picks = [{ v: pr.video, at: pr.resume }].concat(eps[eps.indexOf(pr.video) + 1] ? [{ v: eps[eps.indexOf(pr.video) + 1], at: 0 }] : []);
-    else picks = eps.slice(0, 2).map(function (v) { return { v: v, at: 0 }; });
+  function preloadTitle(meta, seq) {
+    if (!CONFIG.probe || premiere(meta)) return;
+    var picks;
+    if (isSeries(meta)) {
+      var eps = episodesOf(meta).filter(aired), pr = showProgress(meta);
+      if (pr && pr.kind === 'next') picks = [{ v: pr.video, at: 0 }];
+      else if (pr) picks = [{ v: pr.video, at: pr.resume }].concat(eps[eps.indexOf(pr.video) + 1] ? [{ v: eps[eps.indexOf(pr.video) + 1], at: 0 }] : []);
+      else picks = eps.slice(0, 2).map(function (v) { return { v: v, at: 0 }; });
+    } else {
+      var e = watchEntry(meta.type, meta.id, '');
+      picks = [{ at: e && !e.played && e.pos > 30 ? e.pos : 0 }];
+    }
     if (!picks.length) return;
     setTimeout(function () {
       if (seq !== routeSeq || playerOpen) return;
       picks.forEach(function (pk) {
-        var info = Object.assign(baseInfo(meta), episodeInfo(meta, pk.v));
-        openAhead(info, pk.at, loadStreams(info.type, info.streamId), epLabel(pk.v));
+        var info = Object.assign(baseInfo(meta), pk.v ? episodeInfo(meta, pk.v) : { videoId: '', streamId: defaultVideo(meta) });
+        openAhead(info, pk.at, loadStreams(info.type, info.streamId), info.epLabel || meta.name);
       });
     }, PRELOAD_AFTER);
   }
@@ -7151,6 +7224,8 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     saveProgress();
     reportPlayback('Stopped');
     stopMedia();
+    dropAhead(P.ahead);
+    dropAhead(P.prepared && P.prepared.ahead);
     playerOpen = false;
     P = null;
     closeSheet();

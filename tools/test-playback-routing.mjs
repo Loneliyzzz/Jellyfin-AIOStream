@@ -13,6 +13,7 @@ const source = [
   section('  var ANDROID_APP =', '  var playerOpen ='),
   section('  var HEVC_HLS_KEY =', '  function stopHls('),
   section('  function begin(at, forced)', '  /**'),
+  section('  function possible(plan)', '  /** No room for another conversion'),
   section('  function backToDirect(', "  video.addEventListener('error'")
 ].join('\n');
 

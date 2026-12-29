@@ -32,6 +32,9 @@ public sealed class HlsStream : IDisposable
     /// <summary>How far ahead of the player the stream is made, in seconds.</summary>
     private const double Lookahead = 120;
 
+    /// <summary>The same until a player has asked for anything: enough to start with, of a stream that may not be watched after all.</summary>
+    private const double Unwatched = 30;
+
     /// <summary>
     /// Past <see cref="Lookahead"/> a segment is still added this often. A playlist without an end has to keep growing:
     /// Apple's players take one that stays the same for 1.5 target durations (18 s) as broken, and never ask for another
@@ -820,14 +823,15 @@ public sealed class HlsStream : IDisposable
             }
 
             double asked;
-            bool due;
+            bool due, unwatched;
             lock (_lock)
             {
                 due = Environment.TickCount64 - _publishedAt >= KeepGrowing.TotalMilliseconds;
                 asked = _requested >= 0 && _requested < _segments.Count ? _segments[_requested].Start : 0;
+                unwatched = _ready.Task.IsCompleted && _playlistRequests == 0 && _segmentRequests == 0 && SinceMaster < 0;
             }
 
-            if (made - asked < (due ? MaxLookahead : Lookahead))
+            if (made - asked < (unwatched ? Unwatched : due ? MaxLookahead : Lookahead))
             {
                 return;
             }

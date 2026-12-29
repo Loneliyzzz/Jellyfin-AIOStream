@@ -83,6 +83,29 @@ var full = new Conversions(time);
 int taken = 0;
 Parallel.For(0, 50, i => { if (full.Take("p" + i, 5) != null) { Interlocked.Increment(ref taken); } });
 Is(taken == 5, "asked for all at once");
+
+// The conversion of a viewer's next episode, made before this one ends: others come first.
+slots = new Conversions(time);
+Is(slots.TakeNext("a", 1) is { } alone && slots.IsFull("b", 1) && !slots.IsFull("a", 1), "one place, and the viewer's own conversion is done: theirs");
+slots = new Conversions(time);
+a = slots.Take("a", 1);
+Is(slots.TakeNext("a", 1) == null && slots.TakeNext("a", 2) == null, "never the last place while their own still runs");
+a!.Dispose();
+Is(slots.TakeNext("a", 1) != null, "once it's done, they need only the one");
+slots = new Conversions(time);
+a = slots.Take("a", 3);
+Conversions.Slot? upNext = slots.TakeNext("a", 3);
+Is(upNext != null && !slots.IsFull("b", 3) && slots.Take("b", 3) != null && slots.IsFull("c", 3), "both count while both run, and one place was left");
+Is(!slots.IsFull("a", 3) && slots.Take("a", 3) != null, "a viewer's own next one never keeps them waiting");
+a!.Dispose();
+Is(slots.TakeNext("c", 3) == null, "full: not for a next one either");
+slots = new Conversions(time);
+a = slots.Take("a", 2);
+upNext = slots.TakeNext("a", 0);
+Is(upNext != null, "0: no limit");
+a!.Dispose();
+upNext!.Watch();
+Is(slots.Active == 1 && slots.TakeNext("a", 2) == null, "watched: it's their own now");
 Console.WriteLine("PASS conversions at once");
 
 // Where a viewer is, for keeping one quality at home and one away.
@@ -144,6 +167,32 @@ using (var hls = new HlsStream(hlsFolder + "-3", ts: false))
     Is(until - from is >= 180 and < 200, "three minutes behind the player are kept: " + hls.Kept);
 }
 
+// One made before anybody watches it: enough to start with, and the rest once it's asked for.
+using (var hls = new HlsStream(hlsFolder + "-4", ts: false))
+{
+    byte[] once = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "high-tier.mp4"))[..^148];
+    byte[] fragments = once[3859..];
+    var input = new MemoryStream();
+    input.Write(once);
+    while (input.Length < once.Length + (fragments.Length * 60L))
+    {
+        input.Write(fragments);
+    }
+
+    input.Position = 0;
+    using var stop = new CancellationTokenSource();
+    Task making = hls.SegmentAsync(input, TimeSpan.FromMinutes(1), null, stop.Token);
+    Is(await hls.Ready.WaitAsync(TimeSpan.FromSeconds(10)), "ready without anyone asking");
+    await Task.Delay(1500);
+    double unwatched = hls.MadeSeconds;
+    Is(unwatched is >= 20 and <= 45 && !making.IsCompleted, "it waits after half a minute of video: " + unwatched);
+    hls.Playlist();
+    await Task.Delay(1500);
+    Is(hls.MadeSeconds is >= 110 and <= 140, "asked for: on, as far ahead as any other: " + hls.MadeSeconds);
+    stop.Cancel();
+    try { await making; } catch (OperationCanceledException) { }
+}
+
 using (var unknown = new HlsStream(hlsFolder + "-2", ts: false))
 {
     using var input = new MemoryStream(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "high-tier.mp4")));
@@ -152,6 +201,95 @@ using (var unknown = new HlsStream(hlsFolder + "-2", ts: false))
 }
 
 Console.WriteLine("PASS what an iPhone is told");
+
+// The next episode's stream, made while this one still plays, and taken over by the page's own start of it.
+string ffmpeg = Path.Combine(Path.GetTempPath(), "ffmpeg-" + Guid.NewGuid().ToString("N"));
+File.WriteAllText(ffmpeg, $"#!/bin/sh\nsleep 1\ncat '{Path.Combine(AppContext.BaseDirectory, "high-tier.mp4")}'\n");
+if (!OperatingSystem.IsWindows())
+{
+    File.SetUnixFileMode(ffmpeg, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+}
+
+var tickets = new TicketStore();
+using (var sources = new SourceCache(tickets, NullLogger<SourceCache>.Instance))
+{
+    var media = new MediaTools(new TestFfmpeg(ffmpeg), new TestServer(), sources, new Conversions(TimeProvider.System), NullLogger<MediaTools>.Instance);
+    long g = 0;
+    StreamTicket Episode(int n)
+    {
+        StreamTicket t = tickets.Create("https://example.test/" + n, null, n + ".mkv");
+        t.Probe = """{"container":"matroska","video":{"codec":"hevc"}}""";
+        return t;
+    }
+
+    Task<string?> Play(StreamTicket t, bool next = false, double at = 0, int audio = 0, long bitrate = 0, int quality = 0, string player = "p", CancellationToken ct = default)
+        => media.StartHlsAsync(t, at, audio, false, player, bitrate, quality, ++g, next, ct);
+    static async Task<bool> Soon(Func<bool> done)
+    {
+        for (int i = 0; i < 40 && !done(); i++)
+        {
+            await Task.Delay(50);
+        }
+
+        return done();
+    }
+
+    StreamTicket one = Episode(1), two = Episode(2);
+    string playing = (await Play(one))!, ahead = (await Play(two, next: true, quality: 720))!;
+    Is(playing != ahead && media.Hls(playing) != null && media.Hls(ahead) != null, "this episode goes on");
+    var clock = System.Diagnostics.Stopwatch.StartNew();
+    Is(await Play(two, quality: 720) == ahead && clock.ElapsedMilliseconds < 500, "the page's own start gets it, at once");
+    Is(await Soon(() => media.Hls(playing) == null) && media.Hls(ahead) != null, "in place of the last one");
+    Is((await media.WaitForSessionAsync("p", two.Id, 0, CancellationToken.None))?.Id == ahead, "its subtitles are found");
+    string moved = (await Play(two, at: 60, quality: 720))!;
+    Is(moved != ahead && await Soon(() => media.Hls(ahead) == null), "a jump replaces it like any other");
+
+    foreach ((string what, Func<StreamTicket, Task<string?>> start) in new (string, Func<StreamTicket, Task<string?>>)[]
+    {
+        ("another audio track", t => Play(t, audio: 1, quality: 720)), ("another quality", t => Play(t, quality: 480)), ("another limit", t => Play(t, quality: 720, bitrate: 1_000_000)),
+        ("another place", t => Play(t, at: 30, quality: 720)), ("another episode", _ => Play(Episode(9), quality: 720)), ("another viewer", t => Play(t, quality: 720, player: "q"))
+    })
+    {
+        StreamTicket t = Episode(3);
+        ahead = (await Play(t, next: true, quality: 720))!;
+        Is(await start(t) is { } started && started != ahead && media.Hls(ahead) != null, what + ": not that one");
+    }
+
+    string replaced = ahead;
+    ahead = (await Play(Episode(4), next: true))!;
+    Is(await Soon(() => media.Hls(replaced) == null) && media.Hls(ahead) != null, "a page has one at a time");
+    media.StopHls(ahead);
+    Is(await Soon(() => media.Hls(ahead) == null) && await Play(Episode(4)) is { } anew && anew != ahead, "one that was stopped isn't handed out");
+
+    // Pressed while it's still being made.
+    using (var asked = new CancellationTokenSource())
+    {
+        Task<string?> making = Play(Episode(5), next: true, ct: asked.Token);
+        Task<string?> own = Play(Episode(5));
+        asked.Cancel();
+        Is(await own is { } waited && media.Hls(waited) != null, "it's waited for, whatever happens to the request that began it");
+        try { await making; } catch (OperationCanceledException) { }
+    }
+
+    using (var asked = new CancellationTokenSource())
+    {
+        Task<string?> making = Play(Episode(6), next: true, ct: asked.Token);
+        asked.Cancel();
+        try { await making; } catch (OperationCanceledException) { }
+        clock.Restart();
+        Is(await Play(Episode(6)) != null && clock.ElapsedMilliseconds > 800, "given up before anyone wanted it: made anew");
+    }
+
+    ahead = (await Play(Episode(7), next: true))!;
+    await Play(Episode(8));
+    g -= 2;
+    bool stale = false;
+    try { await Play(Episode(7)); } catch (StaleStartException) { stale = true; }
+    Is(stale && media.Hls(ahead) != null, "an older start doesn't take it");
+}
+
+File.Delete(ffmpeg);
+Console.WriteLine("PASS the next episode's stream");
 
 // Subtitle lines kept on disk.
 string folder = Path.Combine(Path.GetTempPath(), "store-" + Guid.NewGuid().ToString("N"));
@@ -204,6 +342,24 @@ Is(store.Load(key, 9).Count == 8, "saved at once by several: all kept");
 
 Directory.Delete(folder, true);
 Console.WriteLine("PASS subtitle store");
+
+internal sealed record TestFfmpeg(string? Ffmpeg) : IFfmpegPaths
+{
+    public string? Ffprobe => null;
+}
+
+internal sealed class TestServer : IServerSettings
+{
+    public HardwareChoice? Hardware => null;
+
+    public long InternetBitrateLimit => 0;
+
+    public bool HasFilter(string name) => false;
+
+    public bool IsLocal(Microsoft.AspNetCore.Http.HttpContext context) => true;
+
+    public ViewerNetwork NetworkOf(Microsoft.AspNetCore.Http.HttpContext context, string salt) => throw new NotSupportedException();
+}
 
 internal sealed class TestTime : TimeProvider
 {
