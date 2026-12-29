@@ -112,6 +112,28 @@ using (var hls = new HlsStream(hlsFolder, ts: false, videoRange: "PQ", frameRate
     Is(master.Contains(",FRAME-RATE=23.976", StringComparison.Ordinal) && master.Contains(",RESOLUTION=160x90", StringComparison.Ordinal) && master.Contains(",VIDEO-RANGE=PQ", StringComparison.Ordinal), "size, frame rate and range. " + master);
     hls.MasterAsked();
     Is(hls.SinceMaster is >= 0 and < 5, "the player asked for it");
+    Is(hls.Kept == (0, hls.MadeSeconds) && hls.MadeSeconds > 0, "all of it can be jumped to");
+}
+
+// Which part of a long one is there to jump to: what's far behind the player is deleted.
+using (var hls = new HlsStream(hlsFolder + "-3", ts: false))
+{
+    Is(hls.Kept == (0, 0), "nothing yet");
+    byte[] once = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "high-tier.mp4"))[..^148]; // without the index at its end
+    byte[] fragments = once[3859..]; // after ftyp and moov
+    var input = new MemoryStream();
+    input.Write(once);
+    while (input.Length < once.Length + (fragments.Length * 60L))
+    {
+        input.Write(fragments);
+    }
+
+    input.Position = 0;
+    hls.Made = () => hls.SegmentPath(hls.Count - 1); // the player keeps up
+    await hls.SegmentAsync(input, TimeSpan.FromMinutes(1), null, CancellationToken.None);
+    (double from, double until) = hls.Kept;
+    Is(until == hls.MadeSeconds && until > 240, "to the last one made: " + hls.Kept);
+    Is(until - from is >= 180 and < 200, "three minutes behind the player are kept: " + hls.Kept);
 }
 
 using (var unknown = new HlsStream(hlsFolder + "-2", ts: false))

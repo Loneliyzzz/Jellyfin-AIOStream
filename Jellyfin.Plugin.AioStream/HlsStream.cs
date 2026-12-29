@@ -705,6 +705,19 @@ public sealed class HlsStream : IDisposable
         }
     }
 
+    /// <summary>The part of the stream there is to jump to, in seconds from its start: the segments made and not deleted yet.</summary>
+    public (double From, double Until) Kept
+    {
+        get
+        {
+            lock (_lock)
+            {
+                Segment? first = _segments.Find(s => !s.Deleted);
+                return first == null ? (0, 0) : (first.Start, _segments[^1].Start + _segments[^1].Duration);
+            }
+        }
+    }
+
     /// <summary>Whether the player has asked for the last segment made.</summary>
     public bool PlayerReachedEnd
     {

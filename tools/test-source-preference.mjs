@@ -218,5 +218,7 @@ const rows = html => [...html.matchAll(/data-(?:i|src)="(\d+)"/g)].map(m => list
   assert.equal(labelled.length, 1);
   assert.match(labelled[0], /NCED 02/);
   assert.equal((await load([nced, 'a.mkv', 'b.mkv'], 'movie'))[0].clip, 'Not the movie');
+  assert.match(ctx.sourceTitle(streams[0]), /^Not the episode: /, 'in the page\'s own list too');
+  assert.doesNotMatch(ctx.sourceTitle(streams[1]), /Not the/);
 }
 console.log('PASS source order, preference, clips last, next source and both lists');

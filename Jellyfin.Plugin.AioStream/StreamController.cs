@@ -998,7 +998,8 @@ public class StreamController : ControllerBase
         if (file == "state")
         {
             Response.Headers.CacheControl = "no-cache, no-store";
-            return Content(new JsonObject { ["repeats"] = hls.Repeats, ["ts"] = hls.Ts, ["sending"] = hls.Sending, ["more"] = hls.More, ["made"] = hls.Count, ["asked"] = hls.Requests, ["playlists"] = hls.PlaylistRequests, ["segments"] = hls.SegmentRequests, ["sinceMaster"] = hls.SinceMaster, ["idle"] = hls.Idle.TotalSeconds }.ToJsonString(), MediaTypeNames.Application.Json);
+            (double from, double until) = hls.Kept;
+            return Content(new JsonObject { ["from"] = from, ["until"] = until, ["repeats"] = hls.Repeats, ["ts"] = hls.Ts, ["sending"] = hls.Sending, ["more"] = hls.More, ["made"] = hls.Count, ["asked"] = hls.Requests, ["playlists"] = hls.PlaylistRequests, ["segments"] = hls.SegmentRequests, ["sinceMaster"] = hls.SinceMaster, ["idle"] = hls.Idle.TotalSeconds }.ToJsonString(), MediaTypeNames.Application.Json);
         }
 
         string extension = hls.Extension;

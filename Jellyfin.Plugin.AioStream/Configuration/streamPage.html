@@ -4402,7 +4402,7 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
     if (s.cached === true) parts.push('⚡');
     var label = parts.join(' · ');
     var name = s.filename || (s.name || '').split('\n')[0];
-    return (label ? label + ' - ' : '') + name;
+    return (s.clip ? s.clip + ': ' : '') + (label ? label + ' - ' : '') + name;
   }
   function sourceItemHtml(s, i, selected, seconds) {
     var badges = sourceBadges(s);
@@ -5944,16 +5944,70 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
       for (var i = 0; i < video.buffered.length; i++) {
         if (rel >= video.buffered.start(i) && rel <= video.buffered.end(i) - 1) {
           P.seekWait = 'buffer';
+          P.jump = P.pendingSeek = null;
           video.currentTime = rel;
           updateSlider();
           if (!video.seeking) finishBufferedSeek();
           return;
         }
       }
+      if (P.hls) return jumpAhead(t, rel);
     }
     restartAt(t);
   }
+  /** Whether the player says it can move to `rel` (in the stream's time). Some say so of nothing: they'd stay where they are. */
+  function reachable(rel) {
+    for (var i = 0; i < video.seekable.length; i++) if (rel >= video.seekable.start(i) && rel <= video.seekable.end(i)) return true;
+    return false;
+  }
+  /**
+   * A jump past what the player has loaded, in an HLS stream: the server is up to two minutes further along, and keeps
+   * three behind. In there the player only has to load another part, which takes a fraction of what a new stream does.
+   */
+  function jumpAhead(t, rel) {
+    var id = P.hls, token = P.beginToken, jump = P.jump = { at: t, to: rel };
+    var current = function () { return P && P.jump === jump && P.hls === id && P.beginToken === token; };
+    var ask = function () {
+      return fetchWithin(BASE + '/AioStream/Hls/' + encodeURIComponent(id) + '/state', 3000)
+        .then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; });
+    };
+    P.seekWait = 'ask';
+    P.pendingSeek = t;
+    updateSlider();
+    setStatus('', true);
+    ask().then(function (j) {
+      if (!current()) return;
+      // Too close to the last part made there's nothing to go on playing with, unless the file ends there.
+      var there = j && rel >= j.from && (rel <= j.until - 6 || (rel <= j.until && P.offset + j.until >= totalDuration() - 1));
+      if (!there || !reachable(rel)) {
+        if (there) log('the server has ' + t.toFixed(1) + ' s ready, but the player can\'t move there: a new stream');
+        return restartAt(t);
+      }
+      log('jumping to ' + t.toFixed(1) + ' s, which the server has ready');
+      var moved = Date.now();
+      P.seekWait = 'buffer';
+      P.pendingSeek = null;
+      video.currentTime = rel;
+      updateSlider();
+      if (!video.seeking) return finishBufferedSeek();
+      // A player that asks for nothing isn't going there. One that has asked gets longer: a proxy can hide from the
+      // server that a part is still on its way.
+      (function look() {
+        setTimeout(function () {
+          if (!current() || P.seekWait !== 'buffer') return;
+          ask().then(function (now) {
+            if (!current() || P.seekWait !== 'buffer') return;
+            var coming = now && (now.sending || now.segments > j.segments);
+            if (coming && Date.now() - moved < 20000) return look();
+            log('the jump to ' + t.toFixed(1) + ' s didn\'t get there in ' + ((Date.now() - moved) / 1000).toFixed(0) + ' s; starting a new stream');
+            restartAt(t);
+          });
+        }, 4000);
+      })();
+    });
+  }
   function restartAt(t) {
+    P.jump = null;
     P.seekWait = 'restart';
     P.pendingSeek = t;
     updateSlider();
@@ -5961,6 +6015,13 @@ svg.icon.ringing { transform-origin: 50% 12%; animation: ring .9s var(--ease); }
   }
   function finishBufferedSeek() {
     if (!P || P.seekWait !== 'buffer' || video.seeking) return;
+    var jump = P.jump;
+    P.jump = null;
+    if (jump && Math.abs(video.currentTime - jump.to) > 3) {
+      log('the player went to ' + absTime().toFixed(1) + ' s instead of ' + jump.at.toFixed(1) + ' s; starting a new stream');
+      return restartAt(jump.at);
+    }
+    if (jump) setStatus('', false);
     P.seekWait = null;
     if (P.userPaused) return;
     var pr = video.play();
